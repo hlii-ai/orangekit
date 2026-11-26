@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/node-api v3.13.0 verified 2026-08-23 express@5 @prisma/client@6 prisma@6 zod@4 typescript@5 pino@9 pino-http@10 vitest@2 supertest@7 tsx@4 @types/express@5 @types/node@22 -->
+<!-- orangekit-pack: backend/node-api v3.47.0 verified 2026-08-23 express@5 @prisma/client@6 prisma@6 zod@4 typescript@5 pino@9 pino-http@10 vitest@2 supertest@7 tsx@4 @types/express@5 @types/node@22 -->
 
 # node-api axis pack — hub fragments
 

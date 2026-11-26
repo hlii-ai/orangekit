@@ -7,7 +7,7 @@ paths:
   - "lib/**"
   - "app.config.*"
 ---
-<!-- orangekit-pack: app/react-native v3.35.0 -->
+<!-- orangekit-pack: app/react-native v3.47.0 -->
 <!-- Stack core card — the admission conditions and the retirement procedure are in stack-guide-generator assets/guide-skeleton.md "Stack core card".
      The universal rules (no secrets behind the EXPO_PUBLIC_ prefix · redirect allow-list · a screen guard is not a boundary) belong to security.md, so they are not here. -->
 
@@ -15,7 +15,7 @@ paths:
 
 The project spec and `.claude/rules/code-conventions.md` take precedence over this card and the `app-guide` skill.
 Verified versions — `expo@57` · `react-native@0.86`. Install the latest stable release (`code-change.md` "Before Adding a Dependency") — where an item conflicts with a newer major, the official upgrade docs take precedence.
-Look up wiring and examples in the `app-guide` skill when needed.
+Look up wiring and examples in the detailed guide `app-guide` (if installed) — if absent, create it with "generate guides".
 
 ## Consistency — the project decides the values
 

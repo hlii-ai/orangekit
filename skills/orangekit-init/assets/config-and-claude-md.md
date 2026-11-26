@@ -42,7 +42,8 @@ Create `orangekit.config.json` from the collected information:
     "framework": "<representative framework>",
     "language": "<representative language>",
     "packageManager": "<representative package manager>",
-    "commands": { "build": "<input>", "test": "<input>", "lint": "<input>" },
+    "commands": { "build": "<input>", "test": "<input>", "lint": "<input>",
+                  "verify": "<optional — one line: migrations twice · build · boot · readiness signal>" },   // when present, build-gate points to this instead of build/test
 
     "frontend": {                                // frontend axis (empty when none)
       "framework": "<input or preset default>",

@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/firebase v3.14.0 verified 2026-08-24 firebase-admin@14 firebase-functions@7 firebase@12 firebase-tools@15 zod@4 typescript@7 vitest@4 @types/node@26 @firebase/rules-unit-testing@5 -->
+<!-- orangekit-pack: backend/firebase v3.47.0 verified 2026-08-24 firebase-admin@14 firebase-functions@7 firebase@12 firebase-tools@15 zod@4 typescript@7 vitest@4 @types/node@26 @firebase/rules-unit-testing@5 -->
 
 # firebase axis pack — hub fragments
 

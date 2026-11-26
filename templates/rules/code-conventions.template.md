@@ -56,6 +56,14 @@ paths:
 - No magic numbers → define them as named constants
 - Error handling: catch at the boundary (handler/Error Boundary) and expose only a friendly message to the user
 
+## Layers · dependency direction (when there is a backend — common)
+
+<!-- The project names these (services · repositories · integrations …). If empty, orangekit-reviewer reports it as undecidable. -->
+- Route/handler → service/query function → storage (DB). Do not put SQL, transactions, or vendor calls inside a handler
+- Business judgments (validation · calculation · state transitions) are pure functions — unit-tested without a DB. One service function owns the transaction
+- Keep external vendors in `{{INTEGRATIONS_DIR — default: integrations/}}`, one file per vendor — only a narrow result (success · duplicate · rejected · outage) goes back to the domain
+- Universal rules and their basis: `.claude/rules/backend-design.md` (T1 card — loads automatically when a backend path is edited)
+
 ## Commit Messages (common)
 
 - Write in **{{commit language — default: English}}**, format: `tag: description`

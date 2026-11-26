@@ -23,7 +23,7 @@ Copy this checklist into your response to show progress:
 - [ ] 2 Work out the reproduction conditions
 - [ ] 3 Find the relevant code
 - [ ] 4 Reproduction loop (one command must actually go red)
-- [ ] 5 Fix + verify (loop green, zero [DEBUG- left)
+- [ ] 5 Fix + verify + record the lesson (loop green, zero [DEBUG- left, lesson recorded)
 - [ ] 6 Report the result
 ```
 
@@ -91,6 +91,7 @@ From here on, follow the normal build (implementation) rules (the code-change ca
 2. Clean up the code with `/simplify`
 3. Verify with `pnpm build && pnpm test` and re-run the Step 4 loop to confirm it is green
 4. Confirm every `[DEBUG-` instrument has been removed
+5. **Record the lesson** — one entry in `docs/lessons.md` with the root cause and how to prevent a recurrence (format of `.claude/rules/lessons.md`), in the same commit as the fix. Fixing a report without recording it was an omission observed three runs in a row
 
 ### Step 6: Report the result
 
@@ -108,6 +109,7 @@ Files changed:
 Verification:
 - Build: [PASS/FAIL]
 - Tests: [PASS/FAIL]
+Lesson: docs/lessons.md [the entry recorded]
 ```
 
 ## When invoked without an issue number

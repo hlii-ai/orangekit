@@ -40,6 +40,13 @@
 - In: {what this work touches}
 - Out: {what it does not touch — prevents scope creep}
 
+## FR mapping — required when a PRD exists
+<!-- List every FR id in the PRD. Which slice, endpoint (screen), and test satisfies each FR — no cell may be empty for the work to be done — /completion-review cross-checks it.
+     "The tests are green" is not a completion condition. Finishing without implementing an FR written in the PRD is a failure observed repeatedly. -->
+| FR | Slice | Endpoint / screen | Test |
+| --- | --- | --- | --- |
+| FR-{id} | S1 | | |
+
 ## Slices
 <!-- Cut each slice vertically — through schema, API, UI, and tests, so it demonstrates behavior by itself.
      Cutting one layer horizontally (all the models, then all the APIs) leaves nothing to show in between. -->
@@ -65,6 +72,7 @@
 | Size | **As much as fits in a single fresh context**. If it exceeds that, split it |
 | Blocked by | Name the slices that must be finished before this one starts. If none, write "none" |
 | Read first | Read it **when you start** the slice (not at session start — the closer to the point of writing, the better the rules are kept). If it is empty, the prior-knowledge gate sends the write back once right before the write |
+| Contract | A slice that adds a new endpoint writes five things in its contract row — an idempotency key for side-effect mutations · `limit` + cursor on lists · uniform filter names · every possible 4xx/5xx declared · batch for bulk writes (`.claude/rules/backend-design.md`) |
 | Preparatory work | If a prefactor makes the implementation easier, put it in as the **first slice** |
 | Inner order | Follow "the inner order of a single feature" in `workflow-routing.md` — contract → mock UI verification → backend → remove the mock. Do not restate it here |
 | Done | "Demonstrable on its own" **does not mean demonstrable on top of a mock** — if the mock this slice stood up in place of the contract is still there, it is not done. Permanent test doubles such as payments or email do not count |

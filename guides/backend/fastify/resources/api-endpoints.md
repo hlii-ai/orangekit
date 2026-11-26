@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/fastify v3.36.0 -->
+<!-- orangekit-pack: backend/fastify v3.47.0 -->
 # API endpoints — route plugin · response envelope · error envelope
 
 This file owns `src/http/app-error.ts` (`AppError` · `ErrorCode`) · `src/http/error-handler.ts` (`errorHandler`) ·
@@ -234,6 +234,26 @@ export const tasksRoutes: FastifyPluginAsyncZod = async (app) => {
 one extra empty page comes at the end — the client stops at `nextCursor: null`, so the result is not wrong
 (`resources/data-access.md` §5). The 404 for update and delete is thrown by the data layer from the affected row
 count — the route does not read again.
+
+### Declare the error responses too — list only the success in `response` and the spec collapses into `default`
+
+The `response: { 200: One }` in the examples above is an **excerpt**. A real route lists every failure code that operation can
+return — that is what lets the generated OpenAPI tell clients which responses to handle. If you do not, the generator lumps them into a single `default`,
+and the 401 · 404 · 409 that are not in the spec go out anyway. Define the error envelope schema once, and `code` is the `ErrorCode` enum.
+
+```ts
+// src/schemas/error.ts — the envelope once, code as an enum (with a free string the client cannot branch)
+const ErrorBody = z.object({
+  error: z.object({ code: z.enum(ERROR_CODES), message: z.string(), details: z.record(z.string(), z.array(z.string())).optional() }),
+  requestId: z.string(),
+})
+app.get('/:id', { schema: { params: TaskParamsSchema, response: { 200: One, 401: ErrorBody, 404: ErrorBody } } }, handler)
+app.post('/', { schema: { body: TaskCreateSchema, response: { 201: One, 401: ErrorBody, 409: ErrorBody, 422: ErrorBody } } }, handler)
+```
+
+A POST with a hard-to-reverse side effect — money · points · issuance by an external party — takes an `Idempotency-Key` header and returns **the first response as it was**
+to a repeat request with the same key (store key → status code · body, expire after 24h). Mobile retries are normal behavior and a double deduction is an incident.
+The universal rule and its basis are in `.claude/rules/backend-design.md`.
 
 ## Misuse list ① — Express · seam-era habits → Fastify 5 + contract v1 idioms
 

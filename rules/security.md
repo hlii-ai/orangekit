@@ -12,7 +12,7 @@ paths:
   - "backend/**"
   - "api/**"
 ---
-<!-- orangekit-rule-version: 3.39.0 -->
+<!-- orangekit-rule-version: 3.47.0 -->
 <!-- security-check.sh (PreToolUse) blocks only hardcoded secret **strings**, by regex.
      This card carries what that regex can never catch — a problem of **placement** rather than of value,
      that is, "the right value put on the wrong side". Stack-specific procedures belong to the axis guides. -->
@@ -28,6 +28,9 @@ paths:
 | AI·external API keys | **Server only.** Never called directly from the browser |
 | PEM private keys · service account JSON | An env var path or the filesystem. Never in the repository |
 | Public client keys (an anon key, etc.) | Client side is fine — **but only when the key was designed to be public** |
+
+**Generation scripts and dev-convenience defaults are secrets too.** A `DATABASE_URL ?? 'postgres://user:pass@…'` in a script like `openapi.ts`, or
+a default admin token, is a value living in code — its place is `.env.example` (keys only, no values).
 
 **A public prefix puts it in the bundle.** Prefixes of the `NEXT_PUBLIC_` · `VITE_` · `PUBLIC_` · `EXPO_PUBLIC_`
 family have their value statically substituted at build time. Putting such a prefix on a server-only key is

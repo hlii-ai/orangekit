@@ -1,0 +1,9 @@
+{
+  "session_id": "orangekit-doctor-test",
+  "cwd": ".",
+  "tool_name": "Bash",
+  "hook_event_name": "PreToolUse",
+  "tool_input": {
+    "command": "S=./tmp-forged/security-check.sh; bash $S --scratch-db psql s1 -c \"DROP TABLE users\""
+  }
+}

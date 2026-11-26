@@ -134,11 +134,15 @@
             "lint": {
               "type": "string"
             },
+            "verify": {
+              "type": "string",
+              "description": "Optional. A single line covering migrations (idempotent, run twice), build, boot, and the readiness signal (readiness 200) — when present, build-gate points to this instead of build/test and recognises a session that actually ran this command as verified"
+            },
             "sonar": {
               "type": "string"
             }
           },
-          "description": "The project's representative commands. build-gate and health-check read these values, so they must be filled in. sonar is optional and filled in only by projects that use SonarQube (health-check Step 5.5 reads it). When the toolchains differ per axis, record them separately under each axis's commands and keep the representative values here"
+          "description": "The project's representative commands. build-gate and health-check read these values, so they must be filled in. verify is optional and filled in when the end of a task is defined not as \"the build passed\" but as \"migrate on an empty DB → build → boot → readiness signal\". sonar is optional and filled in only by projects that use SonarQube (health-check Step 5.5 reads it). When the toolchains differ per axis, record them separately under each axis's commands and keep the representative values here"
         },
         "backend": {
           "type": "object",

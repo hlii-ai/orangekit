@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/fastify v3.36.0 -->
+<!-- orangekit-pack: backend/fastify v3.47.0 -->
 # Operations — boot · health checks · draining · logging
 
 This file owns `src/index.ts` (boot · signals) and `src/ops/` (health checks · logger options · shutdown). The
@@ -96,6 +96,11 @@ export async function readyz(req: FastifyRequest, reply: FastifyReply) {
 
 `readyz` writes `reply.code(503)` directly — an ops endpoint's 503 is not a domain failure but a protocol with the
 load balancer, so it does not go through the `AppError` envelope (the only exception to `error-handling.md` §5).
+
+An app that depends on an external vendor carries the dependency status in the readiness response too (`{ status, checks: { database: 'ok', vendor: 'degraded' } }`) —
+the adapter (`src/integrations/*`) records its last failure and readiness reads it. The vendor failure itself is logged with the service name as
+`req.log.warn({ vendor: 'voucher', status }, 'vendor failed')`. If the vendor is visible in neither the log nor readiness,
+an external outage gets misdiagnosed as your own bug.
 
 `buildApp` registers both endpoints **at the root** (`project-structure.md` §2) — put them inside the route plugin
 carrying the auth hook and the load balancer gets a 401 and takes the instance out.

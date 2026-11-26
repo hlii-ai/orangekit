@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/fastify v3.36.0 verified 2026-10-15 fastify@5 fastify-plugin@5 fastify-type-provider-zod@7 zod@4 drizzle-orm@0.45 drizzle-kit@0.31 jose@6 @fastify/cookie@11 @fastify/cors@11 @fastify/rate-limit@11 pg@8 @types/pg@8 typescript@5 tsx@4 vitest@3 @types/node@24 -->
+<!-- orangekit-pack: backend/fastify v3.47.0 verified 2026-10-15 fastify@5 fastify-plugin@5 fastify-type-provider-zod@7 zod@4 drizzle-orm@0.45 drizzle-kit@0.31 jose@6 @fastify/cookie@11 @fastify/cors@11 @fastify/rate-limit@11 pg@8 @types/pg@8 typescript@5 tsx@4 vitest@3 @types/node@24 -->
 
 # fastify axis pack — hub fragments
 
@@ -25,6 +25,7 @@ src/
 │   └── tasks.ts             # query functions. know nothing about HTTP (they take no FastifyRequest · FastifyReply)
 ├── schemas/task.ts          # Zod schemas — requests (body · querystring · params) and responses (the serialization boundary)
 ├── services/                # the transaction boundary — task-service.ts · auth-service.ts (self-issued)
+├── integrations/            # one file per vendor — URL · headers · status-code interpretation end here; only a narrow result (issued · duplicate · rejected · outage) goes back to the domain
 ├── http/
 │   ├── app-error.ts         # AppError · ErrorCode
 │   ├── errors.ts            # the ERROR_STATUS table · toAppError · fieldErrors · SQLSTATE detection

@@ -126,6 +126,10 @@ Does the PRD conflict with the principles declared in the project's `CLAUDE.md` 
 | Important | Unclear enough to cause confusion during implementation                    | Ambiguous requirements, missing exception cases, missing FR↔Screen mapping                     |
 | Minor     | Quality and readability improvements                                       | Section order, format consistency, small typos                                                 |
 
+**Decisions-needed list** — among the Important findings, the "sentences on which implementations diverge" are gathered into a separate table at the end of the report (sentence · the two readings that diverge · recommendation).
+The implementer does not fill an item in this table by guessing — they write it in the decision record of `dev/active/<feature>/context.md` and get PO confirmation —
+building from the same PRD three times gave a different decision each time (reward duplication, the criterion for consecutive records), an observed failure.
+
 ### Step 4: Apply the PRD updates
 
 Apply only the improvements the user approved. After applying, **re-diagnose the axes you changed once (reverse verification)** and report any remaining Criticals in Step 5 as "N remaining" — fixing more requires fresh approval of the improvements, so do not loop automatically.

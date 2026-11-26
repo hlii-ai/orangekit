@@ -51,10 +51,12 @@ if even one check fails, do not archive and report that item instead:
 - [ ] Was SESSION PROGRESS in `context.md` **appended** to (are the earlier session records still there)?
 - [ ] Were the project documents named by the Step 1 table actually updated (or, if no update was needed, is that judgement written down)?
 - [ ] If the implementation diverged from the PRD anywhere, was it reported to the user (no automatic fixes)?
+- [ ] Is every cell of the **FR mapping** in `tasks.md` filled in? — an FR left empty is reported as "not implemented" and the work is not archived (even if the tests are green)
 
 ```bash
 grep -n '^- \[ \]' dev/active/<feature-name>/tasks.md   # unchecked remainder
 git diff --stat HEAD -- dev/docs/                        # project docs really were updated
+grep -nE '^\| FR-[^|]*\|( *\|){3}' dev/active/<feature-name>/tasks.md   # empty cells in the FR mapping (must be 0 lines)
 ```
 
 ### Step 5: Report completion to the user

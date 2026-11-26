@@ -414,6 +414,7 @@ Cards installed:
 | `workflow-routing.md` | **every session, unconditionally** (no `paths`) — task routing P0–P6 + reference freshness |
 | `code-change.md` | editing `src/**` `app/**` `packages/**` `lib/**` `apps/**` `services/**` `ios/**` `android/**` |
 | `security.md` | editing `src/**` `app/**` `packages/**` `lib/**` `apps/**` `services/**` `ios/**` `android/**` |
+| `backend-design.md` | editing `src/**` `app/**` `apps/**` `packages/**` `services/**` `server/**` `backend/**` `api/**` `lib/**` |
 | `reversibility.md` | editing source · migrations · workspace |
 | `harness-change.md` | editing `.claude/**` `scripts/**` `hooks/**` |
 | `lessons.md` | editing source · `.claude/**` · `scripts/**` · `dev/docs/**` |

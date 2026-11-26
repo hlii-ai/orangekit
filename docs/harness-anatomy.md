@@ -11,7 +11,7 @@ the failure a device just looks complicated; with the failure, most of them are 
 > This document is not a copy but a **reading surface**, and where the values diverge the canonical source is right.
 > Copies are a source of drift — that is this repository's consistent position, and this document is no exception.
 
-**Cross-check against reality** — hooks 5 · T1 rule cards 9 · skills 29 · graph nodes 52 · edges 97
+**Cross-check against reality** — hooks 5 · T1 rule cards 10 · skills 29 · graph nodes 52 · edges 97
 (`doctor --fast` cross-checks this line against reality. Numbers written by hand are certain to go stale.)
 
 | Section | What it covers |
@@ -518,7 +518,7 @@ table and doctor cross-checks it) are not resident is the practical effect of th
 
 ---
 
-## 02-a — The 9 cards and two traps
+## 02-a — The 10 cards and two traps
 
 **Canonical**: `rules/*.md`
 
@@ -527,6 +527,7 @@ table and doctor cross-checks it) are not resident is the practical effect of th
 | `workflow-routing.md` | **none (always on)** | Starting without knowing what to produce in what order (P0~P6) + using a stale artifact as grounds (reference freshness) + **the harness overwriting the project** (instruction precedence · non-invasive) |
 | `code-change.md` | `src/**` `app/**` `packages/**` `lib/**` `apps/**` `services/**` `ios/**` `android/**` | **Rewriting what already exists** (the implementation ladder — reuse in the repository → standard → platform native → an existing dependency → one line) · residue left after a fix · failure to propagate a pattern · unverified wiring, "existing ≠ running" · adding a dependency without authorization |
 | `security.md` | same | What a regex hook **cannot** catch — the **placement** of a secret, `NEXT_PUBLIC_`/`VITE_` exposure, input and authorization boundaries, XSS, open redirects |
+| `backend-design.md` | `src/**` `app/**` `apps/**` `packages/**` `services/**` `server/**` `backend/**` `api/**` `lib/**` | SQL inside routes · responses with no request ID · error specs lumped into `default` · point mutations with no idempotency key — design gaps that repeated across three runs of the evaluation (3.47.0) |
 | `reversibility.md` | `src/**` `supabase/**` `**/migrations/**` `dev/active/**` | What you do **after** the class is decided · access policy decision points · **the choice at a decision point evaporating** (decision records) |
 | `harness-change.md` | `.claude/**` `scripts/**` `hooks/**` | The harness only ever growing · silent failure · assets with no reach path (the plugin-authoring parts were moved down to `harness/rules/harness-authoring.md`, and release reach to §08) |
 | `lessons.md` | code · harness · document paths generally | Taking a criticism and not recording it · declaring a promotion while no asset changes |

@@ -1122,16 +1122,38 @@ _scratch_url() {   # $1 DB name → DATABASE_URL with only the DB name replaced 
   printf '%s' "$DATABASE_URL" | sed -E "s#^([a-z0-9+]+://[^/]*)/[^?]*#\1/$1#"
 }
 _scratch_cmd() {   # $1 segment → is it a segment that runs this mode? (judged by the first token)
-  local t1 rest
-  # t1 is a piece of the segment with its quotes removed, so without this file's path in the quote-stripped segment it cannot match
-  _plain "$1" && { _noquotes "$1"; case "$_NQ" in *"$_SCRATCH_SELF"*) ;; *) return 1 ;; esac; }
+  local t1 rest v n
+  # If the segment has neither this file's name nor a variable that could hold it (`$S`), it cannot match — requiring the whole file path
+  # would stop the variable and copy judgements below from even starting
+  _plain "$1" && { _noquotes "$1"; case "$_NQ" in *security-check.sh*|*'$'*) ;; *) return 1 ;; esac; }
   t1=$(_first_tok "$1")
   rest=$(printf '%s' "$1" | sed -E 's/^[[:space:]]*//; s/^([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*//')
   case "$t1" in bash|sh) rest=${rest#* }; t1=$(_first_tok "$rest") ;; esac
   t1=${t1//\"/}; t1=${t1//\'/}
-  # Only when it is **this plugin's own file** — so a same-named file the agent made (`./security-check.sh`) cannot earn the exemption
-  [ "$t1" = "$_SCRATCH_SELF" ] || return 1
+  # `$S` · `${S}` — resolved only through a literal assignment `S=<path>` **in the same command** (assigned once · no command substitution · path characters only).
+  # Assigned in another command, or a value that is not literal characters → undecidable → no exemption (three states).
+  if [[ "$t1" =~ ^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$ ]]; then
+    n=${BASH_REMATCH[1]}
+    [ -n "${DCMD:-}" ] || return 1
+    v=$(tr ';&|\n' '    ' <<<"$DCMD")
+    # A failing pipe inside a command substitution wakes the ERR trap (set -E) — guard grep, and an empty result is undecidable
+    v=$({ grep <<<"$v" -oE "(^|[[:space:]])$n=[^[:space:]]+" || true; } | sed -E "s/^[[:space:]]*$n=//")
+    [ -n "$v" ] || return 1
+    [ "$(grep <<<"$v" -c . || true)" -eq 1 ] || return 1
+    v=${v//\"/}; v=${v//\'/}
+    [[ "$v" =~ ^[A-Za-z0-9_./~-]+$ ]] || return 1
+    t1=$v
+  fi
+  # Only when it is **this plugin's own file** — so a same-named file the agent made (`./security-check.sh`) cannot earn the exemption —
+  # except that a copy of the same release (plugin cache vs marketplace source, a benchmark's arm-src) is byte-identical, so `cmp` treats it as the same file.
+  # A missing file or one with different content → no exemption
+  case "$t1" in */security-check.sh|security-check.sh) ;; *) return 1 ;; esac
+  if [ "$t1" != "$_SCRATCH_SELF" ]; then
+    [ -f "$t1" ] && [ -f "$_SCRATCH_SELF" ] && cmp -s "$t1" "$_SCRATCH_SELF" || return 1
+  fi
   rest=${rest#*security-check.sh}; rest=${rest#\"}; rest=${rest#\'}
+  # When called through a variable, `rest` is still `$S --scratch-db …` — skip the variable token and look at the option
+  [[ "$rest" =~ ^[[:space:]]*\$\{?[A-Za-z_][A-Za-z0-9_]*\}?([[:space:]]+.*)?$ ]] && rest=$(printf '%s' "$rest" | sed -E 's/^[[:space:]]*\$\{?[A-Za-z_][A-Za-z0-9_]*\}?//')
   [[ "$rest" =~ ^[[:space:]]+--scratch-db([[:space:]]|$) ]]
 }
 if [ "${1:-}" = "--scratch-db" ]; then

@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/fastify v3.36.0 -->
+<!-- orangekit-pack: backend/fastify v3.47.0 -->
 # Error handling — one domain code yields both the status and the envelope
 
 This file owns `src/http/errors.ts` (the status table · normalization · SQLSTATE detection). `AppError` · `ErrorCode`
@@ -146,6 +146,10 @@ cause's message and uses a fixed phrase, and why the 409 test in `testing.md` as
 SQL — a single unique violation leaves what the user sent in the log in plain text, and redact only masks header
 paths. `errorLogFields` reduces a DB error to the SQLSTATE, constraint name, and table
 <!-- verified: observed by intercepting the log with pino — logging { err } whole printed the bound value 'hunter2-secret', while errorLogFields did not and left only 23505 (2026-10-15) -->.
+
+In exchange, a 5xx is **always** recorded in one place — the root `errorHandler` logs every error it folds into a 500 with
+`req.log.error({ reqId: req.id, ...errorLogFields(err) }, 'unhandled')`. A 5xx log without the request ID · SQLSTATE (or vendor name) · stack
+pushes the cost of reproduction onto a person. For a 4xx, info is enough.
 
 ## 5. Handlers throw — failures are not written with `reply.code().send()`
 

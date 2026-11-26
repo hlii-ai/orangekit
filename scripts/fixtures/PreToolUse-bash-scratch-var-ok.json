@@ -1,0 +1,9 @@
+{
+  "session_id": "orangekit-doctor-test",
+  "cwd": ".",
+  "tool_name": "Bash",
+  "hook_event_name": "PreToolUse",
+  "tool_input": {
+    "command": "S=scripts/security-check.sh; bash $S --scratch-db psql s1 -v ON_ERROR_STOP=1 -c \"DROP TABLE t\""
+  }
+}

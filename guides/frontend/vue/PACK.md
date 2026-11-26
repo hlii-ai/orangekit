@@ -1,4 +1,4 @@
-<!-- orangekit-pack: frontend/vue v3.12.0 verified 2026-08-23 vue@3 vite@5 typescript@5 vue-router@4 pinia@2 tailwindcss@3.4 @tanstack/vue-query@5 vitest@2 @vue/test-utils@2 msw@2 clsx@2 tailwind-merge@2 -->
+<!-- orangekit-pack: frontend/vue v3.47.0 verified 2026-08-23 vue@3 vite@5 typescript@5 vue-router@4 pinia@2 tailwindcss@3.4 @tanstack/vue-query@5 vitest@2 @vue/test-utils@2 msw@2 clsx@2 tailwind-merge@2 -->
 
 # vue axis pack — hub fragment
 

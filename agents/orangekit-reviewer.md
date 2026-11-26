@@ -88,6 +88,9 @@ The first four are failure types detected repeatedly in v2.
 - File changes beyond the requested scope
 - Unnecessary abstraction "for extensibility"
 - An external dependency that 10 lines could replace
+- **Layer boundary violation** — a route or handler file that directly imports a DB client, query builder, or vendor HTTP, or contains SQL, is
+  **Important** (`.claude/rules/backend-design.md` "Layers"). If the project named the layers differently in `code-conventions.md` "Layers · dependency direction",
+  judge by those names; if that section is absent, report it as undecidable
 - **The reverse — was it hand-rolled when a library exists.** If work done by a package already in the lockfile
   was written by hand, it is **Important** regardless of line count. An old comment saying "written by hand to reduce coupling"
   expires the moment that dependency enters the tree

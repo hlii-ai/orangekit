@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/fastify v3.36.0 -->
+<!-- orangekit-pack: backend/fastify v3.47.0 -->
 # Project structure — the encapsulation context is the boundary
 
 This file owns the assembly order of `buildApp` (`src/app.ts`) and **what plugin encapsulation lets reach where**.
@@ -124,6 +124,7 @@ the prefix to. A route registered with `{ prefix: '/api' }` was 404 at `/api/x` 
 | `src/http/routes/*` | `req.user` · the parsed `req.body`/`req.query`/`req.params` | SQL · tables |
 | `src/services/*` | `ownerId` + domain values | `FastifyRequest` · status codes |
 | `src/db/*` | `ownerId` + parsed values | anything HTTP (policy `db-layer-knows-no-http` in `data-access.md`) |
+| `src/integrations/*` | domain values (one file per vendor) | HTTP requests · the DB — vendor URL · header · status-code interpretation ends here and only a narrow result (issued · duplicate · rejected · outage) goes back. If each call site interprets them, the same vendor logic gets copied into several places |
 
 Create a service layer only when several queries have to be bound into one transaction (`importTasks` in
 `data-access.md` §6). Do not create a service that merely wraps one query — it adds a layer without adding a

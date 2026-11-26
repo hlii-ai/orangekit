@@ -6,7 +6,7 @@ paths:
   - "apps/**"
   - "lib/**"
 ---
-<!-- orangekit-pack: frontend/vanilla v3.14.0 -->
+<!-- orangekit-pack: frontend/vanilla v3.47.0 -->
 <!-- Stack core card — the admission conditions and the retirement procedure are in stack-guide-generator assets/guide-skeleton.md "Stack core card".
      The universal rules (no secrets behind the VITE_ prefix · no innerHTML injection · redirect allow-list) belong to security.md, so they are not here. -->
 
@@ -14,7 +14,7 @@ paths:
 
 The project spec and `.claude/rules/code-conventions.md` take precedence over this card and the `frontend-guide` skill.
 Verified versions — `vite@8`. Install the latest stable release (`code-change.md` "Before Adding a Dependency") — where an item conflicts with a newer major, the official upgrade docs take precedence.
-Look up wiring and examples in the `frontend-guide` skill when needed.
+Look up wiring and examples in the detailed guide `frontend-guide` (if installed) — if absent, create it with "generate guides".
 
 ## Consistency — the project decides the values
 

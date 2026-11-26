@@ -312,6 +312,61 @@ _verification_ran() {
 BUILD_RAN=0
 _verification_ran && BUILD_RAN=1
 
+# ── 2-v. config `commands.verify` — the end is not "the build passed" but "migration → build → boot → readiness signal" ──
+# OT26 evaluation (2026-11): in all 5 tools, in all 3 runs, install·migrate·build were not run at the end of stages 4·5 and stages 4·6 ended
+# with health failing. This gate knew only build/test and let those sessions pass. When a project fixes a single verify line,
+# ⓐ the guidance becomes that line and ⓑ a session that **actually ran** that command is recognised as verified.
+# Recognition happens only when the command string of a Bash call (an actual tool call) **contains** verify — but if that call's first token
+# is echo·printf·grep·cat it is a mention, not an execution (the failure of the v2 stop-guard: `echo npm run build` counted as grounds for passing).
+# Runs of whitespace are folded to one before comparing.
+CFG="${ORANGEKIT_CONFIG_PATH:-$ORANGEKIT_ROOT/orangekit.config.json}"
+BUILD_CMD=""; TEST_CMD=""; VERIFY_CMD=""
+if [ -f "$CFG" ] && command -v jq >/dev/null 2>&1; then
+  BUILD_CMD=$(jq -r '.techStack.commands.build // empty' "$CFG" 2>/dev/null || printf '')
+  TEST_CMD=$(jq -r '.techStack.commands.test // empty' "$CFG" 2>/dev/null || printf '')
+  VERIFY_CMD=$(jq -r '.techStack.commands.verify // empty' "$CFG" 2>/dev/null || printf '')
+fi
+_verify_cmd_ran() {   # is there a V line that actually ran ${VERIFY_CMD}?
+  [ -n "$VERIFY_CMD" ] || return 1
+  ORANGEKIT_VERIFY_CMD="$VERIFY_CMD" awk '
+    function squash(s) { gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
+    BEGIN { want = squash(ENVIRON["ORANGEKIT_VERIFY_CMD"]); if (want == "") exit 1 }
+    substr($0, 1, 2) != "V\t" { next }
+    { s = substr($0, 3); gsub(/\037/, " ", s); s = squash(s)
+      if (index(s, want) == 0) next
+      t = s; sub(/^([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*/, "", t); sub(/^(time|env|nice|sudo|command) /, "", t)
+      split(t, w, " "); c = w[1]; sub(/.*\//, "", c)
+      if (c ~ /^(echo|printf|grep|cat)$/) next      # mentioning the string is not running it
+      found = 1; exit }
+    END { exit found ? 0 : 1 }' "$ORANGEKIT_TI"
+}
+[ "$BUILD_RAN" -eq 0 ] && _verify_cmd_ran && BUILD_RAN=1
+
+# ── 2-b. Source changed but not a single test file did (notice, not a block) ──────
+# OT26 evaluation (2026-11): across one tool's 3 runs, 250 implementations before any test · 244 fixes without verification — the "test before a behavior
+# change" rule was on the card but was ignored 3/3 in the defect-fix phase. Say it once, at a spot the advice does not reach. Why it does not block: it is a
+# false positive on refactors, config-like edits, and changes existing tests already cover, and false positives make people turn the hook off. Once per session
+# (the same marker discipline as the UI notice). "Did a test file change" is judged on the whole working-tree change (CHANGED), without attributing it to a
+# session — staying silent when another session wrote the tests is the conservative side. A repo with no test runner (the premise of routing P4) is not notified.
+_tests_unchanged_notice() {
+  local tests_changed stamp
+  tests_changed=$(grep <<<"$CHANGED" -E '(\.(test|spec)\.|(^|/)__tests__/|(^|/)tests?/|_test\.go$|(^|/)test_[^/]*\.py$|_test\.dart$)' || true)
+  [ -n "$tests_changed" ] && return 0
+  { [ -f "$ORANGEKIT_ROOT/package.json" ] && grep -q '"test"[[:space:]]*:' "$ORANGEKIT_ROOT/package.json" 2>/dev/null; } \
+    || [ -f "$ORANGEKIT_ROOT/pytest.ini" ] || [ -f "$ORANGEKIT_ROOT/go.mod" ] || [ -f "$ORANGEKIT_ROOT/pubspec.yaml" ] \
+    || { [ -f "$ORANGEKIT_ROOT/pyproject.toml" ] && grep -q 'pytest' "$ORANGEKIT_ROOT/pyproject.toml" 2>/dev/null; } \
+    || { [ -f "$ORANGEKIT_ROOT/setup.cfg" ] && grep -q 'pytest' "$ORANGEKIT_ROOT/setup.cfg" 2>/dev/null; } \
+    || return 0
+  # Once per session — the marker is keyed by session id (so a new session notifies again without adding a clearing line to session-brief). Markers of earlier sessions are cleared here
+  stamp="$(orangekit_state_dir)/tests-notice.${SESSION_ID:-nosession}.stamp"
+  [ -f "$stamp" ] && return 0
+  find "$(orangekit_state_dir)" -maxdepth 1 -name 'tests-notice.*.stamp' ! -name "$(basename "$stamp")" -delete 2>/dev/null || true
+  : > "$stamp" 2>/dev/null || true
+  orangekit_emit_notice "Stop" "$(printf '%s source files changed this session and verification ran, but **not a single test file changed.**\n\n%s\n\nIf the change altered behavior, write the regression test first (`/test-driven-development`). If it is a refactor or a change existing tests already cover, move on — this does not block.' \
+    "$SRC_COUNT" "$(printf '%s\n' "$SRC_CHANGED" | head -3 | sed 's/^/  - /')")" 2>/dev/null || true
+  return 0
+}
+
 # ── 2-a. A UI file is not finished when the build passes (notice, not a block) ───
 # tsc passes a blank screen and a screen whose console explodes alike. So this **notifies** here.
 # Why it does not block: false positives arise in environments with no headless browser and on component edits that need no server,
@@ -341,21 +396,24 @@ _ui_render_notice() {
 }
 
 if [ "$BUILD_RAN" -eq 1 ]; then
-  _ui_render_notice
+  # The two notices are independent — both can go out in one Stop (each once per session). If two JSON fragments were concatenated, a Stop hook's output would
+  # read only the first object, so when both apply they are merged into a single systemMessage
+  _n1=$(_ui_render_notice); _n2=$(_tests_unchanged_notice)
+  if [ -n "$_n1" ] && [ -n "$_n2" ] && command -v jq >/dev/null 2>&1; then
+    jq -n --arg a "$(printf '%s' "$_n1" | jq -r '.systemMessage')" --arg b "$(printf '%s' "$_n2" | jq -r '.systemMessage')" '{systemMessage:($a + "\n\n---\n\n" + $b)}'
+  else
+    printf '%s' "$_n1$_n2"
+  fi
   exit 0
 fi
 
 # ── 3. Block ──────────────────────────────────────────────────────────
-# Reads the real commands out of config and gives specific guidance
-CFG="${ORANGEKIT_CONFIG_PATH:-$ORANGEKIT_ROOT/orangekit.config.json}"
-BUILD_CMD=""; TEST_CMD=""
-if [ -f "$CFG" ] && command -v jq >/dev/null 2>&1; then
-  BUILD_CMD=$(jq -r '.techStack.commands.build // empty' "$CFG" 2>/dev/null || printf '')
-  TEST_CMD=$(jq -r '.techStack.commands.test // empty' "$CFG" 2>/dev/null || printf '')
-fi
+# Reads the real commands out of config and gives specific guidance (CFG and *_CMD were read in 2-v). When verify exists, that is the guidance —
+# the end of a task is not a passing build but migration·boot·readiness signal
 HINT="build and test"
 [ -n "$BUILD_CMD" ] && HINT="$BUILD_CMD"
 [ -n "$BUILD_CMD" ] && [ -n "$TEST_CMD" ] && HINT="$BUILD_CMD && $TEST_CMD"
+[ -n "$VERIFY_CMD" ] && HINT="$VERIFY_CMD"
 
 FILES=$(printf '%s\n' "$SRC_CHANGED" | head -5 | sed 's/^/  - /')
 MORE=""

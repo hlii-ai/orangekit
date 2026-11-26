@@ -77,6 +77,10 @@ State them, get confirmation, then start the loop. No test at an unconfirmed sea
 - **Mock only at system boundaries** — third-party APIs, clocks, randomness, the network.
   Never mock your own modules or internal collaborators. If a mock is needed to reach
   the behaviour, the seam is in the wrong place.
+- **Rules get a pure-function seam; flows get the app seam.** A rule (validation, reward calculation,
+  whether a state transition is allowed) is tested as a pure function with no DB; a flow (ledger, idempotent
+  replay, refund) is tested through the app with the DB. If a rule cannot be tested without the DB, the
+  decision and the storage call are not yet separated — split them before writing the test.
 
 ## Test quality — three ways a passing test is worthless
 

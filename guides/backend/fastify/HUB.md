@@ -79,6 +79,7 @@ src/
 │   └── tasks.ts             # query functions. know nothing about HTTP (they take no FastifyRequest · FastifyReply)
 ├── schemas/task.ts          # Zod schemas — requests (body · querystring · params) and responses (the serialization boundary)
 ├── services/                # the transaction boundary — task-service.ts · auth-service.ts (self-issued)
+├── integrations/            # one file per vendor — URL · headers · status-code interpretation end here; only a narrow result (issued · duplicate · rejected · outage) goes back to the domain
 ├── http/
 │   ├── app-error.ts         # AppError · ErrorCode
 │   ├── errors.ts            # the ERROR_STATUS table · toAppError · fieldErrors · SQLSTATE detection

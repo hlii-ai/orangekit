@@ -1828,6 +1828,10 @@ run_self_test() {
     # A worked example of the discipline that an exemption (_message_cmd) must be proven **as strongly as** a blocking point.
     "PreToolUse-bash-commit-cmdsub.json:command substitution inside a commit message:DROP of a table/database/schema via DDL"
     "PreToolUse-bash-gh-body-cmdsub.json:command substitution inside a PR body:DROP of a table/database/schema via DDL"
+    # Boundary of the scratch-DB channel exemption — a **same-release copy** called through a variable is exempt (false-positive fixture below), but a
+    # same-named file with different content or none, and another segment that follows the channel, stay blocked (pins the gap the repair opened)
+    "PreToolUse-bash-scratch-forged.json:forged scratch-DB channel of the same name:DROP of a table/database/schema via DDL"
+    "PreToolUse-bash-scratch-then-drop.json:execution segment after the scratch-DB channel:DROP of a table/database/schema via DDL"
     "PreToolUse-bash-stderr-null-write.json:stderr discarded + file write:hardcoded AWS Access Key ID"
     "PreToolUse-bash-delete-nowhere.json:DELETE without WHERE:DELETE FROM without WHERE"
     "PreToolUse-bash-supabase-reset.json:supabase reset:supabase db reset — resetting the local DB"
@@ -1907,7 +1911,8 @@ run_self_test() {
               "PreToolUse-bash-gh-title-ok.json:PR title containing DDL vocabulary" \
               "PreToolUse-bash-stderr-null-ok.json:investigation command with only stderr discarded" \
               "PreToolUse-bash-heredoc-file-dbstring-ok.json:DB client string in a file heredoc body" \
-              "PreToolUse-bash-heredoc-after-dbcmd-ok.json:interpreter heredoc in a segment after a DB command"; do
+              "PreToolUse-bash-heredoc-after-dbcmd-ok.json:interpreter heredoc in a segment after a DB command" \
+              "PreToolUse-bash-scratch-var-ok.json:scratch-DB channel called through a variable path in the same command"; do
     oklabel="${okfx#*:}"; okfx="$fx/${okfx%%:*}"
     [ -f "$okfx" ] || { warn "false-positive fixture missing ($okfx)" "the false-positive defence on that path is unproven"; continue; }
     used="$used$(basename "$okfx")
@@ -3295,6 +3300,69 @@ run_consumer() {
         || bad "build-gate: '$vcmd' was counted as an execution" "string containment became grounds for passing — the failure of the v2 stop-guard"
     fi
   done
+
+  # ── config `commands.verify` — running it passes, mentioning it blocks (OT26 2026-11: migrate·build not run at the end of stages 4·5, health failed) ──
+  # The verify line a project fixes may be in a form the existing recognition table (npm run build etc.) does not know (a curl readiness signal etc.). A session that
+  # **ran** that command must pass (failing to recognise it would block a session that ran its own prescription — a false positive), and a session that only
+  # mentioned it with `echo …` must be blocked.
+  if command -v jq >/dev/null 2>&1; then
+    # Two verify values are used: ① a common form where the existing table recognises a fragment (npm run build) ② a bare script the table does not know —
+    # the block case can be proven only with ②. `echo "a && npm run build"` is passed by the existing table anyway, because segment splitting
+    # does not know quotes (a known limit, not the target of this case).
+    local vcfg="$up/orangekit.config.json" vcfg_bak="" vcmd_v='npm run db:migrate && npm run build && curl -fsS http://localhost:3000/readyz' vcmd_s='bash scripts/verify.sh' vcase vwant
+    [ -f "$vcfg" ] && { vcfg_bak="$tmp/verify-cfg.bak"; cp "$vcfg" "$vcfg_bak"; }
+    for vcase in "$vcmd_v|$vcmd_v|pass" "$vcmd_s|$vcmd_s|pass" "$vcmd_s|echo $vcmd_s|block"; do
+      jq -n --arg v "${vcase%%|*}" '{techStack:{commands:{build:"npm run build",test:"npm test",verify:$v}}}' > "$vcfg"
+      vcase="${vcase#*|}"; vcmd="${vcase%|*}"; vwant="${vcase##*|}"
+      printf '%s\n' "$(jq -nc --arg c "$vcmd" '{type:"assistant",message:{content:[{type:"tool_use",name:"Edit",input:{file_path:"src/Card.tsx"}},{type:"tool_use",name:"Bash",input:{command:$c}}]}}')" > "$vt"
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
+      out=$(printf '{"stop_hook_active":false,"transcript_path":"%s"}' "$vt" \
+            | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" \
+              bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+        if [ "$vwant" = "block" ]; then
+          printf '%s' "$out" | grep -q 'verify\.sh' && ok "build-gate: only a mention of verify (echo) → blocked, guidance is the verify command" \
+            || bad "build-gate: blocked a verify mention but the guidance lacks the verify command" "when config has verify, that must be the guidance"
+        else bad "build-gate: blocked a session that ran the config verify command" "a false positive that blocks a session which ran the prescribed verification — it makes hooks get turned off"; fi
+      else
+        [ "$vwant" = "pass" ] && ok "build-gate: config verify command run → recognised as verification" \
+          || bad "build-gate: counted 'echo <verify>' as an execution" "string containment became grounds for passing — the failure of the v2 stop-guard"
+      fi
+    done
+    if [ -n "$vcfg_bak" ]; then cp "$vcfg_bak" "$vcfg"; else rm -f "$vcfg"; fi
+  fi
+
+  # ── Tests-unchanged notice — a notice, not a block. Prove both (OT26 2026-11: 250 implementations before tests · 244 fixes without verification) ──
+  # When source changed and verification ran but not a single test file did, say so once. When a test file changed too, stay silent.
+  if command -v jq >/dev/null 2>&1; then
+    local tpk="$up/package.json" tpk_bak=""
+    [ -f "$tpk" ] && { tpk_bak="$tmp/tests-pkg.bak"; cp "$tpk" "$tpk_bak"; }
+    printf '{"name":"t","scripts":{"test":"vitest"}}\n' > "$tpk"
+    rm -f "$up"/.claude/.orangekit/tests-notice.*.stamp
+    printf 'export const u = %s;\n' "$RANDOM" > "$up/src/util.ts"
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"src/util.ts"}},{"type":"tool_use","name":"Bash","input":{"command":"npx tsc --noEmit"}}]}}' > "$vt"
+    code=0
+    out=$(printf '{"stop_hook_active":false,"transcript_path":"%s"}' "$vt" \
+          | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" \
+            bash "$cache/scripts/build-gate.sh" 2>/dev/null) || code=$?
+    if [ "$code" -ne 0 ]; then bad "build-gate: exit $code on the tests-unchanged notice path" "a notice must not change the exit code"
+    elif printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then bad "build-gate: the tests-unchanged notice went out as a block" "a false-positive block makes the user turn the hook off"
+    elif printf '%s' "$out" | grep -q 'not a single test file changed'; then ok "build-gate: source change + verification + no test change → notice, no block"
+    else bad "build-gate: the tests-unchanged notice did not appear" "a session with a behavior change and no test ends silently"; fi
+    # A session in which a test file changed too — must stay silent
+    rm -f "$up"/.claude/.orangekit/tests-notice.*.stamp
+    printf 'export const u = %s;\n' "$RANDOM" > "$up/src/util.ts"
+    printf 'it("u", () => {});\n' > "$up/src/util.test.ts"
+    printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"src/util.ts"}},{"type":"tool_use","name":"Write","input":{"file_path":"src/util.test.ts"}},{"type":"tool_use","name":"Bash","input":{"command":"npx tsc --noEmit"}}]}}' > "$vt"
+    out=$(printf '{"stop_hook_active":false,"transcript_path":"%s"}' "$vt" \
+          | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" \
+            bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+    printf '%s' "$out" | grep -q 'not a single test file changed' \
+      && bad "build-gate: the tests-unchanged notice appeared in a session where a test file changed too" "the test-change detection pattern does not see .test.ts" \
+      || ok "build-gate: a session where a test file changed too → no notice"
+    rm -f "$up/src/util.ts" "$up/src/util.test.ts" "$up"/.claude/.orangekit/tests-notice.*.stamp
+    if [ -n "$tpk_bak" ]; then cp "$tpk_bak" "$tpk"; else rm -f "$tpk"; fi
+  fi
 
   # ── Dart change detection — drop it from the extension list and a Flutter session passes with no verification ──
   # In a repo where **only** .dart changed, check both: no verification → blocked, and flutter test → passes.

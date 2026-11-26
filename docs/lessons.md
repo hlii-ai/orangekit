@@ -648,3 +648,17 @@
 - situation: From 3.36.0 to 3.44.0 I bumped a minor every time, even for false-positive fixes and wording adjustments. The user pointed out, "You don't bump 1.X for every small change — small changes are 1.X.X, only big changes are 1.X, flagship launches are 1, 2, 3."
 - mistake: With no deciding criterion for the version unit, I picked a minor out of inertia at each release. The version number could not tell the size of a change.
 - lesson: Before a release, ask "is there anything consumers must newly learn or change?" If not, patch; if so, minor; a major is the user's decision. The canonical criterion is `docs/harness-anatomy.md` §08 "Version units".
+
+## [category: workflow] When fixing a harness from evaluation results, make the right design the default instead of dodging the penalized items
+
+- date: 2026-11-27
+- situation: After the OT26-build evaluation I wrote an improvement plan for the OK harness. The first draft ran "penalty factor → countermeasure", and the user pointed out, "if we fix it your way, development should be carried out with a more correct design, not merely avoid the penalty factors." The same day the user also reaffirmed, "if conditions are identical for everyone and it is not a grading error, don't touch it; verification is for more accurate measurement, not for raising scores."
+- mistake: I organized the document around the metrics, which left room for benchmark-specific names (endpoints, FR numbers) and for "changes that only raise the metric" to get mixed in.
+- lesson: For each item write "design principle → why it is right → where the harness derives or enforces it (skeleton · card · mechanical check)", and cite the metrics only as evidence. Measure whether it was applied by structure first, not by score (DB imports in routes 0 · request-ID header · operations with only `default` 0 · unmapped FRs 0).
+
+## [category: rule] A design rule kept only in a detailed guide is never loaded under the rules-only default — a blind spot created because the guide A/B scored only items the cards cover
+
+- date: 2026-11-27
+- situation: In OT26-build the OK output lost points in all three runs for SQL inside routes (46% of handlers) · no request ID · 4xx not declared in the spec · no idempotency key on point mutations. The layer rule lived only in `guides/backend/fastify/resources/project-structure.md` §5 and the request ID only in `api-endpoints.md`; after 3.36.0 moved the detailed guide to opt-in (default no), neither reached a consumer who installed only the cards. The card's "look up wiring and examples in the `backend-guide` skill" was a dead pointer when it was not installed, and even when installed, skill invocations in the A/B were zero.
+- mistake: The guide A/B scored only the traps the cards cover (NUL · log leaks), so it concluded "the cards are enough" held for design items too. When changing the default, I did not recount "the rule set a consumer receives with the default install".
+- lesson: Put rules that decide design not in assets that depend on being invoked (skills) but in cards loaded by path, the init skeleton, and mechanical checks (3.47.0 `backend-design.md`). A decision that changes a default recounts "what the consumer receives under the default" item by item, and the A/B must include in its tasks the items the changed default loses. What a card points to must read differently depending on whether it is installed (no dead pointers).
