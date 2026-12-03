@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/fastapi v3.47.0 verified 2026-08-24 fastapi@0.141 pydantic@2 pydantic-settings@2 sqlalchemy@2 alembic@1 asyncpg@0.31 uvicorn@0.52 pytest@9 pytest-asyncio@1 httpx@0.28 ruff@0.16 pyright@1 -->
+<!-- orangekit-pack: backend/fastapi v3.48.0 verified 2026-08-24 fastapi@0.141 pydantic@2 pydantic-settings@2 sqlalchemy@2 alembic@1 asyncpg@0.31 uvicorn@0.52 pytest@9 pytest-asyncio@1 httpx@0.28 ruff@0.16 pyright@1 -->
 
 # fastapi axis pack — hub fragments
 

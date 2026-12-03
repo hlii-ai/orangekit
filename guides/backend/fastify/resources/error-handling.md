@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/fastify v3.47.0 -->
+<!-- orangekit-pack: backend/fastify v3.48.0 -->
 # Error handling — one domain code yields both the status and the envelope
 
 This file owns `src/http/errors.ts` (the status table · normalization · SQLSTATE detection). `AppError` · `ErrorCode`

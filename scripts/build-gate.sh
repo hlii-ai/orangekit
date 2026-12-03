@@ -77,6 +77,29 @@ SRC_CHANGED=$(grep <<<"$CHANGED" -E '\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|s
 # stopped jq there, so every call after it was invisible — tests run later read as "not run" and blocked (consumer report N2).
 # No index file could be written at all (no writable state dir and no temp dir): read as "transcript cannot be read" — do not block
 orangekit_transcript_index "$TRANSCRIPT" "$SESSION_ID" || exit 0
+
+# ── 1-c. A subagent's edits are this session's edits too ─────────────
+# The main transcript holds none of the Edit·Write·Bash a subagent ran. So a session where the main agent worked as an orchestrator
+# (a subagent per slice) read as "this session touched 0 files" however many sources changed, and this gate never fired once —
+# in the OT26 evaluation (2026-11) all 3 OK runs had 0 blocks, and in two of them the main transcript had 0 source edits. Subagent transcripts
+# are left at `<transcript directory>/<session_id>/subagents/agent-*.jsonl` in the same format (timestamp · cwd · tool_use)
+# (docs/platform-contract.md §6 · measured 2026-12-03). Build the same index per file (the cache is split by agent id) and join them into one file.
+# If a subagent file cannot be read, carry on with the main index alone — an undecidable case is not folded into a block.
+_OK_MERGED=""
+_merge_subagents() {
+  local sub="$(dirname "$TRANSCRIPT")/${SESSION_ID}/subagents" f sid n=0
+  [ -n "$SESSION_ID" ] && [ -d "$sub" ] || return 0
+  for f in "$sub"/agent-*.jsonl; do
+    [ -r "$f" ] || continue
+    [ -n "$_OK_MERGED" ] || { _OK_MERGED=$(mktemp 2>/dev/null) || return 0; cat "$ORANGEKIT_TI" > "$_OK_MERGED"; _orangekit_ti_publish; }
+    sid="${SESSION_ID}.$(basename "$f" .jsonl)"; sid=${sid//[^A-Za-z0-9._-]/}
+    orangekit_transcript_index "$f" "$sid" || continue
+    n=$((n + 1)); printf 'F\t%s\n' "$f" >> "$_OK_MERGED"; cat "$ORANGEKIT_TI" >> "$_OK_MERGED"; _orangekit_ti_publish
+  done
+  [ -n "$_OK_MERGED" ] && { ORANGEKIT_TI="$_OK_MERGED"; trap 'rm -f "$_OK_MERGED" 2>/dev/null; _orangekit_ti_publish' EXIT; }
+  return 0
+}
+_merge_subagents
 _session_touched() {   # the T lines of the index = the old pass: "E<TAB>file" · "B<TAB>cwd<TAB>command (newlines as \037)"
   ORANGEKIT_SRC_LIST="$SRC_CHANGED" ORANGEKIT_ROOTS="$ORANGEKIT_ROOT
 $(cd "$ORANGEKIT_ROOT" 2>/dev/null && pwd -P)" awk '
@@ -284,8 +307,16 @@ fi
 # The commands are the V lines of the transcript index — what the old `jq … | awk` pass fed this awk. awk now reads the file
 # itself, so no writer can die of SIGPIPE when it exits early (that 141 under pipefail once read "ran" as "did not run" and
 # blocked almost every turn of a long session — consumer report 2026-10-23~28).
-_verification_ran() {
+# Both recognition functions report "did it run" together with **the time it last ran** (the index's Z lines) — 2-d below compares it with the last edit time.
+# An entry without a Z line (an old cache) leaves the time empty, and when it is empty no order judgment is made (undecidable = no block).
+_verification_ran() {   # awk exits 0 even when it finds nothing — an exit 1 inside a command substitution would fire the ERR trap and be logged in hookrun.log as an error
+  local r; r=$(_verification_scan)
+  [ -n "$r" ] || return 1
+  VERIFY_TS=${r#*$'\t'}; return 0
+}
+_verification_scan() {
   awk '
+    substr($0, 1, 2) == "Z\t" { ts = substr($0, 3); next }
     substr($0, 1, 2) != "V\t" { next }
     { $0 = substr($0, 3) }
     function head(s) {
@@ -299,17 +330,17 @@ _verification_ran() {
     { n = split($0, seg, /;|&&|\|\|/)
       for (i = 1; i <= n; i++) {
         s = head(seg[i]); split(s, w, /[ \t]+/); t = w[1]; sub(/.*\//, "", t)
-        if (t ~ /^(pytest|jest|vitest|mocha|tsc|vue-tsc|ruff|mypy|pyright|eslint|biome|tox|nox|gradlew|gradle|mvnw|mvn|make|xcodebuild)$/) { found = 1; exit }
+        if (t ~ /^(pytest|jest|vitest|mocha|tsc|vue-tsc|ruff|mypy|pyright|eslint|biome|tox|nox|gradlew|gradle|mvnw|mvn|make|xcodebuild)$/) { found = 1; last = ts; next }
         if (s ~ /(^|[ \t])(install|add|i)([ \t]|$)/) continue
         if (t ~ /^(pnpm|npm|yarn|bun|npx|bunx|uv|poetry|pipx|python|python3|py|deno)$/ \
-            && s ~ /[ \t][a-z:_-]*(build|test|typecheck|check|lint|pytest|unittest|jest|vitest|mocha|tsc|ruff|mypy|clippy)[a-z:_-]*([ \t"\047]|$)/) { found = 1; exit }
-        if (t ~ /^(cargo|go|dotnet|swift)$/ && s ~ /^[a-z0-9.\/-]+[ \t]+(build|test|check|clippy|vet)([ \t]|$)/) { found = 1; exit }
+            && s ~ /[ \t][a-z:_-]*(build|test|typecheck|check|lint|pytest|unittest|jest|vitest|mocha|tsc|ruff|mypy|clippy)[a-z:_-]*([ \t"\047]|$)/) { found = 1; last = ts; next }
+        if (t ~ /^(cargo|go|dotnet|swift)$/ && s ~ /^[a-z0-9.\/-]+[ \t]+(build|test|check|clippy|vet)([ \t]|$)/) { found = 1; last = ts; next }
         # App axis — flutter·dart count only when the subcommand is a verification (flutter pub get·flutter run are not)
-        if (t ~ /^(flutter|dart)$/ && s ~ /^[a-z0-9.\/-]+[ \t]+(analyze|test|build)([ \t]|$)/) { found = 1; exit }
+        if (t ~ /^(flutter|dart)$/ && s ~ /^[a-z0-9.\/-]+[ \t]+(analyze|test|build)([ \t]|$)/) { found = 1; last = ts; next }
       } }
-    END { exit found ? 0 : 1 }' "$ORANGEKIT_TI"
+    END { if (found) print "1\t" last }' "$ORANGEKIT_TI"
 }
-BUILD_RAN=0
+BUILD_RAN=0; VERIFY_TS=""
 _verification_ran && BUILD_RAN=1
 
 # ── 2-v. config `commands.verify` — the end is not "the build passed" but "migration → build → boot → readiness signal" ──
@@ -326,21 +357,114 @@ if [ -f "$CFG" ] && command -v jq >/dev/null 2>&1; then
   TEST_CMD=$(jq -r '.techStack.commands.test // empty' "$CFG" 2>/dev/null || printf '')
   VERIFY_CMD=$(jq -r '.techStack.commands.verify // empty' "$CFG" 2>/dev/null || printf '')
 fi
-_verify_cmd_ran() {   # is there a V line that actually ran ${VERIFY_CMD}?
+_verify_cmd_ran() {   # is there a V line that actually ran ${VERIFY_CMD}? — if so, VERIFY_TS gets the last run time
+  local r
   [ -n "$VERIFY_CMD" ] || return 1
-  ORANGEKIT_VERIFY_CMD="$VERIFY_CMD" awk '
+  r=$(ORANGEKIT_VERIFY_CMD="$VERIFY_CMD" awk '
     function squash(s) { gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
     BEGIN { want = squash(ENVIRON["ORANGEKIT_VERIFY_CMD"]); if (want == "") exit 1 }
+    substr($0, 1, 2) == "Z\t" { ts = substr($0, 3); next }
     substr($0, 1, 2) != "V\t" { next }
     { s = substr($0, 3); gsub(/\037/, " ", s); s = squash(s)
       if (index(s, want) == 0) next
       t = s; sub(/^([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*/, "", t); sub(/^(time|env|nice|sudo|command) /, "", t)
       split(t, w, " "); c = w[1]; sub(/.*\//, "", c)
       if (c ~ /^(echo|printf|grep|cat)$/) next      # mentioning the string is not running it
-      found = 1; exit }
-    END { exit found ? 0 : 1 }' "$ORANGEKIT_TI"
+      found = 1; last = ts }
+    END { if (found) print "1\t" last }' "$ORANGEKIT_TI")
+  [ -n "$r" ] || return 1
+  r=${r#*$'\t'}
+  if [ -z "$VERIFY_TS" ] || [[ "$r" > "$VERIFY_TS" ]]; then VERIFY_TS="$r"; fi
+  return 0
 }
-[ "$BUILD_RAN" -eq 0 ] && _verify_cmd_ran && BUILD_RAN=1
+if [ "$BUILD_RAN" -eq 0 ]; then _verify_cmd_ran && BUILD_RAN=1; else _verify_cmd_ran || true; fi
+
+# ── 2-d. Did verification run **after the last edit**? ─────────────────
+# "Once, somewhere in the session" is not grounds for passing — a file edited after the tests ran has never been verified. In the OT26 evaluation (2026-11),
+# in the run where the main agent coded directly the last source edit came **after** the last verification, and the defect-fix phase (stages 4~6) was like that in all 3 runs.
+# The time is the index's Z line (ISO UTC for main and subagents alike). An edit = the source path of an Edit·Write, or a Bash write segment
+# (`sed -i` · `>`/`>>` · `tee` · `cp`/`mv` destination) that points at a changed file of this session. An edit and a verification inside the same assistant entry
+# (the same time) count as the verification being later. If an entry without a time is mixed in (an old cache) no order judgment is made — undecidable.
+_last_edit_ts() {
+  ORANGEKIT_SRC_LIST="$SRC_CHANGED" awk '
+    function endswith(s, t) { return length(s) >= length(t) && substr(s, length(s) - length(t) + 1) == t }
+    function is_src(p,   i) { if (p ~ /^[A-Za-z]:\\/) gsub(/\\/, "/", p)
+      for (i = 1; i <= n; i++) if (p == w[i] || endswith(p, "/" w[i])) return 1
+      return 0 }
+    function mentions(s,   i, k, pre, post, p) {
+      for (i = 1; i <= n; i++) { p = b[i]; k = index(s, p)
+        while (k > 0) { pre = (k > 1) ? substr(s, k - 1, 1) : ""; post = substr(s, k + length(p), 1)
+          if (pre !~ /[A-Za-z0-9_.-]/ && post !~ /[A-Za-z0-9_.-]/) return 1
+          k2 = index(substr(s, k + 1), p); k = (k2 > 0) ? k + k2 : 0 } }
+      return 0 }
+    BEGIN { n = split(ENVIRON["ORANGEKIT_SRC_LIST"], w, "\n"); for (i = 1; i <= n; i++) { b[i] = w[i]; sub(/.*\//, "", b[i]) } }
+    substr($0, 1, 2) == "Z\t" { ts = substr($0, 3); next }
+    substr($0, 1, 2) != "T\t" { next }
+    { l = substr($0, 3) }
+    l ~ /^E\t/ { if (is_src(substr(l, 3))) { if (ts == "") miss = 1; else if (ts > last) last = ts } ; next }
+    l ~ /^B\t/ { c = l; sub(/^B\t[^\t]*\t/, "", c); gsub(/\037/, " ", c)
+      if (c ~ /(^|[ \t;&|(])(sed|gsed)[ \t]+-[A-Za-z]*i|(^|[ \t;&|(])tee[ \t]|[^<>]>>?[ \t]*[^ \t&|;]|(^|[ \t;&|(])(cp|mv|install)[ \t]/ && mentions(c)) {
+        if (ts == "") miss = 1; else if (ts > last) last = ts } }
+    END { if (miss) print "?"; else print last }' "$ORANGEKIT_TI"
+}
+EDIT_TS=""
+if [ "$BUILD_RAN" -eq 1 ]; then
+  EDIT_TS=$(_last_edit_ts)
+  if [ -n "$EDIT_TS" ] && [ "$EDIT_TS" != "?" ] && [ -n "$VERIFY_TS" ] && [[ "$EDIT_TS" > "$VERIFY_TS" ]]; then
+    BUILD_RAN=0; STALE_VERIFY="$VERIFY_TS"
+  fi
+fi
+
+# ── 2-e. Is every FR of the PRD in tasks.md? — the phase-closure gate ───
+# The 3 runs of the same PRD (OT26 2026-11) ended with 7·59·8 FRs defined in the PRD written nowhere in tasks.md, and those FRs stayed
+# unimplemented. "0 blank cells" alone does not catch it — the problem is an FR with no row at all. Checked only for work whose dev/active/*/tasks.md has an FR
+# mapping table. The PRD scope is the prd path that plan.md·tasks.md point at, else every file under dev/docs/prd·docs/prd. Only **definition rows**
+# (the first cell of `| FR-nnn |` · a `## FR-nnn` heading) count as ids — a group like `FR-201~284` in an overview is not a definition. On the tasks.md side it counts as decided
+# wherever it is written (a mapping row · `Excluded: FR-nnn — reason` · an abbreviation like `FR-101·102·104~110`). With no PRD or no mapping table nothing is judged.
+_fr_unmapped() {   # stdout: one unresolved FR id per line, last line "BLANK <number of rows with a blank cell>"
+  local tfiles pfiles="" ref p
+  tfiles=$(grep -lE '^\| *\**FR[-_ ]?[0-9]+' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true)
+  [ -n "$tfiles" ] || return 0
+  ref=$({ grep -hoE '[A-Za-z0-9_./-]*(^|/)prd/[A-Za-z0-9_./-]*' "$ORANGEKIT_ROOT"/dev/active/*/plan.md "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; } | sed 's#^\./##' | sort -u)
+  for p in $ref; do
+    [ -d "$ORANGEKIT_ROOT/$p" ] && pfiles="$pfiles"$'\n'"$(find "$ORANGEKIT_ROOT/$p" -name '*.md' 2>/dev/null)"
+    [ -f "$ORANGEKIT_ROOT/$p" ] && pfiles="$pfiles"$'\n'"$ORANGEKIT_ROOT/$p"
+  done
+  pfiles=$(grep <<<"$pfiles" -v '^$' || true)
+  [ -n "$pfiles" ] || pfiles=$(find "$ORANGEKIT_ROOT/dev/docs/prd" "$ORANGEKIT_ROOT/docs/prd" -name '*.md' 2>/dev/null || true)
+  [ -n "$pfiles" ] || return 0
+  local defined mentioned
+  defined=$(printf '%s\n' "$pfiles" | xargs -I{} awk '
+    match($0, /^\|[[:space:]]*\**FR[-_ ]?[0-9]+\**[[:space:]]*\|/) || match($0, /^#{1,6}[[:space:]]+\**FR[-_ ]?[0-9]+/) {
+      s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); print "FR-" (s + 0) }' {} 2>/dev/null | sort -u)
+  [ -n "$defined" ] || return 0
+  mentioned=$(grep <<<"$tfiles"$'\n'"$(ls "$ORANGEKIT_ROOT"/dev/archive/*/tasks.md 2>/dev/null || true)" -v '^$' | xargs -I{} awk '
+    { s = $0
+      while (match(s, /FR[-_ ]?[0-9]+(([[:space:]]*(·|,|~)[[:space:]]*(FR[-_ ]?)?[0-9]+)*)/)) {
+        tok = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        k = split(tok, part, /[[:space:]]*(·|,)[[:space:]]*/); prev = ""
+        for (i = 1; i <= k; i++) {
+          m = split(part[i], rg, /[[:space:]]*~[[:space:]]*/)
+          a = rg[1]; gsub(/[^0-9]/, "", a); a = a + 0; print "FR-" a; prev = a
+          if (m == 2) { bb = rg[2]; gsub(/[^0-9]/, "", bb); bb = bb + 0; if (bb >= a && bb - a <= 500) for (j = a; j <= bb; j++) print "FR-" j }
+        } } }' {} 2>/dev/null | sort -u)
+  comm -23 <(printf '%s\n' "$defined") <(printf '%s\n' "$mentioned")
+  printf 'BLANK %s\n' "$(printf '%s\n' "$tfiles" | xargs -I{} awk -F'|' '
+    /^\|[[:space:]]*\**FR[-_ ]?[0-9]+/ { sub(/^\|/, ""); sub(/\|[[:space:]]*$/, ""); n = split($0, c, "|")
+      for (i = 2; i <= n; i++) { v = c[i]; gsub(/[[:space:]]/, "", v); if (v == "") { blank++; break } } }
+    END { print blank + 0 }' {} 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
+}
+FR_BLOCK=""
+if [ "$BUILD_RAN" -eq 1 ]; then
+  _fr=$(_fr_unmapped 2>/dev/null || true)
+  _fr_ids=$(grep <<<"$_fr" -E '^FR-' || true)
+  _fr_blank=$(orangekit_num "$(awk <<<"$_fr" '/^BLANK /{ print $2 }')")
+  _fr_n=$(orangekit_num "$(grep <<<"$_fr_ids" -c . || true)")
+  if [ "$_fr_n" -gt 0 ] || [ "$_fr_blank" -gt 0 ]; then
+    FR_BLOCK=$(printf '**%s of the FRs the PRD defines appear nowhere in tasks.md**, and **%s FR mapping rows have a blank cell.**\n\n%s%s\n\nAdd a mapping row or record the decision as `Excluded: FR-nnn — reason`. An exclusion is a decision; a blank cell is undecided.' \
+      "$_fr_n" "$_fr_blank" "$(printf '%s\n' "$_fr_ids" | head -12 | tr '\n' ' ')" "$([ "$_fr_n" -gt 12 ] && printf '… and %s more' "$((_fr_n - 12))")")
+  fi
+fi
 
 # ── 2-b. Source changed but not a single test file did (notice, not a block) ──────
 # OT26 evaluation (2026-11): across one tool's 3 runs, 250 implementations before any test · 244 fixes without verification — the "test before a behavior
@@ -395,6 +519,12 @@ _ui_render_notice() {
   return 0
 }
 
+if [ "$BUILD_RAN" -eq 1 ] && [ -n "$FR_BLOCK" ]; then
+  orangekit_edge "build-gate" "build"
+  orangekit_emit_block "Stop" "$FR_BLOCK"
+  exit 0
+fi
+
 if [ "$BUILD_RAN" -eq 1 ]; then
   # The two notices are independent — both can go out in one Stop (each once per session). If two JSON fragments were concatenated, a Stop hook's output would
   # read only the first object, so when both apply they are merged into a single systemMessage
@@ -420,6 +550,11 @@ MORE=""
 [ "$SRC_COUNT" -gt 5 ] && MORE=$(printf '\n  ... and %s more' "$((SRC_COUNT-5))")
 
 orangekit_edge "build-gate" "build"   # block → re-enter build
-orangekit_emit_block "Stop" "$(printf '%s source files changed this session but the build/tests were not run.\n\n%s%s\n\nRun: %s\n\n(written ≠ working — verification is part of the same action)' \
-  "$SRC_COUNT" "$FILES" "$MORE" "$HINT")"
+if [ -n "${STALE_VERIFY:-}" ]; then
+  orangekit_emit_block "Stop" "$(printf '%s source files changed this session and verification ran, but **the last edit (%s) is after the last verification (%s)** — that edit has never been verified.\n\n%s%s\n\nRun again: %s\n\n(a file edited after the tests ran is an unverified file)' \
+    "$SRC_COUNT" "$EDIT_TS" "$STALE_VERIFY" "$FILES" "$MORE" "$HINT")"
+else
+  orangekit_emit_block "Stop" "$(printf '%s source files changed this session but the build/tests were not run.\n\n%s%s\n\nRun: %s\n\n(written ≠ working — verification is part of the same action)' \
+    "$SRC_COUNT" "$FILES" "$MORE" "$HINT")"
+fi
 exit 0

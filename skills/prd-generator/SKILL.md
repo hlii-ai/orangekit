@@ -31,9 +31,23 @@ Copy this checklist into your reply and tick it off as you go.
 Search `dev/docs/prd/` by feature name and keyword. If a related PRD exists, **do not create a new one** —
 propose an update and hand off to prd-reviewer.
 
-### Step 2: Collect the requirements
+### Step 2: Input ledger → questions → FR
 
-Ask only for what is missing (the same principle as the four entry-condition states — do not re-ask what you already know):
+**The ledger comes first.** Put the input you received — a planning document, a design bundle, the conversation — into one table **without omission**, then ask, and pull the FRs from the ledger.
+Three PRDs built from the same input diverged to 166 · 203 · 124 FRs (2026-11), and the cause was not the quality of the questions but a scope that was "written only as far as it was read".
+**An exclusion is a decision — a blank cell is undecided.**
+
+| Column | Content |
+| --- | --- |
+| Input unit | One planning-document table-of-contents item · one design-bundle screen id · one user utterance — the source of the rows is the planning document's table of contents and the design bundle's screen list |
+| Source | file path · page (section) · screen id |
+| Handling | `FR-nnn` (several joined with `·`) or `Excluded: <reason>` — **no blanks** |
+| Question | the number of the question asked of the PO because of that row, `-` if none |
+
+- Location: a single PRD uses template §7, a modular PRD uses `shared/input-ledger.md` (the phase documents only reference the ledger)
+- Ask **one topic at a time, pointing at a ledger row** — "§3.2 referral reward: what is the reward on a duplicate signup?". Do not ask what the ledger already filled in
+  (the same principle as the four entry-condition states). Write the answer straight into the ledger's handling column and the FR's acceptance criteria
+- Ask only when the items below are still empty after reading the ledger:
 
 | Item | Example question |
 | --- | --- |
@@ -58,7 +72,7 @@ add a section the template does not have only when the user asks for it.
 
 - `prd-overload.md`: overall summary + the Phase list + dependencies between Phases
 - `phases/phase-N-<name>.md`: template §3-§5 repeated per Phase
-- `shared/`: shared data model and vocabulary. **One place is the original, the rest reference it** (no duplicated description)
+- `shared/`: shared data model · vocabulary · `input-ledger.md` (the Step 2 ledger). **One place is the original, the rest reference it** (no duplicated description)
 
 ### Step 5: Save the files
 
@@ -67,7 +81,7 @@ add a section the template does not have only when the user asks for it.
 
 ### Step 6: Confirm with the user
 
-Present a generation summary (mode · FR count · Must count · open-question count) and get it confirmed.
+Present a generation summary (mode · FR count · Must count · open-question count · **ledger row count and exclusion count**) and get it confirmed. If the ledger has a blank handling cell, do not take confirmation.
 If the PRD is edited after confirmation, point the user to prd-reviewer's "verification after edits".
 
 ## Using the project context

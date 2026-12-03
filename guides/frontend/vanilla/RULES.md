@@ -6,7 +6,7 @@ paths:
   - "apps/**"
   - "lib/**"
 ---
-<!-- orangekit-pack: frontend/vanilla v3.47.0 -->
+<!-- orangekit-pack: frontend/vanilla v3.48.0 -->
 <!-- Stack core card — the admission conditions and the retirement procedure are in stack-guide-generator assets/guide-skeleton.md "Stack core card".
      The universal rules (no secrets behind the VITE_ prefix · no innerHTML injection · redirect allow-list) belong to security.md, so they are not here. -->
 

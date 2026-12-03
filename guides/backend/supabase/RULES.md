@@ -8,7 +8,7 @@ paths:
   - "lib/**"
   - "supabase/**"
 ---
-<!-- orangekit-pack: backend/supabase v3.47.0 -->
+<!-- orangekit-pack: backend/supabase v3.48.0 -->
 <!-- Stack core card — the admission conditions and the retirement procedure are in stack-guide-generator assets/guide-skeleton.md "Stack core card".
      The universal rules (secret placement · ownership in the query condition · a 0-row mutation is 404 · 404 instead of 403) belong to security.md, so they are not here.
      This axis has RLS — boundary items are written as "policy + application check, both". -->

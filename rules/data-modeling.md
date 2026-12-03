@@ -11,7 +11,7 @@ paths:
   - "alembic/**"
   - "**/*.sql"
 ---
-<!-- orangekit-rule-version: 3.43.0 -->
+<!-- orangekit-rule-version: 3.48.0 -->
 
 # Data Modeling Card
 
@@ -188,6 +188,8 @@ Mandatory checks when creating a new table:
 - [ ] Soft Delete tables: the active-row index and UNIQUE in the dialect's form (PG partial index / MySQL `(business_key, deleted_at)` + change the value on withdrawal) + the RLS condition updated (→ `deletion-strategy.md`)
 - [ ] Tables that require business history → create the `_{table}_history` history table at the same time (→ `change-history.md`)
 - [ ] When idempotency is needed: an `idempotency_key` UNIQUE column + TTL cleanup (→ `idempotency.md`)
+- [ ] Every invariant (INV) in the spec has a **constraint** that stops it (CHECK · UNIQUE · partial unique index · FK). An invariant checked only in app code counts as unimplemented — it is duplicated per path and one is missed
+- [ ] A state row with a start→end (session · ride · recording) blocks concurrent starts with a "one active per owner" partial unique index, and the server issues the ID (`backend-design.md` "Defaults when the spec is silent")
 - [ ] Personal or sensitive columns: a retention period and what enforces it (job · TTL) + a per-subject erasure path (anonymize the references then hard delete the subject, or an intended subject FK `ON DELETE CASCADE`). If undecided, record the reason for indefinite retention in the table definition (→ `deletion-strategy.md`)
 
 **Scratch DB for verification** — to try a migration on an empty DB or a copy, create it with `<plugin-root>/scripts/security-check.sh --scratch-db new <name> [--template <DB>]` (it prints the connection URL), work in it with `--scratch-db psql <name> …`, and remove it with `--scratch-db drop <name>|--all`.

@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/node-nest v3.47.0 verified 2026-08-24 @nestjs/common@11 @nestjs/core@11 @nestjs/platform-express@11 @nestjs/config@4 @nestjs/typeorm@11 @nestjs/mapped-types@2 typeorm@1 pg@8 class-validator@0.15 class-transformer@0.5 reflect-metadata@0.2 rxjs@7 typescript@5 @nestjs/testing@11 jest@30 ts-jest@29 supertest@7 @types/jest@30 @types/supertest@6 @types/node@22 -->
+<!-- orangekit-pack: backend/node-nest v3.48.0 verified 2026-08-24 @nestjs/common@11 @nestjs/core@11 @nestjs/platform-express@11 @nestjs/config@4 @nestjs/typeorm@11 @nestjs/mapped-types@2 typeorm@1 pg@8 class-validator@0.15 class-transformer@0.5 reflect-metadata@0.2 rxjs@7 typescript@5 @nestjs/testing@11 jest@30 ts-jest@29 supertest@7 @types/jest@30 @types/supertest@6 @types/node@22 -->
 
 # node-nest axis pack — hub fragments
 

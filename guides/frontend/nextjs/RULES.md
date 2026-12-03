@@ -6,7 +6,7 @@ paths:
   - "apps/**"
   - "lib/**"
 ---
-<!-- orangekit-pack: frontend/nextjs v3.47.0 -->
+<!-- orangekit-pack: frontend/nextjs v3.48.0 -->
 <!-- Stack core card — the admission conditions and the retirement procedure are in stack-guide-generator assets/guide-skeleton.md "Stack core card".
      The universal rules (no secrets behind the NEXT_PUBLIC_ prefix · an action is an entry point too, so auth first · no raw HTML injection) belong to security.md, so they are not here. -->
 

@@ -1,4 +1,4 @@
-<!-- orangekit-rule-version: 3.47.0 -->
+<!-- orangekit-rule-version: 3.48.0 -->
 <!-- **Do not add paths: frontmatter.** The moment you do, this turns into conditional loading and
      stops appearing at session start. This card is needed "before work begins", so
      it has to be loaded already at a point when no file has been opened yet.
@@ -57,7 +57,7 @@ refactoring, and refactoring happens only when separately requested.
 | P1 | The request is one sentence and the intent is ambiguous | `/prompt-enhancer` |
 | P2 | There is no matching PRD in `dev/docs/prd/` | `/prd-generator` |
 | P3 | The work spans sessions (multiple tasks) | `/dev-docs-generator` — if it touches both frontend and backend, do steps 1·2 of "Inner order" below here first |
-| P4 | Always | The main session implements it directly — a behavior change in a repository that has a test runner goes through `/test-driven-development`. **Bug and report fixes follow the same discipline** — reproduction loop (`code-change.md`) → regression test first → fix → one entry in `docs/lessons.md` per report. Skipping at the fix stage what was honoured at the implementation stage is the observed failure |
+| P4 | Always | **With two or more slices in tasks.md the main session is an orchestrator** — for each slice hand a subagent that slice's block (what to read first · contract · completion evidence) as the brief, and main itself does only contract · integration · verification. Direct coding only when there is one slice. (Of 3 runs of the same PRD, only the run where main coded everything directly had 0 reviewers · 0 TDD · the most missed FRs — 2026-11.) A behavior change in a repository that has a test runner goes through `/test-driven-development`. **Bug and report fixes follow the same discipline** — reproduction loop (`code-change.md`) → regression test first → fix → one entry in `docs/lessons.md` per report. Skipping at the fix stage what was honoured at the implementation stage is the observed failure |
 | P5 | **The reversibility class sets the intensity** | Reversible → `/completion-review` · Costly or higher → `orangekit-reviewer` |
 | P6 | **Irreversible** | `orangekit-reviewer` multi-lens fan-out (+ optional `/codex-cross-check`) |
 

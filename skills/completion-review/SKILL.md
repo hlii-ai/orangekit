@@ -52,11 +52,17 @@ if even one check fails, do not archive and report that item instead:
 - [ ] Were the project documents named by the Step 1 table actually updated (or, if no update was needed, is that judgement written down)?
 - [ ] If the implementation diverged from the PRD anywhere, was it reported to the user (no automatic fixes)?
 - [ ] Is every cell of the **FR mapping** in `tasks.md` filled in? — an FR left empty is reported as "not implemented" and the work is not archived (even if the tests are green)
+- [ ] Is **every** FR id the PRD defines present in `tasks.md`? — an id that is missing gets its decision written as a mapping row or `Excluded: FR-nnn — reason` (the closing gate makes the same comparison)
+- [ ] Did you leave the **FR cross-check table as a file** — `dev/active/<feature-name>/fr-check.md`: `| FR | test · demo path | result (pass/fail/not implemented) |`. Copy the result column from the tests · demos **actually run this time**. If even one is a fail or not implemented, do not archive
+- [ ] Does the `Completion evidence` of every Costly-or-above slice (the `Reversibility class` line) carry a review record (`Review: orangekit-reviewer …`)? — if not, report it as "unreviewed"
+- [ ] For bug or report-fix work, was an entry for this report added to `docs/lessons.md` (`git diff --stat HEAD -- docs/lessons.md`)? — 0 lessons after handling defect reports is a failure observed in all three runs
 
 ```bash
 grep -n '^- \[ \]' dev/active/<feature-name>/tasks.md   # unchecked remainder
 git diff --stat HEAD -- dev/docs/                        # project docs really were updated
 grep -nE '^\| FR-[^|]*\|( *\|){3}' dev/active/<feature-name>/tasks.md   # empty cells in the FR mapping (must be 0 lines)
+grep -hoE '^\| *FR-[0-9]+' dev/docs/prd/**/*.md docs/prd/**/*.md 2>/dev/null | tr -d '| ' | sort -u | while read -r id; do grep -q "$id" dev/active/<feature-name>/tasks.md || echo "unmapped $id"; done
+grep -cE 'not implemented|fail' dev/active/<feature-name>/fr-check.md     # archive only when 0
 ```
 
 ### Step 5: Report completion to the user
@@ -64,7 +70,7 @@ grep -nE '^\| FR-[^|]*\|( *\|){3}' dev/active/<feature-name>/tasks.md   # empty 
 Four lines. This skill closes out Reversible changes, so a long report is itself a cost.
 
 ```
-Updated: <N files> (dev docs N · project docs N)
+Updated: <N files> (dev docs N · project docs N) · FR cross-check <pass N / total M> (fr-check.md)
 Archived: dev/active/<name> → dev/archive/<name>   (or: skipped — reason)
 Remaining: <unchecked items and their exclusion reasons, or "none">
 Needs confirmation: <where the implementation diverged from the PRD, or "none">

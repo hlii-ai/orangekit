@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/fastify v3.47.0 -->
+<!-- orangekit-pack: backend/fastify v3.48.0 -->
 # API endpoints — route plugin · response envelope · error envelope
 
 This file owns `src/http/app-error.ts` (`AppError` · `ErrorCode`) · `src/http/error-handler.ts` (`errorHandler`) ·
@@ -253,7 +253,9 @@ app.post('/', { schema: { body: TaskCreateSchema, response: { 201: One, 401: Err
 
 A POST with a hard-to-reverse side effect — money · points · issuance by an external party — takes an `Idempotency-Key` header and returns **the first response as it was**
 to a repeat request with the same key (store key → status code · body, expire after 24h). Mobile retries are normal behavior and a double deduction is an incident.
-The universal rule and its basis are in `.claude/rules/backend-design.md`.
+The key is **leased** — when a request starts, insert an `in_progress` row first (the `idempotency_key` UNIQUE guarantees the claim, lease 30 s), a concurrent request with the same key
+gets 409 `CONFLICT`, and a resend takes over an unfinished row whose lease has expired. "Store the first response" alone leaves the key of a process that died mid-request
+incomplete forever. The universal rule and its basis are in `.claude/rules/backend-design.md`.
 
 ## Misuse list ① — Express · seam-era habits → Fastify 5 + contract v1 idioms
 

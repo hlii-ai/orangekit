@@ -292,6 +292,14 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
 4. Parse the transcript JSONL, extract **only the commands of the assistant's Bash tool calls**, and check
    whether a build/test/typecheck/lint command was actually there.
 5. If not, read the real commands from `orangekit.config.json`, give concrete guidance, and block with `continue:false`.
+6. **A subagent's edits are this session's too** (v3.48.0). Read `<transcript directory>/<session_id>/subagents/agent-*.jsonl` with the same index and
+   join them — when main works as an orchestrator its own transcript has 0 edits, so the gate stayed silent forever
+   (OT26 2026-11 · 0 blocks in 3 runs).
+7. **Verification must come after the last edit** (v3.48.0). Using the index's `Z` lines (entry timestamps), compare the order of the last source edit and the last
+   verification, and block with "that edit was never verified" if the edit is later. If an entry without a time is mixed in, no verdict is made (3-state).
+8. **Every FR of the PRD must be in tasks.md** (v3.48.0). When `dev/active/*/tasks.md` has an FR mapping table, block if any FR id the PRD **defines**
+   (`| FR-nnn |` rows · `## FR-nnn`) appears nowhere in tasks.md (a mapping row · `Excluded: FR-nnn — reason` · an abbreviation like `FR-101·102·104~110`
+   all count as decisions), or if a mapping row has a blank cell. The 3 runs of the same PRD ended with 7·59·8 FRs unwritten.
 
 **Why it exists** — v2's `stop-guard` **never once blocked.** There were two reasons, and each left a
 different lesson:

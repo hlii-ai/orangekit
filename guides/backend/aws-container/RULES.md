@@ -7,7 +7,7 @@ paths:
   - "services/**"
   - "lib/**"
 ---
-<!-- orangekit-pack: backend/aws-container v3.47.0 -->
+<!-- orangekit-pack: backend/aws-container v3.48.0 -->
 <!-- Stack core card — the admission conditions and the retirement procedure are in stack-guide-generator assets/guide-skeleton.md "Stack core card".
      The universal rules (ownership in the query condition · 0-row mutation = 404 · 404 instead of 403 · no internal details in error responses or logs) belong to security.md, so they are not here.
      This axis is dataLayerPolicyEngine: false — the application layer is the only boundary. -->

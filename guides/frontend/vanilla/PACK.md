@@ -1,4 +1,4 @@
-<!-- orangekit-pack: frontend/vanilla v3.47.0 verified 2026-08-24 vite@8 zod@4 vitest@4 happy-dom@20 typescript@7 -->
+<!-- orangekit-pack: frontend/vanilla v3.48.0 verified 2026-08-24 vite@8 zod@4 vitest@4 happy-dom@20 typescript@7 -->
 
 # vanilla axis pack — hub fragment
 

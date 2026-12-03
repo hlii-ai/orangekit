@@ -64,6 +64,13 @@ grep -cE '^\| *FR-[0-9]' <PRD>       # number of FR rows (0 means an A Critical)
 
 - [ ] Are problem definition · goals/non-goals · functional requirements · constraints · open questions all present?
 - [ ] Is **non-goals** non-empty? (a PRD that never closes its scope spreads without limit during implementation)
+- [ ] Is there an **input ledger** (§7 or `shared/input-ledger.md`) with 0 blank cells in the handling column? — a blank is an **undecided scope**, so it is Critical.
+  If a design bundle (`dev/docs/design/**`) exists, 0 of its screen ids may be absent from the ledger (a screen with neither an FR nor an exclusion reason disappears in implementation)
+
+```bash
+grep -nE '^\| [^|]+\| [^|]+\|[[:space:]]*\|' <ledger>                         # blank handling cell (must be 0 lines)
+grep -rhoE '[A-Za-z0-9_-]+\.(png|svg)|screen[-_ ]?[A-Za-z0-9]+' dev/docs/design 2>/dev/null | sort -u   # screen id candidates ↔ grep the ledger
+```
 
 #### B. Requirement clarity
 

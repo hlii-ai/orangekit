@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/fastify v3.47.0 -->
+<!-- orangekit-pack: backend/fastify v3.48.0 -->
 # Operations — boot · health checks · draining · logging
 
 This file owns `src/index.ts` (boot · signals) and `src/ops/` (health checks · logger options · shutdown). The
@@ -149,6 +149,8 @@ interval (times the threshold count) and shorter than the deregistration delay.
 
 `pool.end()` comes **after** `close()` — so in-flight requests do not lose their last query. Past the deadline
 (`SHUTDOWN_TIMEOUT_MS`) it forces an exit: one request that never finishes is not allowed to stall the whole deploy.
+Do not use `forceCloseConnections: true` — `close()` then cuts sockets without waiting for in-flight requests. The default `'idle'`
+cuts only idle connections, which is the correct form (policy `no-force-close`). The deadline is the only means of forcing a shutdown.
 
 ## 5. Logger options (`src/ops/logger.ts`)
 
@@ -179,6 +181,9 @@ options object or use `loggerInstance` <!-- verified: ran fastify@5.12.7 -->.
 
 Inside a request, use `req.log` — it carries `reqId`, so one request's logs can be stitched together. `console.log`
 has none of that, no level, and no redact (policy `no-console`).
+
+Do not lower `LOG_LEVEL` to `silent` in tests or CI — that is why `silent` is not in `EnvSchema`'s enum (`input-validation.md` §2).
+A 5xx that happens in an environment with logs off has to be reproduced by a person to find its cause (`.claude/rules/backend-design.md` "Defaults when the spec is silent").
 
 ## 6. The connection pool and deploy targets
 

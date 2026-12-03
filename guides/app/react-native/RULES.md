@@ -7,7 +7,7 @@ paths:
   - "lib/**"
   - "app.config.*"
 ---
-<!-- orangekit-pack: app/react-native v3.47.0 -->
+<!-- orangekit-pack: app/react-native v3.48.0 -->
 <!-- Stack core card — the admission conditions and the retirement procedure are in stack-guide-generator assets/guide-skeleton.md "Stack core card".
      The universal rules (no secrets behind the EXPO_PUBLIC_ prefix · redirect allow-list · a screen guard is not a boundary) belong to security.md, so they are not here. -->
 

@@ -90,6 +90,8 @@ After generating, check the items below, fix any that fail, and check once more.
 - If the work touches both frontend and backend, does `dev/docs/api/wire-contract.md` exist with this feature's endpoints in §4?
 - Is the plan's verification path an executable command?
 - Does each slice have `Read first` (if the `--owning` output is empty, "none") — was it computed with the `dev/docs/**` paths that slice will edit included?
+- Does each slice have `Reversibility class` and `Completion evidence` lines — does the test path in the completion evidence match a row of the plan.md test-strategy table?
+- Does plan.md have the rule-placement table and the test-strategy table (for work with business rules, is the placement table non-empty)?
 
 ## Reference documents
 

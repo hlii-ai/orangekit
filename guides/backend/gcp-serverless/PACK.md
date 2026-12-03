@@ -1,4 +1,4 @@
-<!-- orangekit-pack: backend/gcp-serverless v3.47.0 verified 2026-08-24 hono@4 @hono/node-server@2 @google-cloud/firestore@9 jose@6 zod@4 typescript@7 vitest@4 @types/node@26 -->
+<!-- orangekit-pack: backend/gcp-serverless v3.48.0 verified 2026-08-24 hono@4 @hono/node-server@2 @google-cloud/firestore@9 jose@6 zod@4 typescript@7 vitest@4 @types/node@26 -->
 
 # gcp-serverless axis pack — hub fragments
 

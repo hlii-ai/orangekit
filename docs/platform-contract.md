@@ -256,3 +256,10 @@ checked: 2026-08-24 · source: https://code.claude.com/docs/en/sub-agents
   the permission is absent" on an allowlist alone and that claim quietly becomes false
 - The main conversation's auto memory is not inherited by subagents
 - Agents do not inherit `.claude/rules/` → write the norms they need directly into the prompt
+- **A subagent's transcript is not in the main transcript.** Measured (2026-12-03 · Claude Code 2.x):
+  it is written separately to `<directory of the main transcript>/<session_id>/subagents/agent-<agentId>.jsonl` (with `agent-<id>.meta.json` beside it),
+  and the line format is the same as main's — `type` · `timestamp` (ISO UTC) · `cwd` · `sessionId` (the main session id) · `agentId` · `isSidechain: true` ·
+  `message.content[].tool_use`. The hook input (`transcript_path`) points only at the main file, so **a hook that reads only main cannot see the edits a subagent made** —
+  the cause of `build-gate` never blocking once across the OT26 evaluation's 3 runs. To count a session's edits, read this directory too
+  (`scripts/build-gate.sh` 1-c). No description of this path was found in the official docs — if the file layout changes, it shows up in real use rather than in the `--self-test`
+  subagent fixture, so check at evaluation time that `subagents/` actually appears

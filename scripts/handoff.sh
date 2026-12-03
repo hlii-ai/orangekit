@@ -68,13 +68,27 @@ if [ -d "$ORANGEKIT_ROOT/dev/active" ]; then
         while IFS= read -r t; do add "$t"; done < <({ grep '^[[:space:]]*- \[ \]' "$TF" 2>/dev/null || true; } | head -5 | sed 's/^[[:space:]]*- \[ \]/  -/')
       fi
       add "- file: \`${TF#$ORANGEKIT_ROOT/}\`"
+      # Slice status snapshot — the resuming session sees "which slice was in progress" per slice, not as a checkbox total.
+      # (OT26 2026-11: in all 3 runs the tasks.md progress and the working tree disagreed on resume, and the next phase started anyway)
+      SL=$(awk '/^### S[0-9]+/ { if (name != "") printf "%s|%d|%d\n", name, d, t; name = $0; sub(/^### /, "", name); d = 0; t = 0; next }
+                /^[[:space:]]*- \[x\]/ { d++ } /^[[:space:]]*- \[ \]/ { t++ }
+                END { if (name != "") printf "%s|%d|%d\n", name, d, t }' "$TF" 2>/dev/null || true)
+      if [ -n "$SL" ]; then
+        add "- slices:"
+        while IFS='|' read -r sn sd st; do
+          [ -z "$sn" ] && continue
+          if [ "$st" -eq 0 ] 2>/dev/null; then mark="done"; elif [ "$sd" -eq 0 ] 2>/dev/null; then mark="not started"; else mark="**in progress**"; fi
+          add "  - ${sn} — ${sd}/$((sd + st)) ${mark}"
+        done <<< "$SL"
+      fi
     fi
   done < <({ find "$ORANGEKIT_ROOT/dev/active" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true; } | head -3)
 fi
 
 [ -z "$OUT" ] && exit 0
 add ""
-add "> Refer to the files above and carry on with the work."
+add "> Resume procedure: ① match the uncommitted list above against the files of the \"in progress\" slice and settle how far it got from the working tree (the checks in tasks.md are claims)"
+add "> ② run that slice's completion evidence (the test path) first ③ if there was no verification after the last edit, start there. Refer to the files above and carry on with the work."
 
 # ── On SessionEnd, a file is left as well ─────────────────────────────
 if [ "$EVENT" = "SessionEnd" ]; then

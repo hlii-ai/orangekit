@@ -3364,6 +3364,77 @@ run_consumer() {
     if [ -n "$tpk_bak" ]; then cp "$tpk_bak" "$tpk"; else rm -f "$tpk"; fi
   fi
 
+  # ── Phase-closure gate (OT26 2026-11: 0 blocks in 3 runs) — proven on both sides, three ways ──
+  # ⓐ A subagent's edits are this session's edits: a session where main only ran `ls` and a subagent edited the source → no verification = blocked, main verifying afterwards = passes
+  # ⓑ Verification must come **after** the last edit: tsc → Edit is blocked, Edit → tsc passes, both inside one entry passes
+  # ⓒ Every FR of the PRD must be in tasks.md: defined but absent anywhere → blocked (id named), `Excluded:` and abbreviations (`FR-101·102·104~110`) count as decisions, a blank-cell row → blocked
+  if command -v jq >/dev/null 2>&1; then
+    sec "Phase-closure gate (build-gate)"
+    local gts gline gE gB gsub gcase glabel gwant gneed gout gsid
+    gts() { printf '2026-12-03T01:00:%02d.000Z' "$1"; }
+    gE() { printf '{"type":"tool_use","name":"Edit","input":{"file_path":"%s/src/Card.tsx"}}' "$up"; }
+    gB() { printf '{"type":"tool_use","name":"Bash","input":{"command":"%s"}}' "$1"; }
+    gline() { local t="$1"; shift; printf '{"type":"assistant","uuid":"%s-%s","timestamp":"%s","cwd":"%s","message":{"content":[%s]}}\n' "$RANDOM" "$RANDOM" "$(gts "$t")" "$up" "$(IFS=,; printf '%s' "$*")"; }
+    gsub() { mkdir -p "$tmp/$1/subagents"; cat > "$tmp/$1/subagents/agent-a1.jsonl"; }
+    # Case: label|session id|expected (block·pass)|phrase the message must contain when blocked
+    # The transcript and the subagent file are built per case in the case clause below
+    for gcase in "Edit+tsc in the same entry|g1|pass|" "Edit after tsc|g2|block|last edit" "tsc after Edit|g3|pass|" \
+                 "only a subagent edits, no verification|g4|block|were not run" "subagent edits, main runs tsc afterwards|g5|pass|" \
+                 "subagent edits after main tsc|g6|block|last edit"; do
+      IFS='|' read -r glabel gsid gwant gneed <<< "$gcase"
+      rm -rf "$tmp/$gsid"
+      case "$gsid" in
+        g1) gline 1 "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt" ;;
+        g2) { gline 1 "$(gB 'npx tsc --noEmit')"; gline 5 "$(gE)"; } > "$vt" ;;
+        g3) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; } > "$vt" ;;
+        g4) gline 1 "$(gB 'ls')" > "$vt"; gline 2 "$(gE)" | gsub g4 ;;
+        g5) { gline 1 "$(gB 'ls')"; gline 9 "$(gB 'npx tsc --noEmit')"; } > "$vt"; gline 2 "$(gE)" | gsub g5 ;;
+        g6) { gline 1 "$(gB 'ls')"; gline 3 "$(gB 'npx tsc --noEmit')"; } > "$vt"; gline 7 "$(gE)" | gsub g6 ;;
+      esac
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
+      gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"%s"}' "$vt" "$gsid" \
+             | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if printf '%s' "$gout" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+        if [ "$gwant" = block ]; then
+          printf '%s' "$gout" | grep -q -- "$gneed" && ok "build-gate: $glabel → blocked (reason matches)" \
+            || bad "build-gate: $glabel → blocked, but the reason differs" "it only proves anything if it blocks for the intended reason: '$gneed'"
+        else bad "build-gate: $glabel → blocked (false positive)" "blocking a session that ran verification gets the hook turned off"; fi
+      else
+        [ "$gwant" = pass ] && ok "build-gate: $glabel → passes" \
+          || bad "build-gate: $glabel → passed (miss)" "it cannot see subagent edits or an edit after verification — the cause of 0 blocks in the OT26 3 runs"
+      fi
+      rm -rf "$tmp/$gsid"
+    done
+    # ⓒ FR scope gate — put a PRD and tasks.md in the working tree
+    mkdir -p "$up/dev/active/feat" "$up/dev/docs/prd"
+    printf '# PRD\n\n| ID | Requirement |\n| --- | --- |\n| FR-1 | a |\n| FR-2 | b |\n| FR-3 | c |\n| FR-201~284 | a group in the overview — not a definition |\n\n## FR-4\n' > "$up/dev/docs/prd/prd-x.md"
+    printf '# Tasks\n\n## FR mapping\n| FR | Slice | Endpoint | Test |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n| FR-4 | S1 | /d | t |\n\nExcluded: FR-3 — out of scope\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md"
+    for gcase in "FR-2 unresolved|block|FR-2" "FR-2 added|pass|" "blank-cell row|block|blank cell" "abbreviation FR-101·102·104~110|pass|"; do
+      IFS='|' read -r glabel gwant gneed <<< "$gcase"
+      case "$glabel" in
+        "FR-2 added") printf '| FR-2 | S1 | /b | t |\n' >> "$up/dev/active/feat/tasks.md" ;;
+        "blank-cell row") printf '| FR-5 | e |\n' >> "$up/dev/docs/prd/prd-x.md"; printf '| FR-5 | S1 |  | t |\n' >> "$up/dev/active/feat/tasks.md" ;;
+        "abbreviation"*) printf '| FR-101 | a |\n| FR-102 | a |\n| FR-105 | a |\n| FR-110 | a |\n' > "$up/dev/docs/prd/prd-x.md"
+                 printf '| FR | S |\n| --- | --- |\n| FR-101·102·104~110 | S1 |\n' > "$up/dev/active/feat/tasks.md" ;;
+      esac
+      gline 1 "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt"
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
+      gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g7"}' "$vt" \
+             | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if printf '%s' "$gout" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+        if [ "$gwant" = block ]; then
+          printf '%s' "$gout" | grep -q -- "$gneed" && ok "build-gate: FR gate — $glabel → blocked (reason matches)" \
+            || bad "build-gate: FR gate — $glabel → blocked, but the reason differs" "the message must contain '$gneed'"
+        else bad "build-gate: FR gate — $glabel → blocked (false positive)" "it counted a decided FR (mapping row·exclusion·abbreviation) as unresolved"; fi
+      else
+        [ "$gwant" = pass ] && ok "build-gate: FR gate — $glabel → passes" \
+          || bad "build-gate: FR gate — $glabel → passed (miss)" "an FR defined in the PRD is absent from tasks.md and the session still ended — 7·59·8 in the OT26 3 runs"
+      fi
+    done
+    rm -rf "$up/dev" "$up"/.claude/.orangekit/transcript-index.g*
+    unset -f gts gE gB gline gsub
+  fi
+
   # ── Dart change detection — drop it from the extension list and a Flutter session passes with no verification ──
   # In a repo where **only** .dart changed, check both: no verification → blocked, and flutter test → passes.
   # Check only one side and both "always block" and "always pass" get through.

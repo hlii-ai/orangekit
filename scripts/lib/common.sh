@@ -451,7 +451,8 @@ orangekit_fields() {
 # byte for byte what its own pass printed. The result is cached in the state dir per session, with the byte offset reached,
 # and the next call parses only the appended tail (a 2 MB tail: 0.04 s).
 #
-# Cache file: `OKTI1 <committed offset> <kerr committed> <kerr view> <data bytes> <inode> <transcript>|<first line>|`, the committed lines,
+# Z line = `Z<TAB><ISO timestamp>` — the time of the assistant entry the following T/V/U lines belong to (build-gate uses it to judge the "verification after the last edit" order; OKTI1→2)
+# Cache file: `OKTI2 <committed offset> <kerr committed> <kerr view> <data bytes> <inode> <transcript>|<first line>|`, the committed lines,
 # a line `P`, then the lines of a last transcript line that may still be half written (re-parsed by the next call).
 # It is trusted only when all of these hold — anything else is a full re-read, never an empty view:
 #   · same transcript path, same inode, same first line (a replaced file starts over)
@@ -501,7 +502,9 @@ def recs_full: [fromjson?] as $d
       # tc · vr · ui all start with select(.type=="assistant"): on any other object they print nothing and cannot fail
       | {o: ([$k[] | strings | tag("K")]
              + (if ($j | type) == "object" and $j.type != "assistant" then [] else
-                 [$j | try tc catch empty | tag("T")] + [$j | try vr catch empty | okraw | tag("V")]
+                 (if (($j | type) == "object" and (($j.timestamp // "") | type) == "string" and ($j.timestamp // "") != "")
+                    then ["Z\t" + $j.timestamp] else [] end)
+                 + [$j | try tc catch empty | tag("T")] + [$j | try vr catch empty | okraw | tag("V")]
                  + [$j | try ui catch empty | okraw | tag("U")] end)),
          e: (if ($k | any(type == "object")) then 1 else 0 end)}
     end;
@@ -527,7 +530,7 @@ def recs: if skip then {o: [], e: -1} else recs_full end;
                                else {c: $c, k: $kc, v: .pe, cut: 0} end)                       # a half-written last line: nothing committed
             elif $nl == 1 then {c: $sz, k: .e, v: .e, cut: (.o | length)}
             else {c: $c, k: $kc, v: .e, cut: 0} end) as $cm
-      | "OKTI1 \($cm.c) \($cm.k) \($cm.v) \($dl + ([.o[:$cm.cut][] | length + 1] | add // 0)) \($ino) \($key)",
+      | "OKTI2 \($cm.c) \($cm.k) \($cm.v) \($dl + ([.o[:$cm.cut][] | length + 1] | add // 0)) \($ino) \($key)",
         (if $oc != "" then $oc else empty end), .o[:$cm.cut][], "P", .o[$cm.cut:][]
       end
   end'
@@ -554,7 +557,7 @@ orangekit_transcript_index() {
     IFS= read -r -n 200 fp < "$tp" || true
     key="$tp|${fp//$'\r'/}|"
     if [ -f "$cache" ] && IFS=' ' read -r magic c kc kv hdl hino rest < "$cache" 2>/dev/null \
-       && [ "$magic" = OKTI1 ] && [ "$hino" = "$ino" ] && [ "$rest" = "$key" ] && [[ "$hdl" =~ ^[0-9]+$ ]] \
+       && [ "$magic" = OKTI2 ] && [ "$hino" = "$ino" ] && [ "$rest" = "$key" ] && [[ "$hdl" =~ ^[0-9]+$ ]] \
        && [[ "$c" =~ ^[0-9]+$ ]] && [[ "$kc" =~ ^[01]$ ]] && [[ "$kv" =~ ^[01]$ ]] && [ "$c" -le "$sz" ]; then
       base=$c; dl=$hdl; oh="$magic $c $kc $kv $hdl $hino $rest"
     fi
@@ -577,10 +580,10 @@ orangekit_transcript_index() {
   # --rawfile (1.5) fails the cached read every time and takes this full read: correct, never faster
   first=""
   _orangekit_ti_run "$base" && IFS= read -r first < "$tmp" 2>/dev/null || true
-  if [ "${first%% *}" != OKTI1 ] && [ "$base" -gt 0 ]; then
+  if [ "${first%% *}" != OKTI2 ] && [ "$base" -gt 0 ]; then
     base=0; dl=0; first=""; _orangekit_ti_run 0 && IFS= read -r first < "$tmp" 2>/dev/null || true
   fi
-  [ "${first%% *}" = OKTI1 ] || { rm -f "$tmp" 2>/dev/null; return 1; }
+  [ "${first%% *}" = OKTI2 ] || { rm -f "$tmp" 2>/dev/null; return 1; }
   ORANGEKIT_TI=$tmp
   if [ "$sz" -ge 0 ]; then
     _OK_TI_PUB=$tmp; _OK_TI_DEST=$cache
