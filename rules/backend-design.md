@@ -10,7 +10,7 @@ paths:
   - "api/**"
   - "lib/**"
 ---
-<!-- orangekit-rule-version: 3.48.0 -->
+<!-- orangekit-rule-version: 3.49.0 -->
 <!-- Universal rules of backend design. Stack-specific traps belong to stack-*.md, and secret placement, input and authorization boundaries belong to security.md, so they are not here.
      Basis: in the product-development comparison evaluation (2026-11, 5 harnesses x 3 runs), outputs with only the rule cards installed collapsed at the same spots
      in all three runs — SQL inside route files (46% of handlers) · no request ID in responses · 4xx not declared in the spec · no idempotency key on point mutations.
@@ -66,6 +66,8 @@ improvised decision where the spec was silent — a single "sync once every 5 mi
 | Structure | Judgments · calculations live in `domain/` (0 framework imports) + paired unit tests, external dependencies are injected through one `AppDeps`, batches · hooks are in one registry | Only pure modules can prove a rule without a DB. One injection point means one test double |
 | Test isolation | Process state (limiter counters · caches) is cleared in setup or moved to the DB | The same test fails differently depending on run order |
 | Scratch DB for verification | A suffix convention + the dedicated channel (`security-check.sh --scratch-db`). Do not DROP with a shared URL | `data-modeling.md` "Scratch DB for verification" |
+| Environment separation | Split production / development / **test (verification)** settings by per-environment files or injection and make it visible in a name (`appEnv`). The code path is one — no "bypass if test" branch. Verification-only values (mock service addresses · fixed ports · a test clock) exist only in the test settings, and the production settings do not have those keys | If the settings are an http test host, the **verification runner** reproduces the security condition (`ui-probe --insecure-origin-ok`) — so correct code does not break only in verification |
+| Derived aggregates | A screen computed from source data — rankings, statistics, summaries — computes **immediately on the first read when the periodic job's cache is empty**. "Refreshed every 4 hours" is a cache policy, not a reason for an empty screen | Data is visible on the first read right after the seed |
 
 **A machine does the proof at the end** — 0 time-interval rejection codes in a sync-type endpoint · 0 `Date.now()`/`new Date()` outside `clock` ·
 0 forced connection-cut options · 0 logger `silent` · `domain/` exists · `limit` on list responses. Put these greps in the project's `commands.verify`

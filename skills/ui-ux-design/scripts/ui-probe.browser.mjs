@@ -83,7 +83,72 @@ function inPageCollect(opts) {
   });
   const recon = { buttons: pack(buttons), links: pack(links), inputs: pack(inputs) };
 
-  if (!opts.quality) return { recon, quality: null };
+  // -- assets: broken images (a defect) — if loading finished and the natural size is 0, the file is missing or malformed.
+  //    (OT26 2026-12: one deliverable shipped broken glyphs and empty images where icons belonged — the build passed)
+  const brokenImages = Array.from(document.images)
+    .filter((im) => im.complete && im.naturalWidth === 0 && vis(im))
+    .map((im) => ({ src: (im.currentSrc || im.src || '').slice(-120), alt: (im.alt || '').slice(0, 40) }));
+  // -- assets: fonts that failed to load (a defect) — if a declared @font-face never arrived, a system font silently replaces it and the design token evaporates.
+  const failedFonts = [];
+  try {
+    const loaded = new Set();
+    document.fonts.forEach((f) => { if (f.status === 'error') failedFonts.push({ family: f.family.replace(/["']/g, ''), weight: f.weight, why: 'load error' }); if (f.status === 'loaded') loaded.add(f.family.replace(/["']/g, '').toLowerCase()); });
+    // A font that is declared but never loaded — if the first computed font-family value of the body or a heading is a web font name that
+    // document.fonts never loaded, the browser silently paints with the next fallback (OT26 run4 2026-12: font-family: Poppins declared, no @font-face -> system font)
+    const GENERIC = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-sans-serif|ui-serif|ui-monospace|ui-rounded|-apple-system|blinkmacsystemfont|inherit|initial|emoji|math|fangsong)$/;
+    // Is it actually painted — a local font and a web font are checked the same way: if the width measured with that family equals the width
+    // measured with the monospace AND serif fallbacks, the family does not exist in this environment (the browser painted a fallback).
+    // document.fonts does not know local fonts, and fonts.check() returns true when there is no @font-face, so both miss this case.
+    const available = (fam) => {
+      const mk = (ff) => { const sp = document.createElement('span'); sp.textContent = 'mmmmmmmmmmlliWW@'; sp.style.cssText = `position:absolute;left:-9999px;top:0;font-size:72px;white-space:nowrap;font-family:${ff}`; document.body.appendChild(sp); const w = sp.getBoundingClientRect().width; sp.remove(); return w; };
+      const q = `"${fam.replace(/"/g, '')}"`;
+      return mk(`${q}, monospace`) !== mk('monospace') || mk(`${q}, serif`) !== mk('serif');
+    };
+    const seenFam = new Set();
+    for (const el of [document.body, ...Array.from(document.querySelectorAll('h1, h2, p, button')).slice(0, 30)]) {
+      if (!el) continue;
+      const first = (getComputedStyle(el).fontFamily || '').split(',')[0].trim().replace(/["']/g, '');
+      const key = first.toLowerCase();
+      if (!first || GENERIC.test(key) || seenFam.has(key)) continue;
+      seenFam.add(key);
+      if (!loaded.has(key) && !available(first)) failedFonts.push({ family: first, weight: '', why: 'declared but not available — never loaded (no @font-face / font link) and not installed' });
+    }
+  } catch { /* unsupported */ }
+
+  // -- layout: interactive and heading elements hidden behind a fixed bar (bottom nav, header) (WARN).
+  //    With the page scrolled to the end, count elements that overlap a position: fixed|sticky element and are not descendants of that bar.
+  //    (OT26 2026-12: one deliverable's step-checkpoint card was hidden behind the bottom nav and never visible)
+  const occluded = [];
+  try {
+    const vh = window.innerHeight;
+    const bars = Array.from(document.querySelectorAll('*')).filter((el) => {
+      const st = getComputedStyle(el);
+      if (st.position !== 'fixed' && st.position !== 'sticky') return false;
+      const r = el.getBoundingClientRect();
+      return vis(el) && r.height > 24 && r.height < vh * 0.5 && r.width > window.innerWidth * 0.5;
+    });
+    if (bars.length) {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      const cands = Array.from(document.querySelectorAll('button, a[href], input, select, textarea, h1, h2, h3, [role="button"]')).filter(vis);
+      for (const bar of bars) {
+        const b = bar.getBoundingClientRect();
+        for (const el of cands) {
+          if (bar.contains(el) || el.contains(bar)) continue;
+          const r = el.getBoundingClientRect();
+          const ov = Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top);
+          if (ov > Math.min(r.height, b.height) * 0.3 && r.right > b.left && r.left < b.right) {
+            // Is the bar painted above the element (on overlap the bar is usually on top) — if the topmost element at the element's center is inside the bar, it is hidden
+            const top = document.elementFromPoint(Math.min(window.innerWidth - 1, r.left + r.width / 2), Math.max(0, Math.min(vh - 1, r.top + r.height / 2)));
+            if (top && bar.contains(top) && !el.contains(top)) occluded.push({ name: name(el), hint: hint(el), by: hint(bar) });
+          }
+        }
+      }
+      window.scrollTo(0, 0);
+    }
+  } catch { /* layout verdict impossible — leave it empty */ }
+  const extra = { assets: { brokenImages: brokenImages.slice(0, 10), failedFonts: failedFonts.slice(0, 10) }, layout: { occluded: occluded.slice(0, 8), total: occluded.length } };
+
+  if (!opts.quality) return { recon, quality: null, ...extra };
 
   // -- measured quality (all of it is a WARN axis — a false positive must not escalate into a block) --
   const q = {};
@@ -168,15 +233,21 @@ function inPageCollect(opts) {
   }
   q.contrast = { checked: cchecked, violations: cbad.slice(0, 5), total: cbad.length };
 
-  return { recon, quality: q };
+  return { recon, quality: q, ...extra };
 }
 
 // -- run -----------------------------------------------------------------
 const { chromium, from } = await loadChromium();
 
 let browser;
+// Reproducing a secure context — if the verification environment is an http host, secure-context-only APIs such as crypto.subtle and geolocation are absent,
+// so code that is fine in production (https) breaks only in verification. The runner reproduces the condition instead of the product code carrying a bypass (--insecure-origin-ok).
+const launchArgs = [];
+if (CFG.insecureOriginOk) {
+  try { const o = new URL(CFG.url); if (o.protocol === 'http:') launchArgs.push(`--unsafely-treat-insecure-origin-as-secure=${o.origin}`); } catch { /* file:// etc. */ }
+}
 try {
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({ headless: true, args: launchArgs });
 } catch (e) {
   bail(
     'chromium could not be launched',
@@ -192,6 +263,9 @@ const result = {
   playwrightFrom: from,
   wait: { strategy: null, warning: null },
   runtime: { consoleErrors: [], pageErrors: [], failedRequests: [] },
+  // assets (defect axis): broken images · fonts that failed to load. layout (WARN axis): elements hidden behind a fixed bar.
+  assets: { brokenImages: [], failedFonts: [] },
+  layout: { occluded: [] },
   quality: null,
   recon: null,
   screenshots: [],
@@ -284,6 +358,9 @@ async function visit(vpName, opts = {}) {
   } else {
     if (!result.recon) result.recon = collected.recon;
     if (collected.quality) result.quality = { ...(result.quality || {}), ...collected.quality };
+    for (const im of (collected.assets?.brokenImages || [])) { const k = 'img:' + im.src; if (!seen.has(k)) { seen.add(k); result.assets.brokenImages.push({ ...im, viewport: vpName }); } }
+    for (const f of (collected.assets?.failedFonts || [])) { const k = 'font:' + f.family + f.weight; if (!seen.has(k)) { seen.add(k); result.assets.failedFonts.push({ ...f, viewport: vpName }); } }
+    for (const o of (collected.layout?.occluded || [])) { const k = 'occ:' + vpName + o.hint; if (!seen.has(k)) { seen.add(k); result.layout.occluded.push({ ...o, viewport: vpName }); } }
 
     if (CFG.out) {
       const p = path.join(CFG.out, `${vpName}.png`);

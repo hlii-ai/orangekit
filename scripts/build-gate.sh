@@ -421,6 +421,20 @@ fi
 # mapping table. The PRD scope is the prd path that plan.md·tasks.md point at, else every file under dev/docs/prd·docs/prd. Only **definition rows**
 # (the first cell of `| FR-nnn |` · a `## FR-nnn` heading) count as ids — a group like `FR-201~284` in an overview is not a definition. On the tasks.md side it counts as decided
 # wherever it is written (a mapping row · `Excluded: FR-nnn — reason` · an abbreviation like `FR-101·102·104~110`). With no PRD or no mapping table nothing is judged.
+# Missing-table verdict — run4 (2026-12) had no FR mapping table in tasks.md, so the FR check never turned on (21 of 97 PRD FRs unmentioned), and one
+# deliverable built from the same bundle finished with screen elements missing because it had no "Screen map". A structure where the check runs only if the table exists is a hole: skip the table and you pass.
+_missing_tables() {   # stdout: "FR" · "SCREEN" lines — tables that should exist but do not
+  local tf
+  tf=$({ ls "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; } | head -1); [ -n "$tf" ] || return 0
+  # Give ls several globs and one empty one makes ls fail, so the condition goes false — use find to ask "is there at least one"
+  if { find "$ORANGEKIT_ROOT/dev/docs/prd" "$ORANGEKIT_ROOT/docs/prd" -name '*.md' -type f 2>/dev/null || true; } | grep -q .; then
+    grep -qE '^\| *\**FR[-_ ]?[0-9]+' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || printf 'FR\n'
+  fi
+  if { find "$ORANGEKIT_ROOT/dev/docs/design" -maxdepth 3 -type f \( -name manifest.json -o -name MASTER.md \) 2>/dev/null || true; } | grep -q .; then
+    grep -qE '^## *(Screen map|화면 대조)' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || printf 'SCREEN\n'
+  fi
+  return 0
+}
 _fr_unmapped() {   # stdout: one unresolved FR id per line, last line "BLANK <number of rows with a blank cell>"
   local tfiles pfiles="" ref p
   tfiles=$(grep -lE '^\| *\**FR[-_ ]?[0-9]+' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true)
@@ -456,11 +470,17 @@ _fr_unmapped() {   # stdout: one unresolved FR id per line, last line "BLANK <nu
 }
 FR_BLOCK=""
 if [ "$BUILD_RAN" -eq 1 ]; then
+  _mt=$(_missing_tables 2>/dev/null || true)
+  if grep -q '^FR$' <<<"$_mt"; then
+    FR_BLOCK='A PRD exists but `dev/active/*/tasks.md` has **no FR mapping table** — without the table nobody counts the missing requirements. Fill in a `| FR | Slice | Endpoint / screen | Test |` table with every FR of the PRD (what you will not do gets `Excluded: FR-nnn — reason`) and finish again.'
+  elif grep -q '^SCREEN$' <<<"$_mt"; then
+    FR_BLOCK='A design bundle (or MASTER.md) exists but `dev/active/*/tasks.md` has **no "## Screen map" table** — without the table nobody counts the missing screens and elements. Write every bundle screen as a `| Screen id · name | Route · component | Status |` row (screens you will not build get `excluded: reason`) and finish again.'
+  fi
   _fr=$(_fr_unmapped 2>/dev/null || true)
   _fr_ids=$(grep <<<"$_fr" -E '^FR-' || true)
   _fr_blank=$(orangekit_num "$(awk <<<"$_fr" '/^BLANK /{ print $2 }')")
   _fr_n=$(orangekit_num "$(grep <<<"$_fr_ids" -c . || true)")
-  if [ "$_fr_n" -gt 0 ] || [ "$_fr_blank" -gt 0 ]; then
+  if [ -z "$FR_BLOCK" ] && { [ "$_fr_n" -gt 0 ] || [ "$_fr_blank" -gt 0 ]; }; then
     FR_BLOCK=$(printf '**%s of the FRs the PRD defines appear nowhere in tasks.md**, and **%s FR mapping rows have a blank cell.**\n\n%s%s\n\nAdd a mapping row or record the decision as `Excluded: FR-nnn — reason`. An exclusion is a decision; a blank cell is undecided.' \
       "$_fr_n" "$_fr_blank" "$(printf '%s\n' "$_fr_ids" | head -12 | tr '\n' ' ')" "$([ "$_fr_n" -gt 12 ] && printf '… and %s more' "$((_fr_n - 12))")")
   fi

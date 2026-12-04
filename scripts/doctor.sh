@@ -3431,6 +3431,30 @@ run_consumer() {
           || bad "build-gate: FR gate — $glabel → passed (miss)" "an FR defined in the PRD is absent from tasks.md and the session still ended — 7·59·8 in the OT26 3 runs"
       fi
     done
+    # ⓓ Missing tables — a PRD with no FR mapping table blocks, a bundle with no screen map table blocks, both present passes (3.49.0: the run4 activation-condition hole)
+    rm -rf "$up/dev"; mkdir -p "$up/dev/active/feat" "$up/dev/docs/prd" "$up/dev/docs/design/figma/fx"
+    printf '| FR-1 | a |\n' > "$up/dev/docs/prd/prd-x.md"; printf '{"screens":[{"id":"1:1","name":"Home","file":"screens/final/home.md"}]}\n' > "$up/dev/docs/design/figma/fx/manifest.json"
+    for gcase in "FR table missing|block|no FR mapping table" "screen map missing|block|Screen map" "both tables present|pass|"; do
+      IFS='|' read -r glabel gwant gneed <<< "$gcase"
+      case "$glabel" in
+        "FR table missing") printf '# Tasks\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        "screen map missing") printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        "both tables present") printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:1 Home | /home | done |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+      esac
+      gline 1 "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt"
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
+      gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g8"}' "$vt" \
+             | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if printf '%s' "$gout" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+        if [ "$gwant" = block ]; then
+          printf '%s' "$gout" | grep -q -- "$gneed" && ok "build-gate: missing tables — $glabel → blocked (reason matches)" \
+            || bad "build-gate: missing tables — $glabel → blocked, but the reason differs" "the message must contain '$gneed'"
+        else bad "build-gate: missing tables — $glabel → blocked (false positive)" "it blocked a session that has both tables"; fi
+      else
+        [ "$gwant" = pass ] && ok "build-gate: missing tables — $glabel → passes" \
+          || bad "build-gate: missing tables — $glabel → passed (miss)" "the hole where skipping the table switches the check off is still there (run4 2026-12)"
+      fi
+    done
     rm -rf "$up/dev" "$up"/.claude/.orangekit/transcript-index.g*
     unset -f gts gE gB gline gsub
   fi

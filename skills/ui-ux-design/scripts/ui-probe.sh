@@ -14,11 +14,14 @@
 #   --recon             emit up to 40 recon inventory entries per kind (default 8)
 #   --timeout <sec>     default 15
 #   --quality off       turn off the quality measurements (the WARN axis)
+#   --insecure-origin-ok  treat an http verification host as a secure origin — for when the product's test environment is http, so
+#                       secure-context-only APIs (crypto.subtle, geolocation) are blocked. The runner reproduces the condition, not the product code
 #   --json              one unformatted blob of JSON
 #   --self-test         self-test with fixtures
 #   -h, --help
 #
-# Verdict: only console errors, uncaught exceptions, and failed requests are defects.
+# Verdict: console errors, uncaught exceptions, failed requests, **broken images, and fonts that fail to load** are defects.
+#       An element hidden behind a fixed bar (bottom nav, header) is a WARN — some screens deliberately cover content with an overlay, so it does not become a block.
 #       The quality measurements (contrast · touch target · body size · cursor · motion) are **WARN and do not raise the exit code** —
 #       if a false positive such as text over an image spreads into a block, the user turns the guard off.
 #
@@ -48,7 +51,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 RUNNER="$HERE/ui-probe.browser.mjs"
 
 URL=""; READY=""; VIEWPORTS="mobile,desktop"; OUT=""; IGNORE=""; RECON=0
-TIMEOUT=15; QUALITY=1; JSON_ONLY=0; MODE="run"
+TIMEOUT=15; QUALITY=1; JSON_ONLY=0; MODE="run"; INSECURE_OK=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -60,6 +63,7 @@ while [ $# -gt 0 ]; do
     --recon)    RECON=1; shift ;;
     --timeout)  TIMEOUT=$(num "${2:-15}"); shift 2 || exit 2 ;;
     --quality)  [ "${2:-}" = "off" ] && QUALITY=0; shift 2 || exit 2 ;;
+    --insecure-origin-ok) INSECURE_OK=1; shift ;;
     --json)     JSON_ONLY=1; shift ;;
     --self-test) MODE="selftest"; shift ;;
     -h|--help)  sed -n '2,25p' "$0" | sed -E 's/^#[[:space:]]?//'; exit 0 ;;
@@ -77,13 +81,13 @@ command -v node >/dev/null 2>&1 || {
 probe() {   # $1 url  $2 outdir("" means no screenshots)  → JSON into RESULT, returns 0/2
   local url="$1" outdir="$2" cfg
   cfg=$(node -e '
-    const [url,ready,vps,out,ignore,recon,timeout,quality] = process.argv.slice(1);
+    const [url,ready,vps,out,ignore,recon,timeout,quality,insecure] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       url, ready: ready || null, viewports: vps.split(",").map(s=>s.trim()).filter(Boolean),
       out: out || null, ignore: ignore || null, recon: recon === "1",
-      timeout: Number(timeout), quality: quality === "1",
+      timeout: Number(timeout), quality: quality === "1", insecureOriginOk: insecure === "1",
     }));
-  ' "$url" "$READY" "$VIEWPORTS" "$outdir" "$IGNORE" "$RECON" "$TIMEOUT" "$QUALITY")
+  ' "$url" "$READY" "$VIEWPORTS" "$outdir" "$IGNORE" "$RECON" "$TIMEOUT" "$QUALITY" "$INSECURE_OK")
   RESULT=$(node "$RUNNER" "$cfg" 2>/dev/null)
   return $?
 }
@@ -121,6 +125,21 @@ report() {   # $1 JSON
   fi
   local wt; wt=$(printf '%s' "$j" | jq -r '.wait.warning // empty')
   [ -n "$wt" ] && skip "wait: $(printf '%s' "$j" | jq -r '.wait.strategy')" "$wt"
+
+  sec "assets · layout"
+  local bi ff oc
+  bi=$(num "$(printf '%s' "$j" | jq -r '.assets.brokenImages // [] | length')")
+  ff=$(num "$(printf '%s' "$j" | jq -r '.assets.failedFonts // [] | length')")
+  oc=$(num "$(printf '%s' "$j" | jq -r '.layout.occluded // [] | length')")
+  if [ "$bi" -eq 0 ]; then ok "broken images 0"
+  else bad "${bi} broken image(s) — the file is missing or malformed" \
+    "$(printf '%s' "$j" | jq -r '.assets.brokenImages[:3][] | "[\(.viewport)] \(.src)  alt=\(.alt)"')"; fi
+  if [ "$ff" -eq 0 ]; then ok "fonts that failed to load 0"
+  else bad "${ff} font(s) failed to load — silently replaced by a system font, so the design token evaporates" \
+    "$(printf '%s' "$j" | jq -r '.assets.failedFonts[:3][] | "[\(.viewport)] \(.family) \(.weight)  \(.why // "")"')"; fi
+  if [ "$oc" -eq 0 ]; then ok "elements hidden behind a fixed bar 0"
+  else warn "${oc} element(s) hidden behind a fixed bar (bottom nav, header) — leave bar-height padding at the end of the scroll area" \
+    "$(printf '%s' "$j" | jq -r '.layout.occluded[:4][] | "[\(.viewport)] \(.name)  \(.hint)  ← \(.by)"')"; fi
 
   if [ "$QUALITY" -eq 1 ] && [ "$(printf '%s' "$j" | jq -r '.quality // "null"')" != "null" ]; then
     sec "quality measurements (WARN — does not raise the exit code)"
@@ -210,8 +229,8 @@ run_self_test() {
   # ① The baseline false-positive check comes first — a clean fixture must produce no defect.
   sec "baseline (no false positives)"
   probe "file://$fx/clean.html" ""
-  local ce; ce=$(printf '%s' "$RESULT" | jq -r '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests]|map(length)|add')
-  if [ "$(num "$ce")" -eq 0 ]; then ok "clean.html → 0 defects (no false positives)"
+  local ce; ce=$(printf '%s' "$RESULT" | jq -r '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // []),(.layout.occluded // [])]|map(length)|add')
+  if [ "$(num "$ce")" -eq 0 ]; then ok "clean.html → 0 defects · 0 broken assets · 0 occlusions (no false positives)"
   else bad "${ce} defect(s) in clean.html" "a check that blocks only misses and not false positives is soon ignored"; fi
 
   # ② Does the fixture with a planted defect get caught **for the intended reason**?
@@ -224,6 +243,13 @@ run_self_test() {
   [ "$c" -gt 0 ] && ok "console error detected (${c})" || bad "console error not detected"
   [ "$p" -gt 0 ] && ok "uncaught exception detected (${p})" || bad "uncaught exception not detected"
   [ "$f" -gt 0 ] && ok "failed request detected (${f})" || bad "failed request not detected"
+  local bi oc
+  bi=$(num "$(printf '%s' "$RESULT" | jq -r '.assets.brokenImages // [] | length')")
+  oc=$(num "$(printf '%s' "$RESULT" | jq -r '.layout.occluded // [] | length')")
+  [ "$bi" -gt 0 ] && ok "broken image detected (${bi})" || bad "broken image not detected" "it must count visible img elements with naturalWidth 0"
+  [ "$oc" -gt 0 ] && ok "fixed-bar occlusion detected (${oc})" || bad "fixed-bar occlusion not detected" "after scrolling to the end it must count buttons that overlap a fixed bar"
+  local uf; uf=$(num "$(printf '%s' "$RESULT" | jq -r '.assets.failedFonts // [] | length')")
+  [ "$uf" -gt 0 ] && ok "declared-but-unloaded font detected (${uf})" || bad "unloaded font not detected" "it must count a computed font-family first value that document.fonts never loaded"
   [ "${ORANGEKIT_FX_WHY:-}" = "1" ] && printf '%s' "$RESULT" | jq -r '.runtime | to_entries[] | "      \(.key): \(.value|map(.text // .url)|join(" | "))"'
 
   printf "\n────────────────────────────────────────────\n"
@@ -265,7 +291,7 @@ if [ "$JSON_ONLY" -eq 1 ]; then
   # and takes a defect as a pass is not a gate.
   command -v jq >/dev/null 2>&1 || exit 0
   DEFECTS=$(num "$(printf '%s' "$RESULT" | jq -r \
-    '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests]|map(length)|add')")
+    '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // [])]|map(length)|add')")
   [ "$DEFECTS" -gt 0 ] && exit 1
   exit 0
 fi

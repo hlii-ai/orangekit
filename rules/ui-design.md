@@ -5,7 +5,7 @@ paths:
   - "**/app/**/page.{tsx,jsx}"
   - "**/app/**/layout.{tsx,jsx}"
 ---
-<!-- orangekit-rule-version: 3.36.0 -->
+<!-- orangekit-rule-version: 3.49.0 -->
 <!--
   Why paths was narrowed. `**/*.{tsx,jsx,vue,svelte}` is **nearly every frontend file**
   in React·Next, so this card came in on every edit, including ones with nothing to do with deciding
@@ -29,6 +29,26 @@ Boundaries: **picking** a style·palette·font **out of data** is the `ui-ux-des
 **framework practice** (the Server/Client boundary·class merging·file placement) is the existing code and `stack-frontend-*.md` (`frontend-guide` if the detailed guide is installed),
 and this card handles the **judgement** — before writing, §1~§5 (is that choice specific to this brief),
 after writing, §6 (did it come out as planned).
+
+## 0. If a design bundle exists — the bundle is the primary source
+
+If `dev/docs/design/figma/<slug>/` (figma-asset-extractor) or `dev/docs/design/<slug>/MASTER.md` (ui-ux-design) exists, the direction review
+of §1~§3 is already done. The job then is **not choosing but transplanting**, and the table below is the default.
+Rationale: two deliverables built from the same bundle (2026-12) split opposite ways — one kept the tokens, illustrations and icons but dropped screens
+and elements and let a fixed bar hide content; the other implemented every screen but discarded the typeface, icons and illustrations, leaving system fonts and broken glyphs.
+The bundle README told both to "never hardcode tokens, use them by name" and **what they read and what they obeyed differed** — so the rule gets a check attached.
+
+| Area | Default | Check |
+| --- | --- | --- |
+| Tokens | Generate `tokens.json` (or the MASTER palette) into **one theme place** (CSS variables · a theme file) and components use token names only. `offToken` goes to `nearest` | `design-sync.sh --bundle` — a defect when hex outside the tokens outnumber hex inside |
+| Typeface | **Load the token's font family as a web font** and make it the first value of `font-family`. A system font is only the fallback | Same check — a token font with no declaration in the code is a defect · a font that fails to load in `ui-probe` is a defect |
+| Icons · images | Use the bundle's `assets/icons` (or the Iconify name) and `assets/images` as they are. Do not substitute emoji, text glyphs or placeholders | A broken image in `ui-probe` is a defect |
+| Screens | One route per `screens/**.md` (or MASTER `pages/`). In the **"## Screen map" table** of `dev/active/<slug>/tasks.md` write screen id ↔ route · component ↔ status, and mark screens you will not build `excluded: reason` | Same check — a bundle screen missing from the table is a defect. If the table itself is missing, the end-of-turn gate blocks |
+| Elements inside a screen | Assemble every section and instance of the screen document in place (do not defer elements such as a check-in, a podium or a badge to "later"). Compare side by side with the preview PNG | A person — write the missing elements in the `Status` column of the screen map |
+| Fixed bars | If there is a bottom nav or a fixed header, leave **bar height + safe-area** padding at the end of the scroll area | `ui-probe` element hidden behind a fixed bar (WARN — must be 0 to finish) |
+| Verification environment | Look at it under the runtime conditions the product declares. If the verification host is http, **the runner** treats it as a secure origin (`ui-probe --insecure-origin-ok`) — no verification bypass goes into product code | §6 |
+
+The bundle's token names and screen ids are **that project's own**, and this card only fixes the places — the same for any product.
 
 ## 1. Default Calibration
 
@@ -141,8 +161,13 @@ A passing build is not proof that a screen appears. `tsc` passes a blank screen 
 | ✗ | A fixed-time wait | The main cause of flakiness. Do not use it |
 | Last resort | `networkidle` | Playwright discourages it — with polling·SSE·websockets it never finishes |
 
-**Three proofs** — ⓐ render screenshots (mobile·desktop) ⓑ **zero console errors·uncaught exceptions·failed requests**
-ⓒ is the signature from §2 actually present on screen. Only all three together amount to "verified".
+**Three proofs** — ⓐ render screenshots (mobile·desktop) ⓑ **zero console errors·uncaught exceptions·failed requests·broken images·fonts that fail to load**
+ⓒ is the signature from §2 actually present on screen (if a bundle exists, the §0 screen map is that place). Only all three together amount to "verified".
+An element hidden behind a fixed bar is a WARN but **must be 0 to finish** — a hidden button is a button the user does not have.
+
+**Verify under the runtime conditions the product declares** — if the verification host is http (a name other than localhost), pass `--insecure-origin-ok`.
+That keeps correct code that uses secure-context-only APIs such as `crypto.subtle`, geolocation and the clipboard from breaking only in verification.
+Do not put a "bypass when testing" into product code — environments are split by configuration and the code path is one.
 
 **Actually render the three states** — empty·loading·error. Looking only at the success path is looking at half.
 

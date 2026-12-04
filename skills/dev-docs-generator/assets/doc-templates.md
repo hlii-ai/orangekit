@@ -4,7 +4,7 @@
 
 - plan.md — approach · impact radius · verification path · rule-placement table · test-strategy table
 - context.md — SESSION PROGRESS · decision record
-- tasks.md — Scope · FR mapping · slices (including the brief lines)
+- tasks.md — Scope · FR mapping · screen map (if a bundle exists) · slices (including the brief lines; if a bundle exists, W0 design system is the first slice)
 - Slice rules · exception: a wide refactoring
 
 ## plan.md
@@ -67,9 +67,23 @@
 | --- | --- | --- | --- |
 | FR-{id} | S1 | | |
 
+## Screen map — required when a design bundle or MASTER.md exists
+<!-- Every bundle screen (manifest.json screens · screens/**.md · MASTER pages/) as a row. Screens you will not build get `excluded: reason`.
+     Blank rows and missing screens are cross-checked by /completion-review and design-sync.sh --bundle, and if the table itself is missing the end-of-turn gate blocks.
+     One of two deliverables built from the same bundle finishing with elements such as a check-in and a podium missing is an observed failure. -->
+| Screen id · name | Route · component | Status (done / excluded: reason / missing elements) |
+| --- | --- | --- |
+| {id} {name} | {/route} | done |
+
 ## Slices
 <!-- Cut each slice vertically — through schema, API, UI, and tests, so it demonstrates behavior by itself.
      Cutting one layer horizontally (all the models, then all the APIs) leaves nothing to show in between. -->
+
+### W0. Design system (only when a bundle or MASTER.md exists — the first slice)
+- Read first: `tokens.json` (or MASTER.md) · the bundle README · `.claude/rules/ui-design.md` §0
+- What works when it is done: tokens are generated into one theme place, the token fonts load as web fonts, and the icon · image pipeline uses the bundle assets
+- Completion evidence: `design-sync.sh --bundle` token · font checks pass · `ui-probe` fonts that fail to load 0
+- [ ] tokens -> theme generation · [ ] font loading · [ ] icon · image paths
 
 ### S1. {slice title}
 - Blocked by: none — can start immediately
@@ -77,7 +91,7 @@
 - Reversibility class: {Reversible / Costly / Irreversible — decided by path. For Costly or above, the completion evidence must carry a review record}
 - What works when it is done: {what becomes functional from the user's point of view}
 - Contract: {only when both sides are in play — which row of wire-contract.md §4 it uses}
-- Completion evidence: {the test file path per layer (a row of the plan.md test-strategy table) · for Costly or above `Review: orangekit-reviewer <date>` · the demo path}
+- Completion evidence: {the test file path per layer (a row of the plan.md test-strategy table) · for Costly or above `Review: orangekit-reviewer <date>` · the demo path · for a screen slice, the screen map row + `ui-probe` 0 defects · 0 occlusions}
 - [ ] {task item — with a clear completion condition}
 
 ### S2. {slice title}

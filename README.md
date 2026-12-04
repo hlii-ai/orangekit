@@ -2,7 +2,7 @@
 
 AI Native Dev Harness for Claude Code — reversibility-axis workflow, self-testing hooks, graph instrumentation.
 
-![version](https://img.shields.io/badge/version-1.17.0-blue)
+![version](https://img.shields.io/badge/version-1.18.0-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
 ## What it is
@@ -116,7 +116,7 @@ A Phase number marks order, not obligation — when the 4 entry conditions hold,
 | Layer | Count | Contents |
 |------|-----|------|
 | **Hooks** | 5 scripts / 6 registrations | SessionStart · PreToolUse · Stop · PreCompact · SessionEnd · PostToolUse |
-| **Rules** | T0 41 lines + T1 10 cards 1,243 lines | T0 is injected by a hook at all times (plugin-owned). Of T1, `workflow-routing` is **always on, every session**; the rest load conditionally on a path match |
+| **Rules** | T0 41 lines + T1 10 cards 1,270 lines | T0 is injected by a hook at all times (plugin-owned). Of T1, `workflow-routing` is **always on, every session**; the rest load conditionally on a path match |
 | **Agents** | 2 | `orangekit-planner` (no writes) · `orangekit-reviewer` (read-only) |
 | **Skills** | 29 | Survey · planning · implementation · verification · security · PR workflow + stack guide generator + skill enhancer (the 5 marketing skills are split into `orangekit-marketing`, the 1 harness evaluation skill into the `orangekit-harness` plugin) |
 | **Presets** | 3-axis 5+5+11 | Web screens: nextjs·react-vite·vue·vanilla·none / App: react-native·flutter·ios-swift·android-kotlin·native-dual / Backend: supabase·firebase·aws-serverless·aws-container·gcp-serverless·fastapi·node-api·node-nest·fastify·rust-axum·none |
@@ -127,7 +127,7 @@ A Phase number marks order, not obligation — when the 4 entry conditions hold,
 |----|--------|------|
 | `session-brief` | SessionStart | Injects the operating contract + **auto-installs missing T1 cards** + HEAD · uncommitted changes · open tasks + **hook liveness status** |
 | `security-check` | PreToolUse | Blocks hardcoded secrets and destructive commands (exit 2) — across the whole Edit · Write · Bash path |
-| `build-gate` | Stop | Blocks when a source edit (subagents included) was not followed by a build or test run · there was no verification after the last edit · an FR the PRD defines is missing from tasks.md |
+| `build-gate` | Stop | Blocks when a source edit (subagents included) was not followed by a build or test run · there was no verification after the last edit · an FR the PRD defines is missing from tasks.md · no FR mapping table or screen map table |
 | `handoff` | PreCompact · SessionEnd | Preserves task state on compaction and on exit |
 | `track-skill` | PostToolUse | Instruments skill invocations — so that nothing is culled without measurement |
 
@@ -294,7 +294,7 @@ It checks with `doctor --default` after each step as it goes, and preserves proj
 | Item | v2 | v3 |
 |------|-----|-----|
 | Hooks | 11 (many void from output-format violations such as Stop's `decision`/`reason`) | **5, every one self-testing** |
-| Rules | the generator copied them into `.claude/rules/` (3 unconditionally loaded + 11 conditional) | **T0 41 lines + T1 1,243 lines, installation demonstrated by `install-rules.sh`. The always-on/conditional split is kept** |
+| Rules | the generator copied them into `.claude/rules/` (3 unconditionally loaded + 11 conditional) | **T0 41 lines + T1 1,270 lines, installation demonstrated by `install-rules.sh`. The always-on/conditional split is kept** |
 | Verification strength | S/M/L size judgement | **reversibility axis (decided by path)** |
 | Phase | P0~P6 (`.claude/rules/task-workflow.md` loaded always) | **P0~P6 kept** — moved to `workflow-routing.md`, the always-loaded property preserved |
 | Agents | no frontmatter, access to every tool | **full contract + least privilege** |

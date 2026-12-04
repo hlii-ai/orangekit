@@ -240,8 +240,16 @@ bash ${CLAUDE_SKILL_DIR}/scripts/ui-probe.sh --url http://localhost:3000 --ready
 
 Give `--ready` a selector that means rendering is complete — **visibility-based waiting is the most reliable.**
 If you need to find a selector, widen the inventory with `--recon` (the default is 8 per kind, to save context).
-A console error, uncaught exception or failed request means exit 1. Quality measurements are WARN and
-do not raise the exit code. No browser means exit 2 — **undecidable, not a pass.**
+A console error, uncaught exception, failed request, **broken image or font that fails to load** means exit 1. Quality measurements and
+**elements hidden behind a fixed bar** are WARN and do not raise the exit code, but hidden elements must be 0 to finish.
+No browser means exit 2 — **undecidable, not a pass.** If the verification host is http (a name other than localhost), pass
+`--insecure-origin-ok` — so correct code that uses secure-context-only APIs does not break only in verification.
+
+If a design bundle (`dev/docs/design/figma/<slug>/`) exists, also run the bundle-to-code cross-check — colors outside the tokens, undeclared fonts, screens missing from the screen map table:
+
+```bash
+bash ${CLAUDE_SKILL_DIR}/scripts/design-sync.sh --bundle dev/docs/design/figma/<slug> --src apps/web --tasks dev/active/<slug>/tasks.md
+```
 
 ## Quality checklist (Pre-Delivery)
 
@@ -252,7 +260,9 @@ The items `ui-probe` measures in Step 6 are marked *(measured)* — a person loo
 - [ ] Touch targets at least 44x44px *(measured · mobile viewport)*
 - [ ] Hover state must not shift the layout
 - [ ] cursor-pointer on interactive elements *(measured)*
-- [ ] SVG icons used (no emoji)
+- [ ] SVG icons used (no emoji) · 0 broken images *(measured)* · 0 fonts that fail to load *(measured)*
+- [ ] 0 elements hidden behind a fixed bar (bottom nav · header) *(measured)*
+- [ ] If a bundle exists: colors outside the tokens < colors inside · token fonts declared · every screen in the screen map table *(measured · design-sync --bundle)*
 - [ ] Mobile-first responsive (min 16px body text) *(measured · body median)*
 - [ ] Keyboard navigation possible
 - [ ] prefers-reduced-motion checked *(measured)*

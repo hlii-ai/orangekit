@@ -300,6 +300,10 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
 8. **Every FR of the PRD must be in tasks.md** (v3.48.0). When `dev/active/*/tasks.md` has an FR mapping table, block if any FR id the PRD **defines**
    (`| FR-nnn |` rows · `## FR-nnn`) appears nowhere in tasks.md (a mapping row · `Excluded: FR-nnn — reason` · an abbreviation like `FR-101·102·104~110`
    all count as decisions), or if a mapping row has a blank cell. The 3 runs of the same PRD ended with 7·59·8 FRs unwritten.
+9. **Close the hole where no table means the check never turns on** (v3.49.0). Block when a PRD exists but tasks.md has no FR mapping table, and when a design bundle or
+   MASTER.md exists but there is no "## Screen map" table — run4 (2026-12) finished without an FR table so check 8 stayed silent, and another deliverable built from the same bundle
+   finished with screen elements missing. The content cross-check of the screen map table is `design-sync.sh --bundle`'s job, and the render's broken images, fonts that fail to load
+   and fixed-bar occlusion are `ui-probe`'s.
 
 **Why it exists** — v2's `stop-guard` **never once blocked.** There were two reasons, and each left a
 different lesson:

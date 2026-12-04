@@ -55,6 +55,7 @@ if even one check fails, do not archive and report that item instead:
 - [ ] Is **every** FR id the PRD defines present in `tasks.md`? — an id that is missing gets its decision written as a mapping row or `Excluded: FR-nnn — reason` (the closing gate makes the same comparison)
 - [ ] Did you leave the **FR cross-check table as a file** — `dev/active/<feature-name>/fr-check.md`: `| FR | test · demo path | result (pass/fail/not implemented) |`. Copy the result column from the tests · demos **actually run this time**. If even one is a fail or not implemented, do not archive
 - [ ] Does the `Completion evidence` of every Costly-or-above slice (the `Reversibility class` line) carry a review record (`Review: orangekit-reviewer …`)? — if not, report it as "unreviewed"
+- [ ] If a design bundle or MASTER.md exists, does `design-sync.sh --bundle <bundle> --src <web root> --tasks <tasks.md>` report 0 defects (every screen in the screen map table · token fonts declared · colors outside the tokens not the majority), and does the last `ui-probe` report show 0 defects and 0 fixed-bar occlusions? — if not, report "screens unfinished" and do not archive
 - [ ] For bug or report-fix work, was an entry for this report added to `docs/lessons.md` (`git diff --stat HEAD -- docs/lessons.md`)? — 0 lessons after handling defect reports is a failure observed in all three runs
 
 ```bash
@@ -63,6 +64,7 @@ git diff --stat HEAD -- dev/docs/                        # project docs really w
 grep -nE '^\| FR-[^|]*\|( *\|){3}' dev/active/<feature-name>/tasks.md   # empty cells in the FR mapping (must be 0 lines)
 grep -hoE '^\| *FR-[0-9]+' dev/docs/prd/**/*.md docs/prd/**/*.md 2>/dev/null | tr -d '| ' | sort -u | while read -r id; do grep -q "$id" dev/active/<feature-name>/tasks.md || echo "unmapped $id"; done
 grep -cE 'not implemented|fail' dev/active/<feature-name>/fr-check.md     # archive only when 0
+bash "${CLAUDE_PLUGIN_ROOT}/skills/ui-ux-design/scripts/design-sync.sh" --bundle dev/docs/design/figma/<slug> --src <web root> --tasks dev/active/<feature-name>/tasks.md   # when a bundle exists
 ```
 
 ### Step 5: Report completion to the user

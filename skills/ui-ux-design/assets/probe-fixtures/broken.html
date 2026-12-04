@@ -6,11 +6,15 @@
        ① console error   — a direct console.error call
        ② uncaught exception — a top-level throw
        ③ failed request  — a local image that does not exist (net::ERR_FILE_NOT_FOUND under file://)
+       ④ broken image   — the img from ③ stays visible with naturalWidth 0 (assets axis)
+       ⑤ fixed-bar occlusion — a bottom fixed nav covers the last button (layout axis · WARN)
+       ⑥ unloaded font  — h1 declares only a web font name and there is no @font-face (assets axis)
 -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <title>ui-probe broken fixture</title>
+  <style>h1 { font-family: "OrangekitFixtureDisplay", sans-serif; }</style>
 </head>
 <body>
   <h1>A screen with defects planted in it</h1>
@@ -20,6 +24,13 @@
   <img src="./__missing_asset_do_not_create__.png" alt="missing image">
 
   <button type="button">A button that does nothing</button>
+
+  <!-- ⑤ fixed-bar occlusion — the body has no bar-height padding, so even scrolled to the end the last button stays behind the bar -->
+  <div style="height: 1400px"></div>
+  <button type="button" id="hidden-cta" style="height: 48px">A button hidden behind the bar</button>
+  <nav style="position: fixed; left: 0; right: 0; bottom: 0; height: 72px; background: #fff; border-top: 1px solid #ddd">
+    <span style="line-height: 72px; padding-left: 16px">Bottom navigation</span>
+  </nav>
 
   <script>
     // ① console error

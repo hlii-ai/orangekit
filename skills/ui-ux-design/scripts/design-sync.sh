@@ -7,11 +7,20 @@
 # so set operations are impossible on it and Claude compares it by eye.
 #
 #   design-sync.sh [--master <MASTER.md>] [--canvas <canvas.html>]
+#   design-sync.sh --bundle <design bundle dir> [--src <source dir>] [--tasks <tasks.md>]
 #
 #   --master <path>   default: the first of dev/docs/design/*/MASTER.md
 #   --canvas <path>   local HTML downloaded from the Saved canvas
+#   --bundle <path>   figma-asset-extractor bundle (tokens.json · manifest.json) ↔ **code** cross-check. For projects where the bundle is the primary source
+#   --src <path>      code root (default .). Theme files (theme|tokens|design-tokens|tailwind.config) define the tokens, so they are excluded
+#   --tasks <path>    every bundle screen ↔ the "Screen map" table of tasks.md (default: the first dev/active/*/tasks.md)
 #   --self-test       self-test with fixtures
 #   -h, --help
+#
+# --bundle verdict (OT26 2026-12: two deliverables built from the same bundle split opposite ways on "token and asset use" versus "every screen" — a machine checks both):
+#   · a bundle screen id missing from the tasks.md screen map table -> defect (a missing screen does not get built). A row marked `excluded` counts as a decision
+#   · a token font family with no **load mechanism** (@font-face · font link · @fontsource) -> defect (a font-family name alone is replaced by a system font)
+#   · a hex literal in the code that is not in the tokens (merged included) -> WARN (derived shades are legitimate). More hex outside the tokens than inside is a defect
 #
 # Verdict: a color or font of MASTER.md that is **absent** from the canvas is a defect — a signal the write-back is unfinished.
 #       The reverse direction (a color only in the canvas) is a WARN and does not raise the exit code:
@@ -39,11 +48,14 @@ skip() { printf "  ${C_D}–${C_0} %s\n" "$1"; detail "${2:-}"; return 0; }
 sec()  { printf "\n${C_D}── %s ─────────────────────────────${C_0}\n" "$1"; return 0; }
 num()  { local v; v=$(printf '%s' "${1:-}" | tr -d '[:space:]'); case "$v" in ''|*[!0-9]*) printf '0';; *) printf '%s' "$v";; esac; }
 
-MASTER=""; CANVAS=""; SELFTEST=0
+MASTER=""; CANVAS=""; SELFTEST=0; BUNDLE=""; SRC="."; TASKS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --master)   MASTER="${2:-}"; shift 2 ;;
     --canvas)   CANVAS="${2:-}"; shift 2 ;;
+    --bundle)   BUNDLE="${2:-}"; shift 2 ;;
+    --src)      SRC="${2:-}"; shift 2 ;;
+    --tasks)    TASKS="${2:-}"; shift 2 ;;
     --self-test) SELFTEST=1; shift ;;
     -h|--help)  sed -n '2,27p' "$0" | sed -E 's/^#[[:space:]]?//'; exit 0 ;;
     *) printf "unknown option: %s (see --help)\n" "$1" >&2; exit 2 ;;
@@ -118,6 +130,106 @@ If they are derived shades this is normal. If they are a new role, put them into
   return 0
 }
 
+# ── bundle ↔ code cross-check ─────────────────────────────────────
+bundle_compare() {   # $1 bundle  $2 source root  $3 tasks.md ("" means search)
+  local B="$1" S="$2" T="$3"
+  [ -f "$B/tokens.json" ] || { printf "undecidable — the bundle has no tokens.json: %s\n" "$B" >&2; return 2; }
+  command -v python3 >/dev/null 2>&1 || { printf "undecidable — python3 not found\n" >&2; return 2; }
+  [ -n "$T" ] || T=$(ls -1 "$S"/dev/active/*/tasks.md 2>/dev/null | head -1)
+  local rep py; py=$(mktemp); cat > "$py" <<'PY'
+import json,os,re,sys
+B,S,T=sys.argv[1],sys.argv[2],sys.argv[3]
+tok=json.load(open(os.path.join(B,'tokens.json'),encoding='utf-8'))
+def toks(sec):
+    v=tok.get(sec) or {}; items=v.get('tokens') if isinstance(v,dict) else v
+    return items if isinstance(items,list) else []
+hexes=set()
+for sec in ('color','text-color','stroke'):
+    for t in toks(sec):
+        val=str(t.get('value','')); m=re.match(r'^(#[0-9A-Fa-f]{6})',val)
+        if m: hexes.add(m.group(1).upper())
+        for mm in (t.get('merged') or []):
+            m2=re.match(r'^(#[0-9A-Fa-f]{6})',str(mm))
+            if m2: hexes.add(m2.group(1).upper())
+    for t in ((tok.get(sec) or {}).get('offToken') or []) if isinstance(tok.get(sec),dict) else []:
+        m=re.match(r'^(#[0-9A-Fa-f]{6})',str(t.get('value',''))); 
+        if m: hexes.add(m.group(1).upper())
+fams=set()
+for t in toks('font'):
+    fam=str(t.get('value','')).split('|')[0].strip()
+    if fam and fam.lower() not in ('sf pro','system-ui','-apple-system'): fams.add(fam)
+SKIP=('node_modules','dist','build','.next','.git','coverage')
+THEME=re.compile(r'(theme|tokens|design-tokens|tailwind\.config|global|globals|variables)',re.I)
+inside=0; outside={}; fontdecl=''
+for d,dn,fn in os.walk(S):
+    dn[:]=[x for x in dn if x not in SKIP and not x.startswith('.')]
+    if '/dev/docs/' in d.replace(os.sep,'/')+'/' or '/docs/' in d.replace(os.sep,'/')+'/': continue
+    for f in fn:
+        if not f.endswith(('.ts','.tsx','.js','.jsx','.vue','.svelte','.css','.scss','.html')): continue
+        p=os.path.join(d,f)
+        try: s=open(p,encoding='utf-8',errors='replace').read()
+        except OSError: continue
+        # Count only a **load mechanism**, not a "declaration" — @font-face · a Google Fonts link · an @fontsource import · a font file reference.
+        # A deliverable that wrote only font-family: Poppins and never loaded it was painted in a system font — an observed failure (OT26 run4 2026-12)
+        for m in re.finditer(r'@font-face[^}]*|fonts\.googleapis[^\'\"\s]*|@fontsource[^\'\"\s]*|fonts\.bunny[^\'\"\s]*|[^\'\"\s]*\.(?:woff2?|ttf|otf)\b',s): fontdecl+=m.group(0).lower()+'\n'
+        if THEME.search(f) or THEME.search(os.path.relpath(d,S)): continue
+        for m in re.finditer(r'#[0-9A-Fa-f]{6}\b',s):
+            h=m.group(0).upper()
+            if h in hexes: inside+=1
+            else: outside[h]=outside.get(h,0)+1
+missing_fonts=[f for f in fams if re.sub(r'[^a-z0-9]','',f.lower()) not in re.sub(r'[^a-z0-9\n]','',fontdecl)]
+screens=[]
+mf=os.path.join(B,'manifest.json')
+if os.path.exists(mf):
+    man=json.load(open(mf,encoding='utf-8'))
+    for sc in man.get('screens') or []:
+        if not isinstance(sc,dict): continue
+        fpath=str(sc.get('file',''))
+        if '/draft' in fpath or ' 2' in fpath: continue
+        screens.append((str(sc.get('id','')),str(sc.get('name','')),fpath))
+mapped=set(); excluded=0; rows=0
+if T and os.path.exists(T):
+    txt=open(T,encoding='utf-8',errors='replace').read()
+    sec=re.split(r'^## ',txt,flags=re.M)
+    body=''.join(x for x in sec if x.lower().startswith('screen map') or x.startswith('화면 대조'))
+    for line in body.splitlines():
+        if line.startswith('|') and not re.match(r'^\|\s*-',line):
+            rows+=1
+            for sid,nm,fp in screens:
+                if (sid and sid in line) or (fp and os.path.basename(fp)[:-3] in line): mapped.add(sid)
+            if re.search(r'excluded|제외',line,re.I): excluded+=1
+unmapped=[(sid,nm) for sid,nm,fp in screens if sid not in mapped]
+print(json.dumps({'tokens':len(hexes),'fonts':sorted(fams),'missingFonts':missing_fonts,'inside':inside,'outsideTotal':sum(outside.values()),'outsideTop':sorted(outside.items(),key=lambda x:-x[1])[:6],'screens':len(screens),'tasks':T if T and os.path.exists(T) else None,'rows':rows,'mapped':len(mapped),'excludedRows':excluded,'unmapped':unmapped[:12],'unmappedTotal':len(unmapped)},ensure_ascii=False))
+PY
+  rep=$(python3 -I "$py" "$B" "$S" "${T:-}") || { rm -f "$py"; printf "undecidable — could not read the bundle\n" >&2; return 2; }
+  rm -f "$py"
+  command -v jq >/dev/null 2>&1 || { printf "undecidable — jq not found. Raw result:\n%s\n" "$rep" >&2; return 2; }
+  local v
+  sec "bundle ↔ code (tokens)"
+  v=$(num "$(printf '%s' "$rep" | jq -r '.tokens')")
+  local inside outside; inside=$(num "$(printf '%s' "$rep" | jq -r '.inside')"); outside=$(num "$(printf '%s' "$rep" | jq -r '.outsideTotal')")
+  if [ "$v" -eq 0 ]; then warn "tokens.json has no color tokens — skipping the color cross-check"
+  elif [ "$outside" -eq 0 ]; then ok "all ${inside} hex literals in the code are within the ${v} token colors"
+  elif [ "$outside" -gt "$inside" ]; then bad "more hex literals outside the tokens than inside (outside ${outside} · inside ${inside}) — the tokens are not the source of the theme" \
+    "$(printf '%s' "$rep" | jq -r '.outsideTop[] | "\(.[0]) ×\(.[1])"' | tr '\n' ' ')
+Generate tokens.json into one place (CSS variables or a theme file) and have components use token names only"
+  else warn "${outside} hex literal(s) outside the tokens (${inside} inside)" "$(printf '%s' "$rep" | jq -r '.outsideTop[] | "\(.[0]) ×\(.[1])"' | tr '\n' ' ')
+If they are derived shades, that is fine. If they are a new role, promote them to tokens"; fi
+  local mfonts; mfonts=$(printf '%s' "$rep" | jq -r '.missingFonts[]?')
+  if [ "$(printf '%s' "$rep" | jq -r '.fonts | length')" = "0" ]; then warn "tokens.json has no font tokens — skipping the font cross-check"
+  elif [ -z "$mfonts" ]; then ok "every token font family has a load mechanism ($(printf '%s' "$rep" | jq -r '.fonts | join(", ")'))"
+  else bad "token fonts with no load mechanism (@font-face · font link · @fontsource): $(printf '%s' "$mfonts" | tr '\n' ' ')" "writing only the name in font-family is silently replaced by a system font — load the web font, then use it in font-family"; fi
+  sec "bundle ↔ tasks.md (every screen)"
+  local sc un rows t; sc=$(num "$(printf '%s' "$rep" | jq -r '.screens')"); un=$(num "$(printf '%s' "$rep" | jq -r '.unmappedTotal')"); rows=$(num "$(printf '%s' "$rep" | jq -r '.rows')"); t=$(printf '%s' "$rep" | jq -r '.tasks // empty')
+  if [ "$sc" -eq 0 ]; then warn "the bundle manifest has no screens — skipping the screen cross-check"
+  elif [ -z "$t" ]; then bad "no tasks.md, so whether the ${sc} screens are implemented cannot be cross-checked" "list screen id ↔ route in the \"## Screen map\" table of dev/active/<slug>/tasks.md"
+  elif [ "$rows" -eq 0 ]; then bad "tasks.md has no \"## Screen map\" table (${sc} bundle screens)" "without the table nobody counts the missing screens — screen id | route · component | status (done / excluded: reason)"
+  elif [ "$un" -eq 0 ]; then ok "all ${sc} bundle screens are in the screen map table (including $(num "$(printf '%s' "$rep" | jq -r '.excludedRows')") excluded row(s))"
+  else bad "${un}/${sc} bundle screens missing from the screen map table" "$(printf '%s' "$rep" | jq -r '.unmapped[] | "\(.[0]) \(.[1])"' | head -8 | tr '\n' ' ')
+If implemented, add a row; if you will not build it, record the decision as \`excluded: reason\`"; fi
+  return 0
+}
+
 # ── self-test ─────────────────────────────────────────────────────────
 # Confirms that a fixture with a planted defect gets its verdict **for the intended reason**. Alive ≠ working.
 self_test() {
@@ -179,6 +291,24 @@ HT
     return 0
   }
 
+  # -- bundle ↔ code fixtures --
+  mkdir -p "$T/b/screens/final" "$T/ok/src/theme" "$T/ok/dev/active/f" "$T/drift/src" "$T/drift/dev/active/f"
+  cat > "$T/b/tokens.json" <<'JS'
+{"color":{"tokens":[{"value":"#F27321","name":"brand/primary","merged":["#F26C1D"]},{"value":"#FFFFFF","name":"surface/white"}],"offToken":[]},
+ "font":{"tokens":[{"value":"Poppins|400|14.0","name":"body/md"}]}}
+JS
+  printf '{"screens":[{"id":"1:10","name":"Home","file":"screens/final/home.md"},{"id":"1:20","name":"Settings","file":"screens/final/settings.md"}]}\n' > "$T/b/manifest.json"
+  printf ':root{--brand:#F27321;--white:#FFFFFF}\n@font-face{font-family:"Poppins";src:url(/p.woff2)}\nbody{font-family:Poppins,sans-serif}\n' > "$T/ok/src/theme/tokens.css"
+  printf 'export const Btn = () => <button className="bg-brand">x</button>\n' > "$T/ok/src/Btn.tsx"
+  printf '# Tasks\n\n## Screen map\n| Screen id | Route | Status |\n| --- | --- | --- |\n| 1:10 Home | /home | done |\n| 1:20 Settings | - | excluded: out of scope for the first release |\n' > "$T/ok/dev/active/f/tasks.md"
+  printf 'export const Btn = () => <button style={{background:"#123456",color:"#654321",fontFamily:"Poppins"}}>x</button>\nconst c2="#ABCDEF";\n' > "$T/drift/src/Btn.tsx"
+  printf '# Tasks\n\n## Screen map\n| Screen id | Route | Status |\n| --- | --- | --- |\n| 1:10 Home | /home | done |\n' > "$T/drift/dev/active/f/tasks.md"
+  _case "code matching the bundle"          0 "token colors"         --bundle "$T/b" --src "$T/ok"
+  _case "code with most hex outside tokens" 1 "not the source of the theme" --bundle "$T/b" --src "$T/drift"
+  _case "font declared but never loaded"    1 "no load mechanism"          --bundle "$T/b" --src "$T/drift"
+  _case "screen missing from the map table" 1 "1:20"                       --bundle "$T/b" --src "$T/drift"
+  _case "bundle without tokens.json"        2 "undecidable"                --bundle "$T/nowhere"
+
   _case "matching canvas"             0 "present in the canvas"  --master "$T/MASTER.md" --canvas "$T/match.html"
   _case "canvas with one hex changed" 1 "#2563EB"                --master "$T/MASTER.md" --canvas "$T/hex-drift.html"
   _case "canvas with body font changed" 1 "Inter"                --master "$T/MASTER.md" --canvas "$T/font-drift.html"
@@ -189,11 +319,19 @@ HT
   if [ "$sfail" -gt 0 ]; then
     printf "${C_R}self-test failures: %d${C_0}\n" "$sfail"; return 1
   fi
-  printf "${C_G}self-test passed — 5 fixtures${C_0}\n"; return 0
+  printf "${C_G}self-test passed — 10 fixtures${C_0}\n"; return 0
 }
 
 if [ "$SELFTEST" -eq 1 ]; then
   self_test; exit $?
+fi
+if [ -n "$BUNDLE" ]; then
+  bundle_compare "$BUNDLE" "$SRC" "$TASKS"; rc=$?
+  [ "$rc" -eq 2 ] && exit 2
+  printf "\n────────────────────────────────────────────\n"
+  printf "  defects %s · warnings %s · confirmed %s\n\n" "$FAIL" "$WARN" "$PASS"
+  [ "$FAIL" -gt 0 ] && exit 1
+  exit 0
 fi
 
 # ── run ───────────────────────────────────────────────────────────────
