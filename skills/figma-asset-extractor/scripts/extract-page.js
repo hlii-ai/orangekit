@@ -4,6 +4,8 @@
 // Run: Read this file, change only the ARGS line, then send it as-is as the `use_figma` code (one page per call).
 //      Save the return value as-is to <bundle>/raw/mcp-<pageId>-<offset>.json — figma_bundle.py build merges them.
 //      If part.next is not null, change offset to that value and call again.
+// Image crops: when a fill is CROP, carry imageTransform along. Nodes inside an instance keep only text, so a crop inside one drops out of summary fidelity.
+//      The crop render (individual PNGs) is collected after build: take manifest.crops[].renderNode with get_screenshot and put it in urls.json as kind=crops, node=<crop key>.
 // No writes: it never creates or modifies nodes — the original file belongs to the designer.
 // Return size: one screen tree can grow to tens of KB. If the output is truncated, reduce limit (default 6 screens).
 const ARGS = { pageId: '__PAGE_ID__', offset: 0, limit: 6 };
@@ -20,7 +22,12 @@ const components = {}, componentSets = {};
 function paint(p) {
   const o = { type: p.type, visible: p.visible === false ? false : undefined, opacity: p.opacity != null && p.opacity < 1 ? r2(p.opacity) : undefined };
   if (p.type === 'SOLID') o.color = { r: r2(p.color.r), g: r2(p.color.g), b: r2(p.color.b), a: 1 };
-  else if (p.type === 'IMAGE') { o.imageRef = p.imageHash; o.scaleMode = p.scaleMode; }
+  else if (p.type === 'IMAGE') {
+    // The Plugin API's CROP = REST's STRETCH. Carry it under the same name and shape so build can treat a place that shows only part of a sheet (imageTransform) as an individual piece.
+    o.imageRef = p.imageHash; o.scaleMode = p.scaleMode === 'CROP' ? 'STRETCH' : p.scaleMode;
+    if (p.scaleMode === 'CROP' && p.imageTransform) o.imageTransform = p.imageTransform.map(row => row.map(v => Math.round(v * 1e5) / 1e5));
+    if (p.filters && Object.keys(p.filters).length) o.filters = p.filters;
+  }
   else if (p.type.startsWith('GRADIENT')) o.gradientStops = p.gradientStops.map(s => ({ position: r2(s.position), color: { r: r2(s.color.r), g: r2(s.color.g), b: r2(s.color.b), a: r2(s.color.a) } }));
   return o;
 }
@@ -36,6 +43,9 @@ async function node(n, inInstance) {
   }
   if ('effects' in n && n.effects.length) o.effects = n.effects.map(e => ({ type: e.type, visible: e.visible, radius: e.radius, spread: e.spread, offset: e.offset, color: e.color && { r: r2(e.color.r), g: r2(e.color.g), b: r2(e.color.b), a: r2(e.color.a) } }));
   if ('opacity' in n && n.opacity < 1) o.opacity = r2(n.opacity);
+  if ('rotation' in n && n.rotation) o.rotation = r2(n.rotation);   // to decide whether a crop can be rendered (a rotated node gets baked into the render)
+  if ('isMask' in n && n.isMask) o.isMask = true;
+  if ('blendMode' in n && n.blendMode !== 'PASS_THROUGH' && n.blendMode !== 'NORMAL') o.blendMode = n.blendMode;
   if ('layoutMode' in n && n.layoutMode !== 'NONE') Object.assign(o, { layoutMode: n.layoutMode, itemSpacing: n.itemSpacing, paddingTop: n.paddingTop, paddingRight: n.paddingRight, paddingBottom: n.paddingBottom, paddingLeft: n.paddingLeft, primaryAxisAlignItems: n.primaryAxisAlignItems, counterAxisAlignItems: n.counterAxisAlignItems });
   if ('layoutPositioning' in n && n.layoutPositioning === 'ABSOLUTE') o.layoutPositioning = 'ABSOLUTE';
   if ('reactions' in n && n.reactions && n.reactions.length) o.interactions = n.reactions.map(r => ({ trigger: r.trigger && { type: r.trigger.type }, actions: (r.actions || [r.action]).filter(Boolean).map(a => ({ destinationId: a.destinationId })) }));

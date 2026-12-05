@@ -236,6 +236,124 @@ function inPageCollect(opts) {
   return { recon, quality: q, ...extra };
 }
 
+// -- in page: wrongly placed images ---------------------------------------
+// A broken image (naturalWidth 0) is caught only when the file is missing. A **picture that loads fine but is wrong** is not caught -- a whole sheet pressed
+// into an icon slot, an 8px glyph stretched to 24px, a square original squashed to 3:1: the tests all pass on those screens.
+// The machine screens candidates first by comparing the drawn size with the natural size. The verdict is the viewer's (reviewer · person) -- this only builds candidates.
+//
+// Thresholds -- this probe draws at deviceScaleFactor 1. So even a normal asset has a natural size that is a multiple of the drawn size:
+//   2x asset = 2 times, 3x asset = 3 times. A downscale factor (= 1 / shrink ratio) above 3 is not explained by DPR.
+//   - distorted (defect) : with object-fit fill (the default) or a two-value background-size, the width and height scales differ by more than 10% and the difference exceeds 2px.
+//                          The 2px margin belongs to rounding and fractional-px layout.
+//   - sheet (defect)     : the drawn box is small (long side <= 96px = icon or button size), the downscale factor is >= 16, and either the original's aspect differs from the box
+//                          by more than 1.5x (= the shape of a sheet holding several pieces) or it is 4MP or more. 16x is more than 5 times the headroom of a 3x asset.
+//                          A large logo with the same aspect (e.g. 1024^2 -> 40px) is waste, not misplacement, so it stays a WARN only.
+//   - sheet suspect (WARN): the same small box with a downscale factor > 4 (a 3x asset + headroom).
+//   - upscaled (WARN)    : a raster stretched by more than 1.5x (it blurs). An 8px arrow used at 24px is 3x. **SVG is out of scope.**
+//   - cropped (WARN)     : cover cut off more than half of the original's area. A hero photo is legitimately cropped, hence a WARN.
+// SVG has no resolution, so it is excluded from every upscale, sheet and distortion verdict (preserveAspectRatio keeps the ratio).
+async function inPageImageAudit() {
+  const SMALL_BOX = 96, DIST_TOL = 0.10, DIST_PX = 2, SHEET_DEF = 16, SHEET_WARN = 4, ASPECT_X = 1.5, BIG_MP = 4e6, UP_WARN = 1.5, CROP_VISIBLE = 0.5;
+  const isSvg = (src) => /\.svg(\?|#|$)/i.test(src) || /^data:image\/svg/i.test(src);
+  const vis = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return false;
+    const s = getComputedStyle(el);
+    return s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0';
+  };
+  const hintOf = (el) => el.getAttribute('data-testid') ? `[data-testid="${el.getAttribute('data-testid')}"]` : el.id ? `#${el.id}` : (el.tagName.toLowerCase() + (typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/)[0] : ''));
+  const items = [];
+  for (const im of Array.from(document.images)) {
+    const src = im.currentSrc || im.src || '';
+    if (!im.complete || !im.naturalWidth || !vis(im) || isSvg(src)) continue;
+    const c = getComputedStyle(im), r = im.getBoundingClientRect();
+    const px = (k) => parseFloat(c[k]) || 0;
+    const cw = r.width - px('paddingLeft') - px('paddingRight') - px('borderLeftWidth') - px('borderRightWidth');
+    const ch = r.height - px('paddingTop') - px('paddingBottom') - px('borderTopWidth') - px('borderBottomWidth');
+    if (cw < 4 || ch < 4) continue;
+    items.push({ via: 'img', el: im, src, nw: im.naturalWidth, nh: im.naturalHeight, cw, ch, fit: c.objectFit || 'fill' });
+  }
+  // CSS backgrounds -- only the url() of the first layer is looked at (gradients and multiple layers are not judged).
+  const bgEls = [];
+  for (const el of Array.from(document.querySelectorAll('body *'))) {
+    if (el.tagName === 'IMG' || bgEls.length >= 40) continue;
+    const bi = getComputedStyle(el).backgroundImage;
+    if (bi && /^url\(/.test(bi) && vis(el)) bgEls.push(el);
+  }
+  const loadNat = (url) => new Promise((res) => {
+    const i = new Image(); const t = setTimeout(() => res(null), 3000);
+    i.onload = () => { clearTimeout(t); res({ w: i.naturalWidth, h: i.naturalHeight }); };
+    i.onerror = () => { clearTimeout(t); res(null); };
+    i.src = url;
+  });
+  for (const el of bgEls) {
+    const c = getComputedStyle(el);
+    const m = c.backgroundImage.match(/^url\(["']?(.*?)["']?\)/); if (!m || isSvg(m[1])) continue;
+    const nat = await loadNat(m[1]); if (!nat || !nat.w) continue;
+    const cw = el.clientWidth, ch = el.clientHeight; if (cw < 4 || ch < 4) continue;
+    items.push({ via: 'background', el, src: m[1], nw: nat.w, nh: nat.h, cw, ch, bgSize: (c.backgroundSize || 'auto').split(',')[0].trim() });
+  }
+
+  const defects = [], warnings = [];
+  const label = (it, extra) => ({
+    via: it.via, hint: hintOf(it.el), src: it.src.slice(-80),
+    drawn: `${Math.round(it.dw)}x${Math.round(it.dh)}`, box: `${Math.round(it.cw)}x${Math.round(it.ch)}`, natural: `${it.nw}x${it.nh}`, ...extra,
+  });
+  for (const it of items) {
+    // The size at which the whole image is drawn (dw x dh) -- a cover that overflows the box is left as it is.
+    const fitS = { contain: Math.min(it.cw / it.nw, it.ch / it.nh), cover: Math.max(it.cw / it.nw, it.ch / it.nh) };
+    let dw, dh, cover = false;
+    if (it.via === 'img') {
+      const f = it.fit.split(' ')[0];
+      if (f === 'contain') { dw = it.nw * fitS.contain; dh = it.nh * fitS.contain; }
+      else if (f === 'cover') { dw = it.nw * fitS.cover; dh = it.nh * fitS.cover; cover = true; }
+      else if (f === 'none') { dw = it.nw; dh = it.nh; }
+      else if (f === 'scale-down') { const s = Math.min(1, fitS.contain); dw = it.nw * s; dh = it.nh * s; }
+      else { dw = it.cw; dh = it.ch; }
+    } else {
+      const b = it.bgSize;
+      if (b === 'cover') { dw = it.nw * fitS.cover; dh = it.nh * fitS.cover; cover = true; }
+      else if (b === 'contain') { dw = it.nw * fitS.contain; dh = it.nh * fitS.contain; }
+      else {
+        const t = b.split(/\s+/), one = (v, whole) => (!v || v === 'auto') ? null : v.endsWith('%') ? whole * parseFloat(v) / 100 : parseFloat(v);
+        let w = one(t[0], it.cw), h = one(t[1] || 'auto', it.ch);
+        if (w == null && h == null) { w = it.nw; h = it.nh; } else if (w == null) w = h * it.nw / it.nh; else if (h == null) h = w * it.nh / it.nw;
+        dw = w; dh = h;
+      }
+    }
+    it.dw = dw; it.dh = dh;
+    const sx = dw / it.nw, sy = dh / it.nh;
+    // Distortion -- the width and height scales differ.
+    const skew = Math.max(sx, sy) / Math.min(sx, sy) - 1;
+    const offPx = Math.min(Math.abs(dw - it.nw * sy), Math.abs(dh - it.nh * sx));
+    if (skew > DIST_TOL && offPx > DIST_PX) {
+      defects.push(label(it, { kind: 'distorted', why: `drawn aspect ${(dw / dh).toFixed(2)} != original aspect ${(it.nw / it.nh).toFixed(2)} (${Math.round(skew * 100)}% off) -- stretched or squashed` }));
+      // A distorted sheet also gets the sheet verdict -- the same picture is wrong for two reasons, and the names must differ per reason so the place to fix is visible.
+    }
+    // Sheet or oversized original -- a much larger original in a small box.
+    const down = 1 / Math.min(sx, sy);
+    const small = Math.max(it.cw, it.ch) <= SMALL_BOX;
+    if (small && down > SHEET_WARN) {
+      const aspectGap = Math.max((it.nw / it.nh) / (it.cw / it.ch), (it.cw / it.ch) / (it.nw / it.nh));
+      const sheetLike = aspectGap >= ASPECT_X || it.nw * it.nh >= BIG_MP;
+      if (down >= SHEET_DEF && sheetLike) {
+        defects.push(label(it, { kind: 'sheet', why: `the original is ${Math.round(down)}x larger and piece-shaped -- a sheet or large original was put whole into a small box. Use the piece you need (crop)` }));
+      } else {
+        warnings.push(label(it, { kind: 'oversized', why: `the original is ${Math.round(down)}x larger than this small box -- check whether it is a sheet or not a piece, and whether 2x/3x assets explain it` }));
+      }
+      continue;
+    }
+    if (Math.max(sx, sy) > UP_WARN) {
+      warnings.push(label(it, { kind: 'upscaled', why: `stretched ${(Math.max(sx, sy)).toFixed(1)}x beyond the original so it blurs -- use a larger asset, or check whether the design drew a small glyph at this size` }));
+    }
+    if (cover) {
+      const visible = Math.min(dw, it.cw) * Math.min(dh, it.ch) / (dw * dh);
+      if (visible < CROP_VISIBLE) warnings.push(label(it, { kind: 'cropped', why: `cover cut off ${Math.round((1 - visible) * 100)}% of the original -- check that the crop is intended` }));
+    }
+  }
+  return { checked: items.length, defects: defects.slice(0, 10), warnings: warnings.slice(0, 10), total: defects.length, warnTotal: warnings.length };
+}
+
 // -- run -----------------------------------------------------------------
 const { chromium, from } = await loadChromium();
 
@@ -264,7 +382,8 @@ const result = {
   wait: { strategy: null, warning: null },
   runtime: { consoleErrors: [], pageErrors: [], failedRequests: [] },
   // assets (defect axis): broken images · fonts that failed to load. layout (WARN axis): elements hidden behind a fixed bar.
-  assets: { brokenImages: [], failedFonts: [] },
+  assets: { brokenImages: [], failedFonts: [], wrongImages: [], imageWarnings: [], imagesChecked: 0 },
+  compare: null,
   layout: { occluded: [] },
   quality: null,
   recon: null,
@@ -279,6 +398,37 @@ const push = (bucket, key, obj) => {
   seen.add(key);
   result.runtime[bucket].push(obj);
 };
+
+// -- side by side: implementation screenshot (left) + design preview (right), same width --
+// No pixel-diff verdict -- data and font rendering differ, so it is a source of false positives. The composite is evidence the reviewer looks at **with their eyes**.
+// The two images are put in the same row at the width of the implementation screenshot, top-aligned (heights follow each image's own ratio).
+async function composite(shotPath, vpName) {
+  const fs = await import('node:fs');
+  if (!fs.existsSync(CFG.compare)) { result.compare = { skipped: `the design preview does not exist: ${CFG.compare}` }; return; }
+  const ext = path.extname(CFG.compare).toLowerCase().replace('.', '');
+  const mime = ext === 'jpg' ? 'jpeg' : (ext || 'png');
+  const b64 = (f) => fs.readFileSync(f).toString('base64');
+  const ctx = await browser.newContext({ viewport: { width: 800, height: 600 } });
+  try {
+    const pg = await ctx.newPage();
+    const W = VIEWPORTS[vpName].width;
+    await pg.setContent(`<!doctype html><meta charset="utf-8"><style>
+      body{margin:0;background:#888;font:12px monospace;color:#fff}
+      .row{display:flex;gap:12px;align-items:flex-start;padding:0}
+      .col{width:${W}px}.col b{display:block;background:#222;padding:4px 6px}
+      img{display:block;width:${W}px;height:auto}</style>
+      <div class="row">
+        <div class="col"><b>IMPLEMENTATION (${vpName} ${W}px)</b><img src="data:image/png;base64,${b64(shotPath)}"></div>
+        <div class="col"><b>DESIGN PREVIEW</b><img src="data:image/${mime};base64,${b64(CFG.compare)}"></div>
+      </div>`);
+    await pg.waitForFunction(() => Array.from(document.images).every((i) => i.complete && i.naturalWidth > 0), { timeout: 10000 });
+    const out = path.join(CFG.out, `compare-${vpName}.png`);
+    await pg.screenshot({ path: out, fullPage: true });
+    result.compare = { path: out, viewport: vpName, preview: CFG.compare };
+  } catch (e) {
+    result.compare = { skipped: `composite failed -- ${String(e.message).split('\n')[0]}` };
+  } finally { await ctx.close(); }
+}
 
 async function visit(vpName, opts = {}) {
   const vp = VIEWPORTS[vpName];
@@ -359,6 +509,12 @@ async function visit(vpName, opts = {}) {
     if (!result.recon) result.recon = collected.recon;
     if (collected.quality) result.quality = { ...(result.quality || {}), ...collected.quality };
     for (const im of (collected.assets?.brokenImages || [])) { const k = 'img:' + im.src; if (!seen.has(k)) { seen.add(k); result.assets.brokenImages.push({ ...im, viewport: vpName }); } }
+    const ia = await page.evaluate(`(${inPageImageAudit.toString()})()`).catch(() => null);
+    if (ia) {
+      result.assets.imagesChecked = Math.max(result.assets.imagesChecked, ia.checked);
+      for (const d of ia.defects) { const k = 'wrong:' + d.kind + d.src + d.hint; if (!seen.has(k)) { seen.add(k); result.assets.wrongImages.push({ ...d, viewport: vpName }); } }
+      for (const d of ia.warnings) { const k = 'iw:' + d.kind + d.src + d.hint; if (!seen.has(k)) { seen.add(k); result.assets.imageWarnings.push({ ...d, viewport: vpName }); } }
+    }
     for (const f of (collected.assets?.failedFonts || [])) { const k = 'font:' + f.family + f.weight; if (!seen.has(k)) { seen.add(k); result.assets.failedFonts.push({ ...f, viewport: vpName }); } }
     for (const o of (collected.layout?.occluded || [])) { const k = 'occ:' + vpName + o.hint; if (!seen.has(k)) { seen.add(k); result.layout.occluded.push({ ...o, viewport: vpName }); } }
 
@@ -366,6 +522,7 @@ async function visit(vpName, opts = {}) {
       const p = path.join(CFG.out, `${vpName}.png`);
       await page.screenshot({ path: p, fullPage: true });
       result.screenshots.push({ viewport: vpName, path: p });
+      if (CFG.compare && !result.compare) await composite(p, vpName);
     }
   }
 

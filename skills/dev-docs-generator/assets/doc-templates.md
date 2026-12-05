@@ -71,9 +71,10 @@
 <!-- Every bundle screen (manifest.json screens · screens/**.md · MASTER pages/) as a row. Screens you will not build get `excluded: reason`.
      Blank rows and missing screens are cross-checked by /completion-review and design-sync.sh --bundle, and if the table itself is missing the end-of-turn gate blocks.
      One of two deliverables built from the same bundle finishing with elements such as a check-in and a podium missing is an observed failure. -->
-| Screen id · name | Route · component | Status (done / excluded: reason / missing elements) |
+| Screen id · name | Route · component | Status (todo / done · compared YYYY-MM-DD / excluded: reason / missing elements: …) |
 | --- | --- | --- |
-| {id} {name} | {/route} | done |
+| {id} {name} | {/route} | todo |
+<!-- The canonical status notation is the "Elements inside a screen" row of `.claude/rules/ui-design.md` §0 — the end-of-turn gate counts a "done" with no comparison record, and `todo`, as unfinished. -->
 
 ## Slices
 <!-- Cut each slice vertically — through schema, API, UI, and tests, so it demonstrates behavior by itself.
@@ -98,6 +99,13 @@
 - Blocked by: S1
 - What works when it is done: {…}
 - [ ] {…}
+
+### S{last}. Integration verification · close (always when there are two or more slices — the last slice)
+- Blocked by: every slice before it
+- Reversibility class: Reversible (verification) — a fix that comes out of here follows the class of the slice it belongs to
+- What works when it is done: everything is checked again **after** the last fix, anything out of line has been fixed, and the work is closed
+- Completion evidence: the full test suite · a re-run log of the browser journeys (after the last fix) · a `ui-probe --compare` comparison record for every screen map row · a build that succeeds without the input bundle · the `/completion-review` result (the FR cross-check table · review records · document cross-check — Step 4.5 of that skill is canonical)
+- [ ] re-run the full verification (in an empty environment) · [ ] full screen-map comparison — fix the screens that are out of line · [ ] build without the input bundle · [ ] show plan.md "Check exclusions" to the reviewer · [ ] `/completion-review` — fix the reported unimplemented and unreviewed items and run it again
 ```
 
 ### Slice rules
@@ -110,7 +118,10 @@
 | Read first | Read it **when you start** the slice (not at session start — the closer to the point of writing, the better the rules are kept). If it is empty, the prior-knowledge gate sends the write back once right before the write |
 | Contract | A slice that adds a new endpoint writes five things in its contract row — an idempotency key for side-effect mutations · `limit` + cursor on lists · uniform filter names · every possible 4xx/5xx declared · batch for bulk writes (`.claude/rules/backend-design.md`) |
 | Brief | **The slice block is the subagent brief.** With two or more slices the main session is an orchestrator (routing card P4) — hand each slice's block (read first · contract · reversibility class · completion evidence) to a subagent as it is, and main itself does only contract · integration · verification. Do not write a different brief on the fly |
-| Completion evidence | Tick the box **only after the completion-evidence line is filled**. If a Costly-or-above slice has no review record, `/completion-review` reports it as "unreviewed" |
+| Completion evidence | Tick the box **only after the completion-evidence line is filled**. A Costly-or-above slice is finished only when it has a `Review: <reviewer> YYYY-MM-DD` line — without it the end-of-turn gate sends it back as "unreviewed" |
+| Journey tests | The journey tests in the completion evidence follow "The flow seam ends where the user sees the result" in `/test-driven-development` (through to the screen where the result shows · one datum outside the boundary) |
+| Check exclusions | If you drop anything from a lint, accessibility, contrast or render check, write the rule · screen · reason in plan.md "Check exclusions". An exclusion that is not written down does not exist — one run switched off the contrast check itself and let unreadable tab text pass |
+| Last slice | With two or more slices put **Integration verification · close** last. If verification is scattered inside the implementation, nobody "looked at the whole again after the last fix" — both runs ended with this step left undone |
 | Preparatory work | If a prefactor makes the implementation easier, put it in as the **first slice** |
 | Inner order | Follow "the inner order of a single feature" in `workflow-routing.md` — contract → mock UI verification → backend → remove the mock. Do not restate it here |
 | Done | "Demonstrable on its own" **does not mean demonstrable on top of a mock** — if the mock this slice stood up in place of the contract is still there, it is not done. Permanent test doubles such as payments or email do not count |

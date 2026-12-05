@@ -49,6 +49,9 @@ is verification. Of an earlier report's "N Critical findings", accept only those
 
 ### A. Correctness
 - Does the logic do what was intended. Edge cases (empty value, 0, null, concurrency)
+- **Does the value that was written appear on the screen that reads it** — if there is a save, a record or a settings change, follow the value to the screen where the user sees it (other screens included). If the tests check only that the save succeeded and not the display, flag it
+- For a feature with a range, limit or period, was it checked with data outside the boundary (an old record · the last item · just before expiry)
+- **Disabled checks** — if a rule or a screen was excluded from a lint, accessibility, contrast or render check, check that list and its reason. If the reason is only "that is the design", flag it (a design value that cannot be read is also a defect)
 - Type safety — `any`, unfounded assertions, strict violations
 
 ### B. Security
@@ -155,6 +158,31 @@ lacked in order to judge acceptability.
 This is **different** from the agent status `BLOCKED` (cannot proceed). Even when one axis is undecidable,
 the status is `DONE` — because the other axes were judged.
 
+### F. Design lens
+
+**Turn this on only when the brief gave composite image paths** (the `compare-*.png` that `ui-probe --compare` makes — implementation on the left, design preview on the right).
+With no path, report this axis as "cannot be judged". Do not compare against an image that does not exist by guessing.
+This axis looks at the **screen**, not the code — because a screen can be wrong even when every test passes
+(an image that loads without breaking and is simply the wrong one is something no assertion catches).
+
+**Open each composite PNG yourself with Read.** Do not judge from the file name. For each screen look at:
+
+| Look for | Example |
+| --- | --- |
+| Missing elements | A section, card or badge in the design is absent from the implementation |
+| Wrong, placeholder or sheet images | A whole sheet in an icon slot · a background at the wrong size · a grey box · a squashed picture |
+| Hidden or cut-off content | The last card covered by a fixed bar · an element cut off behind an image |
+| Elements the design does not have | A button, wording or decoration that exists only in the implementation |
+| Wrongly chosen icons | A glyph with a different meaning · an arrow of a different size or direction |
+
+Differences that come from different data, fonts or text length are not defects — look at whether the structure and the assets are the same.
+If `ui-probe` has already named a defect (such as a wrongly placed image), confirm it is actually visible in that screen's PNG and use it as evidence.
+
+Findings use the severity levels and report format of this card as they are — in the file:line slot write the `screen id` and the composite PNG path.
+A screen whose core flow is wrong as a whole, or a missing core element, is **Important**; a cosmetic difference is a **Suggestion**.
+Also write one line per screen, "no issue", so that a screen you did not open can be told apart.
+Read-only still holds — you only open the images; you neither compose nor fix them (the caller composes with `ui-probe`).
+
 ## Irreversible: the multi-lens fan-out
 
 Judge independently through **three different lenses**, not the same lens N times.
@@ -180,6 +208,7 @@ each run all of A~E, the same verdict is made three times and the same files are
 A~E divide among the three lenses: **correctness = A·C·D·E · security = B · reversibility = rollback and data-loss points.**
 Start from the context pack you were given (diff range · spec location · invariants), and read beyond it only when your lens's verdict needs it.
 If you were called with no lens specified, look at all of A~E as before.
+F (the design lens) is not a lens but a separate axis that runs **only when there is input (composite images)** — whatever lens was specified, if composite PNG paths are in the brief it runs once, usually in the correctness call.
 
 Calling an external model is optional — lens diversity is the essence, model diversity is incidental.
 If you judge that another external-model lens is needed, **propose** `/codex-cross-check` in the report —

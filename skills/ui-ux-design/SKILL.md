@@ -240,7 +240,10 @@ bash ${CLAUDE_SKILL_DIR}/scripts/ui-probe.sh --url http://localhost:3000 --ready
 
 Give `--ready` a selector that means rendering is complete — **visibility-based waiting is the most reliable.**
 If you need to find a selector, widen the inventory with `--recon` (the default is 8 per kind, to save context).
-A console error, uncaught exception, failed request, **broken image or font that fails to load** means exit 1. Quality measurements and
+A console error, uncaught exception, failed request, **broken image, wrongly placed image or font that fails to load** means exit 1.
+A wrongly placed image loaded but is drawn wrong — an image whose aspect ratio is squashed, or a whole sheet put into a small icon slot.
+An upscaled raster or an excessive crop is a WARN. If a design preview exists, `--compare <preview.png>` gives you a PNG that puts the implementation (left) and the design (right)
+side by side at the same width — **open that PNG yourself** — there is no pixel-diff verdict (differences in data and fonts are the source of false positives). Quality measurements and
 **elements hidden behind a fixed bar** are WARN and do not raise the exit code, but hidden elements must be 0 to finish.
 No browser means exit 2 — **undecidable, not a pass.** If the verification host is http (a name other than localhost), pass
 `--insecure-origin-ok` — so correct code that uses secure-context-only APIs does not break only in verification.
@@ -260,7 +263,7 @@ The items `ui-probe` measures in Step 6 are marked *(measured)* — a person loo
 - [ ] Touch targets at least 44x44px *(measured · mobile viewport)*
 - [ ] Hover state must not shift the layout
 - [ ] cursor-pointer on interactive elements *(measured)*
-- [ ] SVG icons used (no emoji) · 0 broken images *(measured)* · 0 fonts that fail to load *(measured)*
+- [ ] SVG icons used (no emoji) · 0 broken or wrongly placed images *(measured)* · 0 fonts that fail to load *(measured)*
 - [ ] 0 elements hidden behind a fixed bar (bottom nav · header) *(measured)*
 - [ ] If a bundle exists: colors outside the tokens < colors inside · token fonts declared · every screen in the screen map table *(measured · design-sync --bundle)*
 - [ ] Mobile-first responsive (min 16px body text) *(measured · body median)*

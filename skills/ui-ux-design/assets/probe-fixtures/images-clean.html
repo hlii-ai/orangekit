@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- The **baseline for the image axis** in ui-probe --self-test. 2x assets, SVG, a contain with the right ratio, and sprite backgrounds are all normal.
+     If an image defect or warning comes out of this, it is a false positive — mistaking an ordinary asset (2x · 3x) for a sheet turns the guard off. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ui-probe images-clean fixture</title>
+  <style>
+    body { background: #fff; color: #1a1a1a; font-family: system-ui, sans-serif; font-size: 17px; margin: 0; padding: 24px; }
+    img, .bg { display: block; margin: 0 0 12px; }
+    #x2   { width: 48px; height: 48px; }                              /* a 96px original = exactly 2x */
+    #x1   { width: 24px; height: 24px; }
+    #svg  { width: 24px; height: 24px; }                              /* SVG is out of scope at any ratio or size */
+    #svgw { width: 120px; height: 20px; }
+    #fit  { width: 80px; height: 40px; object-fit: contain; }         /* a square original in a contain — it is not squashed */
+    .bg   { width: 32px; height: 32px; background: url(img/sheet.png) 0 0 no-repeat; }  /* background-size default (auto) = a sprite piece */
+  </style>
+</head>
+<body>
+  <p>Images that are drawn normally.</p>
+  <img id="x2" src="img/icon-2x.png" alt="">
+  <img id="x1" src="img/icon-1x.png" alt="">
+  <img id="svg" alt="" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' width='8' height='8'%3E%3Cpath d='M1 4h6M4 1l3 3-3 3' stroke='black' fill='none'/%3E%3C/svg%3E">
+  <img id="svgw" alt="" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' width='8' height='8'%3E%3Ccircle cx='4' cy='4' r='3'/%3E%3C/svg%3E">
+  <img id="fit" src="img/icon-2x.png" alt="">
+  <div class="bg" id="sprite"></div>
+</body>
+</html>

@@ -3,7 +3,7 @@
 
   figma_bundle.py probe  --url <figma URL>                 check token/access + list pages (screen counts)
   figma_bundle.py fetch  --url <figma URL> --out <bundle> [--pages 8:880,13:5459] [--resume]
-                                                           download raw JSON, images, renders, and icon SVGs to disk via REST
+                                                           download raw JSON, images, renders, icon SVGs and individual image crops to disk via REST
   figma_bundle.py fetch-urls --list <urls.json> --out <bundle>  (MCP fallback) download and save a list of temporary URLs
   figma_bundle.py build  --out <bundle>                      raw/ → tokens·components·screens·manifest·README
   figma_bundle.py check  --out <bundle>                      completeness check (0 pass · 1 defects · 2 cannot decide)
@@ -188,6 +188,111 @@ def h8(s):
     return hashlib.sha1(s.encode()).hexdigest()[:8]
 
 
+# ── image crops (individual pieces) ─────────────────────────────────────
+# Some nodes show only a part of a large image the design uploaded (a sprite sheet). If you export the whole sheet and the line only says
+# `image <sheet> (stretch)`, whoever builds the screen squeezes the entire sheet into a small box (measured: 2,185 of 9,418 image fills · 148 sheets).
+# Basis: REST Paint — imageTransform comes only when scaleMode is STRETCH ("Affine transform applied to the image, only present if
+#   scaleMode is STRETCH"): https://developers.figma.com/docs/rest-api/file-property-types/ (#paint-type)
+#   The Plugin API calls the same mode CROP: https://developers.figma.com/docs/plugins/api/Paint/ (extract-page.js carries it as STRETCH).
+#   The direction of the matrix is not written in the docs — read it by convention (node normalized coordinates -> image normalized coordinates): the
+#   bounds of the node's four corners after the transform are the piece visible in the image (a = width ratio · tx = left start). Rotation and flips are handled by the bounding box. Values outside [0,1] are clamped.
+#   FILL·FIT·TILE have no imageTransform — they are automatic fits to the node's aspect ratio, not pieces of a sheet, so they are out of scope.
+CROP_FULL = 0.95       # if both width and height show 95% or more of the original it is a whole-image use — a few % of edge trimming is not a crop
+CROP_PREC = 3          # decimal places of the crop rectangle — so one piece does not split into hundreds from floating-point error (0.001 = 2px on a 2000px sheet)
+CROP_RENDER_NAME = "images/crops"
+
+
+def crop_rect(p):
+    """If a visible IMAGE fill shows only part of the original, {x,y,w,h (0..1 of the original),rot}; otherwise None."""
+    if p.get("type") != "IMAGE" or not p.get("imageRef") or p.get("visible") is False: return None
+    t = p.get("imageTransform")
+    if p.get("scaleMode") not in ("STRETCH", "CROP") or not (isinstance(t, list) and len(t) == 2 and all(isinstance(r, list) and len(r) == 3 for r in t)): return None
+    try: (a, b, tx), (c, d, ty) = [[float(v) for v in r] for r in t]
+    except (TypeError, ValueError): return None
+    pts = [(a * u + b * v + tx, c * u + d * v + ty) for u in (0, 1) for v in (0, 1)]
+    x0, x1 = max(0.0, min(q[0] for q in pts)), min(1.0, max(q[0] for q in pts))
+    y0, y1 = max(0.0, min(q[1] for q in pts)), min(1.0, max(q[1] for q in pts))
+    w, h = x1 - x0, y1 - y0
+    if w <= 0 or h <= 0 or (w >= CROP_FULL and h >= CROP_FULL): return None
+    return {"x": round(x0, CROP_PREC), "y": round(y0, CROP_PREC), "w": round(w, CROP_PREC), "h": round(h, CROP_PREC), "rot": abs(b) > 1e-3 or abs(c) > 1e-3}
+
+
+def crop_ident(n, p):
+    """(crop key, rectangle, node aspect ratio) — the key is the source + the rounded rectangle + the node aspect ratio. A piece used in hundreds of places is exported once."""
+    r = crop_rect(p)
+    if not r: return None
+    bb = n.get("absoluteBoundingBox") or {}
+    asp = round(bb["width"] / bb["height"], 2) if bb.get("width") and bb.get("height") else 0
+    return f"c{p['imageRef'][:10]}-{h8(json.dumps([r['x'], r['y'], r['w'], r['h'], asp]))[:6]}", r, asp
+
+
+def crop_safe(n, p):
+    """Is the node's render itself the individual image — only for a leaf node whose only visible fill is this one image and where nothing gets baked into the render.
+    With children, other fills, strokes, effects, opacity, rotation, a mask or a blend mode, those get baked into the render and would be applied once more in code — then it is not rendered."""
+    if any(c.get("visible") is not False for c in n.get("children") or []): return False
+    fills = [q for q in n.get("fills") or [] if q.get("visible") is not False]
+    if len(fills) != 1 or fills[0] is not p or n["type"] == "TEXT": return False
+    if any(s.get("visible") is not False for s in n.get("strokes") or []): return False
+    if any(e.get("visible") is not False for e in n.get("effects") or []): return False
+    if n.get("opacity", 1) < 1 or n.get("rotation") or n.get("isMask") or n.get("blendMode") not in (None, "NORMAL", "PASS_THROUGH"): return False
+    if p.get("opacity", 1) < 1 or p.get("filters") or p.get("blendMode") not in (None, "NORMAL"): return False
+    bb = n.get("absoluteBoundingBox") or {}
+    return bb.get("width", 0) > 0 and bb.get("height", 0) > 0
+
+
+def crop_add(groups, n):
+    for p in n.get("fills") or []:
+        ci = crop_ident(n, p)
+        if not ci: continue
+        k, r, asp = ci
+        bb = n.get("absoluteBoundingBox") or {}
+        g = groups.setdefault(k, {"key": k, "ref": p["imageRef"], "rect": r, "aspect": asp, "uses": 0, "nodes": [], "renderNode": None, "_area": 0, "w": 0, "h": 0})
+        g["uses"] += 1
+        if len(g["nodes"]) < 8: g["nodes"].append(n["id"])
+        w, h = round(bb.get("width", 0)), round(bb.get("height", 0))
+        g["w"], g["h"] = max(g["w"], w), max(g["h"], h)
+        if w * h > g["_area"] and crop_safe(n, p):   # render the largest safe use — it has the highest resolution
+            g["renderNode"], g["_area"] = n["id"], w * h
+
+
+def collect_crops(doc):
+    groups = {}
+    for page in doc["document"]["children"]:
+        walk(page, lambda n, d, p: crop_add(groups, n))
+    return groups
+
+
+def crop_local(out, crops):
+    """If the sheet file is already on disk, cut the pieces **locally** — no API calls (no token or quota needed), original resolution kept,
+    and even uses where a render is not safe (a node with children or overlapping effects) become individual files. Measured (2026-12): all 243 pieces came out this way, and
+    28 of them were checked by eye with the rectangle on the sheet next to the cut piece (the node -> image direction is right).
+    Without Pillow it does nothing (cannot decide != failure) — then fetch's node render and build's rectangle notation take over. Returns the number of pieces newly made."""
+    try: from PIL import Image
+    except Exception: return 0
+    Image.MAX_IMAGE_PIXELS = None
+    idir, cdir = os.path.join(out, "assets", "images"), os.path.join(out, "assets", *CROP_RENDER_NAME.split("/"))
+    if not os.path.isdir(idir): return 0
+    sheets = {x.rsplit(".", 1)[0]: x for x in os.listdir(idir) if os.path.isfile(os.path.join(idir, x))}
+    made = 0
+    for k, g in crops.items():
+        dest = os.path.join(cdir, k + ".png")
+        if os.path.exists(dest) or g["rect"].get("rot") or g["ref"] not in sheets: continue   # a piece with a rotation mixed in is not reproduced by an axis-aligned cut
+        try:
+            im = Image.open(os.path.join(idir, sheets[g["ref"]])); W, H = im.size; r = g["rect"]
+            box = (max(0, round(r["x"] * W)), max(0, round(r["y"] * H)), min(W, round((r["x"] + r["w"]) * W)), min(H, round((r["y"] + r["h"]) * H)))
+            if box[2] - box[0] < 2 or box[3] - box[1] < 2: continue
+            piece = im.crop(box)
+            if piece.mode not in ("RGB", "RGBA"): piece = piece.convert("RGBA")
+            os.makedirs(cdir, exist_ok=True); piece.save(dest); made += 1
+        except Exception: continue   # an unreadable sheet — leave this piece to the render / rectangle path
+    return made
+
+
+def rect_txt(r):
+    pct = lambda v: f"{round(v * 100, 1):g}%"
+    return f"x={pct(r['x'])} y={pct(r['y'])} w={pct(r['w'])} h={pct(r['h'])}" + (" (rotated transform — approximate)" if r.get("rot") else "")
+
+
 # ── probe ───────────────────────────────────────────────────────────────
 def cmd_probe(a):
     key, node = parse_url(a.url)
@@ -262,10 +367,11 @@ def cmd_fetch(a):
             miss.append(ref); continue
         os.replace(tmp, f"{tmp}.{sniff_ext(tmp)}")
 
-    def render(ids, fmt, scale, folder):
+    def render(ids, fmt, scale, folder, names=None):
         d = os.path.join(out, "assets", folder)
+        stem = lambda i: (names or {}).get(i) or i.replace(":", "-")   # a crop is saved under its crop key, not the node id
         have = {x.rsplit(".", 1)[0] for x in os.listdir(d)} if os.path.isdir(d) else set()
-        todo = [i for i in ids if i.replace(":", "-") not in have]
+        todo = [i for i in ids if stem(i) not in have]
         bad = []
         def go(chunk):
             r = api(f"/images/{key}", tok, {"ids": ",".join(chunk), "format": fmt, "scale": scale}, soft=True)
@@ -273,7 +379,7 @@ def cmd_fetch(a):
                 if len(chunk) == 1: bad.append(chunk[0]); return
                 h = len(chunk) // 2; go(chunk[:h]); go(chunk[h:]); return
             for nid, url in (r.get("images") or {}).items():
-                if not url or not download(url, os.path.join(d, nid.replace(":", "-") + "." + fmt)):
+                if not url or not download(url, os.path.join(d, stem(nid) + "." + fmt)):
                     bad.append(nid)
             print(f"  {folder}: +{len(chunk)}", file=sys.stderr)
         for i in range(0, len(todo), RENDER_BATCH):
@@ -285,8 +391,16 @@ def cmd_fetch(a):
     bad += render([i for i, k in renders.items() if k == "components"], "png", 2, "components")
     print(f"· downloading {len(icons)} icon SVGs…")
     bad += render(icons.values(), "svg", 1, "icons")
+    crops = collect_crops(f)   # places that show only part of a sheet — the same piece is rendered once as an individual file (if unsafe it is not rendered and build writes the rectangle)
+    local = crop_local(out, crops)   # if the sheet is on disk, cut locally — only the remainder is downloaded by node render
+    _cd = os.path.join(out, "assets", *CROP_RENDER_NAME.split("/"))
+    rn = {g["renderNode"]: k for k, g in crops.items() if g["renderNode"] and not os.path.exists(os.path.join(_cd, k + ".png"))}
+    if local: print(f"· cut {local} image crops locally (Pillow)")
+    print(f"· image crops: {sum(g['uses'] for g in crops.values())} uses -> {len(crops)} individual pieces (render {len(rn)} · rectangle only {len(crops) - len(rn)}), downloading…")
+    bad += render(rn.keys(), "png", 2, CROP_RENDER_NAME, names=rn)
     with open(os.path.join(raw, "fetch-report.json"), "w") as fp:
-        json.dump({"missingImages": miss, "failedRenders": bad, "icons": icons}, fp, ensure_ascii=False, indent=1)
+        json.dump({"missingImages": miss, "failedRenders": bad, "icons": icons,
+                   "crops": {"uses": sum(g["uses"] for g in crops.values()), "groups": len(crops), "rendered": len(rn), "rectOnly": len(crops) - len(rn)}}, fp, ensure_ascii=False, indent=1)
     print(f"✓ download complete → {out}  (image failures {len(miss)} · render failures {len(bad)})")
     return 1 if (miss or bad) else 0
 
@@ -294,7 +408,7 @@ def cmd_fetch(a):
 # ── fetch-urls (MCP fallback) ─────────────────────────────────────────
 def cmd_fetch_urls(a):
     """Download the list of temporary URLs that MCP's download_assets and get_screenshot returned.
-    List format: [{"kind": "screens|components|icons|images", "node": "8:1296", "url": "..."}]
+    List format: [{"kind": "screens|components|icons|images|crops", "node": "8:1296", "url": "..."}]
     kind=images is the original image so its name is unknown — the SHA-1 of its content is the Figma imageHash, so name it by that."""
     items = json.load(open(a.list))
     bad = 0
@@ -307,7 +421,9 @@ def cmd_fetch_urls(a):
             os.replace(tmp, os.path.join(a.out, "assets", "images", f"{digest}.{sniff_ext(tmp)}"))
         else:
             ext = "svg" if kind == "icons" else "png"
-            if not download(it["url"], os.path.join(a.out, "assets", kind, it["node"].replace(":", "-") + "." + ext)): bad += 1
+            # for kind=crops, node is not a node id but manifest.crops[].key — the file name must be the crop key for build to find it
+            folder = CROP_RENDER_NAME if kind == "crops" else kind
+            if not download(it["url"], os.path.join(a.out, "assets", folder, it["node"].replace(":", "-") + "." + ext)): bad += 1
     print(f"✓ {len(items) - bad}/{len(items)} saved")
     return 1 if bad else 0
 
@@ -373,6 +489,7 @@ def cmd_build(a):
     A = lambda sect: al.get(sect, {})
     comps_meta, sets_meta = doc.get("components", {}), doc.get("componentSets", {})
     report = json.load(open(os.path.join(out, "raw", "fetch-report.json"))) if os.path.exists(os.path.join(out, "raw", "fetch-report.json")) else {}
+    crop_local(out, collect_crops(doc))   # a bundle collected by MCP fallback, or one whose renders could not be downloaded because the token expired, still gets its crops if the sheets are there
 
     R = {k: Ranked() for k in ("color", "text-color", "stroke", "font", "radius", "spacing", "shadow", "gradient")}
     local_defs = {}          # definition node id → node
@@ -589,6 +706,12 @@ def cmd_build(a):
                          "uses": sum(im["names"].values()), "nodes": im["nodes"]})
     img_list.sort(key=lambda x: -x["uses"])
     img_by_hash = {i["hash"]: i for i in img_list}
+    crop_alias = A("crops")
+    crop_list = [{"key": k, "name": crop_alias.get(k), "ref": g["ref"], "sheet": (img_by_hash.get(g["ref"]) or {}).get("file"), "file": exists(CROP_RENDER_NAME, k),
+                  "rect": g["rect"], "aspect": g["aspect"], "uses": g["uses"], "nodes": g["nodes"], "renderNode": g["renderNode"], "w": g["w"], "h": g["h"]}
+                 for k, g in collect_crops(doc).items()]
+    crop_list.sort(key=lambda c: (-c["uses"], c["key"]))
+    crop_by_key = {c["key"]: c for c in crop_list}
 
     # 6) Write
     tname = {}
@@ -617,7 +740,15 @@ def cmd_build(a):
                 bits.append(f"{'color' if n['type'] == 'TEXT' else 'bg'} {tname.get((kind, v), v + ' (off-token)')}")
             elif p["type"] == "IMAGE":
                 im = img_by_hash.get(p.get("imageRef"), {})
-                bits.append(f"image {im.get('file') or 'img:' + str(p.get('imageRef'))[:10]} ({p.get('scaleMode', 'FILL').lower()})")
+                sheet = im.get("file") or "img:" + str(p.get("imageRef"))[:10]
+                ci = crop_ident(n, p)
+                cr = crop_by_key.get(ci[0]) if ci else None
+                if cr:   # a place that shows only part of a sheet — pointing at the whole sheet makes the builder squeeze all of it into the box
+                    nm_ = f" “{cr['name']}”" if cr["name"] else ""
+                    if cr["file"]: bits.append(f"image-crop {cr['file']}{nm_} (individual piece — use it as it is · the source sheet {sheet} is for reference only, never draw it whole)")
+                    else: bits.append(f"image {sheet} piece {rect_txt(cr['rect'])}{nm_} (do not draw the whole sheet — cut out only this piece)")
+                else:
+                    bits.append(f"image {sheet} ({p.get('scaleMode', 'FILL').lower()})")
             elif p["type"].startswith("GRADIENT"):
                 bits.append("gradient " + ", ".join(hexc(s["color"]) for s in p.get("gradientStops", [])))
         for p in n.get("strokes") or []:
@@ -826,7 +957,7 @@ def cmd_build(a):
     manifest = {"schema": "figma-bundle/1", "source": {"file": doc.get("name"), "version": doc.get("version"), "lastModified": doc.get("lastModified"), **src},
                 "fidelity": "full" if src.get("via") == "rest" else "summary",
                 "pages": pages, "screens": screens, "components": [pub(c) for c in by_key.values()], "candidates": candidates,
-                "images": img_list, "iconify": icon_names, "flows": flows, "diagrams": diagrams, "fetch": report}
+                "images": img_list, "crops": crop_list, "iconify": icon_names, "flows": flows, "diagrams": diagrams, "fetch": report}
     json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"), ensure_ascii=False, indent=1)
     json.dump({"coverage": TOKEN_COVERAGE, **tokens}, open(os.path.join(out, "tokens.json"), "w"), ensure_ascii=False, indent=1)
 
@@ -838,10 +969,12 @@ def cmd_build(a):
           "1. The token tables in this file → move them into the code's theme/CSS variables. **Use the token name instead of hardcoding the value.** Snap `offToken` values to the `nearest` token",
           "2. `components/*.md` → one code component each. The variant and property tables are the props. Adopted candidates in `components/candidates/` also become components",
           "3. `screens/<page>/*.md` → screens. Instance lines become the matching component; assemble the remaining lines in place. Compare side by side with the preview PNG",
-          "4. Images come from `assets/images/`; icons go through the Iconify library when there is an Iconify name, otherwise use the `assets/icons/` SVG",
+          "4. Images come from `assets/images/`; icons go through the Iconify library when there is an Iconify name, otherwise use the `assets/icons/` SVG"
+          + (" — **where the design shows only part of a large image (a sheet), use the `image-crop assets/images/crops/…` piece file as it is. Do not draw the whole sheet squeezed into a small box.** For a line with no piece file, cut only that part out in CSS using the written `piece x=… y=… w=… h=…` (% of the original)" if crop_list else ""),
           "5. The flowcharts in `flows/` are the reference for branching and order — if they differ from the prototype flow in a screen doc, follow the flowchart",
           "6. If you can access Figma, call `get_design_context` again by id only for nodes whose details are unclear (the bundle is the primary source)", "",
-          f"## Scale", "", f"- Pages {len(pages)} · Screens {len(screens)} · Components {len(by_key)} (local {sum(c['local'] for c in by_key.values())}) · Adopted candidates {sum(1 for c in candidates if c['name'])} · Images {len(img_list)} · Iconify {len(icon_names)}", ""]
+          f"## Scale", "", f"- Pages {len(pages)} · Screens {len(screens)} · Components {len(by_key)} (local {sum(c['local'] for c in by_key.values())}) · Adopted candidates {sum(1 for c in candidates if c['name'])} · Images {len(img_list)} · Iconify {len(icon_names)}"
+          + (f" · Image crops {len(crop_list)} (files {sum(1 for c in crop_list if c['file'])} · rectangle only {sum(1 for c in crop_list if not c['file'])})" if crop_list else ""), ""]
     for kind, title in (("color", "Background and fill color"), ("text-color", "Text color"), ("font", "Typography (family|weight|size|line-height|letter-spacing)"), ("radius", "Corners"), ("spacing", "Spacing"), ("shadow", "Shadows")):
         if tokens[kind]["tokens"]:
             tot = sum(t["uses"] for t in tokens[kind]["tokens"] + tokens[kind]["offToken"]) or 1
@@ -856,6 +989,12 @@ def cmd_build(a):
         rd += [f"- [{sid2[x]['name']}]({sid2[x]['file']})" for x in p["screens"]] + [""]
     if diagrams:
         rd += ["## Flowcharts (planning)", ""] + [f"- [{next(p['name'] for p in pages if p['id'] == d['page'])}]({d['file']}) — shapes {d['shapes']} · connections {d['connectors']}" for d in diagrams] + [""]
+    if crop_list:
+        rd += ["## Image crops (individual pieces)", "", "Places that show only part of a sheet. Use the file as it is if there is one; otherwise cut it out by the rectangle (% of the original).", "",
+               "| Name | Crop file or rectangle | Sheet | Uses |", "| --- | --- | --- | --- |"]
+        rd += [f"| `{c['name'] or c['key']}` | {('`' + c['file'] + '`') if c['file'] else rect_txt(c['rect'])} | `{c['sheet'] or 'img:' + c['ref'][:10]}` | {c['uses']} |" for c in crop_list[:40]]
+        if len(crop_list) > 40: rd.append(f"| … | {len(crop_list) - 40} more in `crops` of `manifest.json` | | |")
+        rd.append("")
     if icon_names: rd += ["## Iconify icons", "", ", ".join(f"`{x}`" for x in icon_names), ""]
     open(os.path.join(out, "README.md"), "w").write("\n".join(rd) + "\n")
     print(f"✓ build — screens {len(screens)} · components {len(by_key)} · candidates {len(candidates)} · images {len(img_list)} → {out}")
@@ -890,6 +1029,12 @@ def cmd_check(a):
     for i in m["images"]:
         if not i["file"]: F("IMG-MISSING", f"img {i['hash'][:10]} ({i['uses']}times) file missing")
         elif not i["name"]: warns.append(f"IMG-NAME {i['hash'][:10]} {i['w']}x{i['h']} no name")
+    for c in m.get("crops", []):
+        if c.get("renderNode") and not c.get("file"):
+            F("CROP-MISSING", f"crop {c['key']} ({c['uses']} uses, sheet {c['ref'][:10]}, e.g. `{c['renderNode']}`) has no individual render — collect again with --resume")
+        elif not c.get("file") and not c.get("rect"):
+            F("CROP-MISSING", f"crop {c['key']} ({c['uses']} uses) has neither a file nor a rectangle — the document points at the whole sheet")
+        elif not c.get("name"): warns.append(f"CROP-NAME {c['key']} {c['w']}x{c['h']} ({c['uses']} uses) no name")
     for kind in ("color", "text-color", "font", "radius", "spacing", "shadow"):
         for t in tk[kind]["tokens"]:
             if not t["name"]: F("TOKEN-NAME", f"{kind} `{t['value']}` ({t['uses']}times) no name — aliases.json tokens.{kind}");
@@ -928,6 +1073,14 @@ def fixture():
     dup2 = {"id": "1:21", "type": "COMPONENT", "name": "Walk", "absoluteBoundingBox": bb(500, -400, 50, 50), "children": [txt("1:21t", "3k", orange, 12, 500, -400)]}
     s3 = screen("9:3", "Join", 2); s3["children"].append(txt("9:3:x", "extra", gray, 12, 1000, 600))
     s4 = screen("9:4", "Reset", 3); s4["children"] += [txt("9:4:x", "a", gray, 12, 1500, 600), txt("9:4:y", "b", gray, 12, 1500, 640)]
+    # Image crops: two leaf nodes showing part of a sheet (sheet99) (same piece -> one kind) · one piece with children so it is not rendered (rectangle only) · one STRETCH used whole
+    crop = lambda i, x, y, w, h, t: {"id": i, "type": "RECTANGLE", "name": "shoe", "absoluteBoundingBox": bb(x, y, w, h), "fills": [{"type": "IMAGE", "imageRef": "sheet99", "scaleMode": "STRETCH", "imageTransform": t}]}
+    piece = [[0.13, 0, 0.4], [0, 0.14, 0.02]]
+    s3["children"].append(crop("9:3:p", 1000, 650, 32, 26, piece))
+    s4["children"] += [crop("9:4:p", 1500, 650, 32, 26, piece),
+                       {"id": "9:4:q", "type": "FRAME", "name": "badge", "absoluteBoundingBox": bb(1500, 700, 60, 60), "fills": [{"type": "IMAGE", "imageRef": "sheet99", "scaleMode": "STRETCH", "imageTransform": [[0.2, 0, 0.1], [0, 0.2, 0.5]]}],
+                        "children": [txt("9:4:qt", "NEW", cream, 10, 1500, 720)]},
+                       {"id": "9:4:w", "type": "RECTANGLE", "name": "whole", "absoluteBoundingBox": bb(1500, 780, 40, 40), "fills": [{"type": "IMAGE", "imageRef": "abc123", "scaleMode": "STRETCH", "imageTransform": [[1, 0, 0], [0, 1, 0]]}]}]
     flow = [{"id": "5:1", "type": "SHAPE_WITH_TEXT", "name": "Permission granted?", "characters": "Permission granted?", "shapeType": "DIAMOND"},
             {"id": "5:2", "type": "SHAPE_WITH_TEXT", "name": "Sync", "characters": "Sync steps", "shapeType": "SQUARE"},
             {"id": "5:3", "type": "CONNECTOR", "name": "Yes", "characters": "Yes", "connectorStart": {"endpointNodeId": "5:1"}, "connectorEnd": {"endpointNodeId": "5:2"}},
@@ -970,7 +1123,7 @@ def self_test():
         expect("flows resolve to screen links", "[Login](../../screens/sign-up/login-9-2.md)" in open(os.path.join(t, m["screens"][0]["file"])).read())
         # State with planted defects: no name · duplicate · undecided candidate · no preview · no image → must fail for each reason
         rc, outp = run(cmd_check, t)
-        for code in ("COMP-NAME", "CAND-UNDECIDED", "SCREEN-PREVIEW", "IMG-MISSING", "TOKEN-NAME", "COMP-PREVIEW"):
+        for code in ("COMP-NAME", "CAND-UNDECIDED", "SCREEN-PREVIEW", "IMG-MISSING", "TOKEN-NAME", "COMP-PREVIEW", "CROP-MISSING"):
             expect(f"check fails with {code}", rc == 1 and code in outp)
         # Fixed state: filling in aliases and assets must pass
         tk = json.load(open(os.path.join(t, "tokens.json")))
@@ -978,12 +1131,43 @@ def self_test():
         json.dump({"components": {"1:10": {"name": "MissionCard", "purpose": "Mission card"}, "1:20": {"name": "WalkBadge", "purpose": "x"}, "1:21": {"name": "WalkBadgeLarge", "purpose": "x"}},
                    "candidates": {cand[0]["sig"]: {"name": "SocialLoginButton", "purpose": "Social login"}} | {c["sig"]: {"reject": "coincidence"} for c in m["candidates"] if c is not cand[0]},
                    "tokens": names, "images": {"abc123": "google-logo"}}, open(os.path.join(t, "aliases.json"), "w"))
-        for d, ids in (("screens", ["9-1", "9-2", "9-3", "9-4"]), ("components", ["1-11", "1-12", "1-20", "1-21"]), ("images", ["abc123"])):
+        for d, ids in (("screens", ["9-1", "9-2", "9-3", "9-4"]), ("components", ["1-11", "1-12", "1-20", "1-21"]), ("images", ["abc123", "sheet99"])):
             os.makedirs(os.path.join(t, "assets", d), exist_ok=True)
             for i in ids: open(os.path.join(t, "assets", d, i + ".png"), "wb").write(b"\x89PNG")
+        # Crops: a render target (leaf node) must have a file, and a crop that stays rectangle-only (it has children) must pass without one
+        rc, _ = run(cmd_build, t)
+        cm = json.load(open(os.path.join(t, "manifest.json")))["crops"]
+        leaf = next((c for c in cm if c["renderNode"]), None); rect_only = next((c for c in cm if not c["renderNode"]), None)
+        expect("2 crops: the same piece in two places folds into one kind, and a node with children is not a render target", len(cm) == 2 and leaf and leaf["uses"] == 2 and rect_only and rect_only["uses"] == 1, json.dumps(cm)[:300])
+        expect("a STRETCH used whole (1:1 transform) is not a crop", all("9:4:w" not in c["nodes"] for c in cm))
+        os.makedirs(os.path.join(t, "assets", "images", "crops"), exist_ok=True)
+        open(os.path.join(t, "assets", "images", "crops", leaf["key"] + ".png"), "wb").write(b"\x89PNG")
         rc, _ = run(cmd_build, t)
         rc, outp = run(cmd_check, t)
         expect("check passes once aliases and assets are filled in", rc == 0, outp[-400:])
+        expect("a crop with no name is a warning (not a block)", "CROP-NAME" in outp)
+        d3 = open(os.path.join(t, json.load(open(os.path.join(t, "manifest.json")))["screens"][2]["file"])).read()
+        d4 = open(os.path.join(t, json.load(open(os.path.join(t, "manifest.json")))["screens"][3]["file"])).read()
+        expect("a crop line points at the crop file and mentions the sheet only as reference", f"image-crop assets/images/crops/{leaf['key']}.png" in d3 and "assets/images/sheet99.png is for reference only" in d3, d3[-500:])
+        expect("a line with no crop file writes the rectangle", "piece x=10% y=50% w=20% h=20%" in d4 and "image-crop" in d4, d4[-700:])
+        expect("a whole-image line is as before", "image assets/images/abc123.png (stretch)" in d4)
+        expect("README tells you to use the crop as it is", "image-crop" in open(os.path.join(t, "README.md")).read() and "do not draw the whole sheet" in open(os.path.join(t, "README.md")).read().lower())
+        # Delete the crop file (a collection miss) and it must fail with exactly that one defect
+        os.remove(os.path.join(t, "assets", "images", "crops", leaf["key"] + ".png"))
+        run(cmd_build, t); rc, outp = run(cmd_check, t)
+        expect("without the crop render it fails with CROP-MISSING alone", rc == 1 and "CROP-MISSING" in outp and "check failed — CROP-MISSING 1" in outp, outp[-300:])
+        open(os.path.join(t, "assets", "images", "crops", leaf["key"] + ".png"), "wb").write(b"\x89PNG")
+        run(cmd_build, t)
+        # A source with no crops is built and passes exactly as before (backward compatible)
+        with tempfile.TemporaryDirectory() as t0:
+            os.makedirs(os.path.join(t0, "raw")); fx = json.dumps(fixture())
+            fx = json.loads(fx)
+            def strip(n):
+                for q in n.get("fills") or []: q.pop("imageTransform", None)
+                for ch in n.get("children") or []: strip(ch)
+            strip(fx["document"]); json.dump(fx, open(os.path.join(t0, "raw", "file.json"), "w"))
+            run(cmd_build, t0); m0 = json.load(open(os.path.join(t0, "manifest.json")))
+            expect("source with no crops: crops is empty and the README has no crop section", m0["crops"] == [] and "image-crop" not in open(os.path.join(t0, "README.md")).read() and "Image crops" not in open(os.path.join(t0, "README.md")).read())
         expect("an adopted candidate is linked in the screen doc", "SocialLoginButton" in open(os.path.join(t, json.load(open(os.path.join(t, "manifest.json")))["screens"][0]["file"])).read())
         # A planted duplicate name must fail with COMP-DUP
         al = json.load(open(os.path.join(t, "aliases.json"))); al["components"]["1:21"]["name"] = "WalkBadge"; json.dump(al, open(os.path.join(t, "aliases.json"), "w"))

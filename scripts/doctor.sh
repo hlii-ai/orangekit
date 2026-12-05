@@ -3409,6 +3409,8 @@ run_consumer() {
     mkdir -p "$up/dev/active/feat" "$up/dev/docs/prd"
     printf '# PRD\n\n| ID | Requirement |\n| --- | --- |\n| FR-1 | a |\n| FR-2 | b |\n| FR-3 | c |\n| FR-201~284 | a group in the overview — not a definition |\n\n## FR-4\n' > "$up/dev/docs/prd/prd-x.md"
     printf '# Tasks\n\n## FR mapping\n| FR | Slice | Endpoint | Test |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n| FR-4 | S1 | /d | t |\n\nExcluded: FR-3 — out of scope\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md"
+    # Leave a closing trace so only the FR gate is looked at — a passing case whose items are all done would otherwise be blocked by the unfinished-close gate (e) as "not closed"
+    mkdir -p "$up/.claude/.orangekit"; rm -f "$up/.claude/.orangekit/closure-seen"; printf '2026-12-05T00:00:00Z|orangekit-product:completion-review\n' > "$up/.claude/.orangekit/skilluse.log"
     for gcase in "FR-2 unresolved|block|FR-2" "FR-2 added|pass|" "blank-cell row|block|blank cell" "abbreviation FR-101·102·104~110|pass|"; do
       IFS='|' read -r glabel gwant gneed <<< "$gcase"
       case "$glabel" in
@@ -3439,8 +3441,10 @@ run_consumer() {
       case "$glabel" in
         "FR table missing") printf '# Tasks\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
         "screen map missing") printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
-        "both tables present") printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:1 Home | /home | done |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        "both tables present") printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
       esac
+      # A case with both tables and every item done passes only if the closing trace (/completion-review) is there too — the 3.50.0 unfinished-close gate
+      rm -f "$up/.claude/.orangekit/closure-seen"; mkdir -p "$up/.claude/.orangekit"; printf '2026-12-05T00:00:00Z|orangekit-product:completion-review\n' > "$up/.claude/.orangekit/skilluse.log"
       gline 1 "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt"
       printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
       gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g8"}' "$vt" \
@@ -3455,6 +3459,37 @@ run_consumer() {
           || bad "build-gate: missing tables — $glabel → passed (miss)" "the hole where skipping the table switches the check off is still there (run4 2026-12)"
       fi
     done
+    # (e) Unfinished close — leaving items in the plan sends the turn back once, and stopping again in the same state passes (3.50.0: "done" at 0/28 checked · 381 screen rows not started)
+    #    Closing — if every item is done but there is no /completion-review trace it is sent back once, and with the trace it passes
+    local ghead; ghead='# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n'
+    for gcase in "unchecked items|block|Unchecked items: 2" "stopping again in the same state|pass|" "screen row todo|block|Unfinished screen map rows: 1" "done without a comparison record|block|Screens marked done with no comparison record: 1" \
+                 "Costly slice with no review record|block|Unreviewed: S2 Payment" "all done but not closed|block|the work was not closed" "closing trace present|pass|"; do
+      IFS='|' read -r glabel gwant gneed <<< "$gcase"
+      case "$glabel" in
+        "unchecked items") rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/skilluse.log"
+          printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1 Login\n- [x] a\n\n### S9 Doc sync\n- [ ] b · [ ] c\n' > "$up/dev/active/feat/tasks.md" ;;
+        "stopping again in the same state") : ;;
+        "screen row todo") printf "${ghead}"'| 1:1 Home | /home | todo |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        "done without a comparison record") printf "${ghead}"'| 1:1 Home | /home | done |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        "Costly slice with no review record") printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1 Login\n- Reversibility class: Irreversible\n- Completion evidence: t · Review: orangekit-reviewer 2026-12-05\n- [x] a\n\n### S2 Payment\n- Reversibility class: Costly\n- Completion evidence: t\n- [x] b\n\n### S3 Wording\n- Reversibility class: Reversible\n- [x] c\n' > "$up/dev/active/feat/tasks.md" ;;
+        "all done but not closed") printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n| 1:2 Old | — | excluded: discarded draft |\n\n### S1\n- Reversibility class: Costly\n- Completion evidence: Review: orangekit-reviewer 2026-12-05\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        "closing trace present") rm -f "$up/.claude/.orangekit/closure-seen"; printf '2026-12-05T00:00:00Z|orangekit-product:completion-review\n' > "$up/.claude/.orangekit/skilluse.log" ;;
+      esac
+      gline 1 "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt"
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
+      gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g9"}' "$vt" \
+             | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if printf '%s' "$gout" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+        if [ "$gwant" = block ]; then
+          printf '%s' "$gout" | grep -q -- "$gneed" && ok "build-gate: unfinished close — $glabel → blocked (reason matches)" \
+            || bad "build-gate: unfinished close — $glabel → blocked, but the reason differs" "the message must contain '$gneed'"
+        else bad "build-gate: unfinished close — $glabel → blocked (false positive)" "blocking a session that stopped again in the same state or one that closed turns the hook off"; fi
+      else
+        [ "$gwant" = pass ] && ok "build-gate: unfinished close — $glabel → passes" \
+          || bad "build-gate: unfinished close — $glabel → passed (miss)" "it cannot stop a session that ends leaving the last slices of the plan (2026-12, two runs)"
+      fi
+    done
+    rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/skilluse.log"
     rm -rf "$up/dev" "$up"/.claude/.orangekit/transcript-index.g*
     unset -f gts gE gB gline gsub
   fi

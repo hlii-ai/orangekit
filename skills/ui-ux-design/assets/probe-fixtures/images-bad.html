@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- The **wrongly placed image** defect fixture for ui-probe --self-test.
+     Every file loads fine (these are not broken images) — so a naturalWidth 0 check does not catch them,
+     and the wrongness is visible only on screen. Expected: distorted 2 · sheet 2 (img + background) · upscaled/cropped WARN. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ui-probe images-bad fixture</title>
+  <style>
+    body { background: #fff; color: #1a1a1a; font-family: system-ui, sans-serif; font-size: 17px; margin: 0; padding: 24px; }
+    img, .bg { display: block; margin: 0 0 12px; }
+    #distorted { width: 120px; height: 40px; }                       /* a 96x96 square original stretched to 3:1 */
+    #sheet     { width: 32px;  height: 26px; }                       /* a 2172x724 sheet, whole, in a small icon box */
+    #upscaled  { width: 72px;  height: 72px; }                       /* a 24px original enlarged 3x */
+    #cropped   { width: 300px; height: 60px; object-fit: cover; }    /* a square cropped to 5:1 */
+    .bg        { width: 40px;  height: 40px; background: url(img/sheet.png) center / contain no-repeat; }
+  </style>
+</head>
+<body>
+  <p>Every one of them loads. What is wrong is how they are drawn.</p>
+  <img id="distorted" src="img/icon-2x.png" alt="">
+  <img id="sheet" src="img/sheet.png" alt="">
+  <img id="upscaled" src="img/icon-1x.png" alt="">
+  <img id="cropped" src="img/icon-2x.png" alt="">
+  <div class="bg" id="bgsheet"></div>
+</body>
+</html>

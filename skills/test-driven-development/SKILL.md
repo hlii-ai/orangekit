@@ -82,6 +82,17 @@ State them, get confirmation, then start the loop. No test at an unconfirmed sea
   replay, refund) is tested through the app with the DB. If a rule cannot be tested without the DB, the
   decision and the storage call are not yet separated — split them before writing the test.
 
+### The flow seam ends where the user sees the result
+
+A flow test that stops at "the write succeeded" (status 200, the row exists, the setting survives a reload of the *same* form) has not
+shown the feature works. Follow the value to **the screen where the user reads it**: save an outfit → the character screen shows it;
+log an entry → the list, the total and the home card show it. One product passed 21 browser journeys while a saved look never appeared
+on the screen it was for, because every journey asserted the save and none asserted the display (2026-12).
+
+For anything with a **range, limit or window** (history ranges, pagination, expiry, quotas, sync look-back), include one datum just
+outside and one just inside the boundary — an old record, the last item of a page, the instant before expiry. A list that only ever
+holds today's data cannot fail.
+
 ## Test quality — three ways a passing test is worthless
 
 A green suite proves nothing if the tests cannot disagree with the code.

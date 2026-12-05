@@ -16,11 +16,17 @@
 #   --quality off       turn off the quality measurements (the WARN axis)
 #   --insecure-origin-ok  treat an http verification host as a secure origin — for when the product's test environment is http, so
 #                       secure-context-only APIs (crypto.subtle, geolocation) are blocked. The runner reproduces the condition, not the product code
+#   --compare <PNG>     put the design preview PNG next to the implementation screenshot at the same width and make one compare-<viewport>.png
+#                       (based on the first viewport — if the design is mobile, --viewport mobile). There is no pixel-diff verdict: differences in data and font
+#                       rendering are the source of false positives, so the composite is **evidence the reviewer looks at with their eyes**. If the file is missing it is only reported as undecidable
 #   --json              one unformatted blob of JSON
 #   --self-test         self-test with fixtures
 #   -h, --help
 #
 # Verdict: console errors, uncaught exceptions, failed requests, **broken images, and fonts that fail to load** are defects.
+#       **A wrongly placed image** is also a defect — it loads fine but is drawn wrong: a squashed image (aspect off from the original by more than 10%) ·
+#       a sheet or large original put whole into a small box (<=96px) (downscale 16x or more + piece-shaped). A stretched raster · a large original in a small box (over 4x) ·
+#       an excessive cover crop are WARN (SVG is out of scope). The basis for the thresholds is the comment on inPageImageAudit in ui-probe.browser.mjs.
 #       An element hidden behind a fixed bar (bottom nav, header) is a WARN — some screens deliberately cover content with an overlay, so it does not become a block.
 #       The quality measurements (contrast · touch target · body size · cursor · motion) are **WARN and do not raise the exit code** —
 #       if a false positive such as text over an image spreads into a block, the user turns the guard off.
@@ -51,7 +57,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 RUNNER="$HERE/ui-probe.browser.mjs"
 
 URL=""; READY=""; VIEWPORTS="mobile,desktop"; OUT=""; IGNORE=""; RECON=0
-TIMEOUT=15; QUALITY=1; JSON_ONLY=0; MODE="run"; INSECURE_OK=0
+TIMEOUT=15; QUALITY=1; JSON_ONLY=0; MODE="run"; INSECURE_OK=0; COMPARE=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -64,9 +70,10 @@ while [ $# -gt 0 ]; do
     --timeout)  TIMEOUT=$(num "${2:-15}"); shift 2 || exit 2 ;;
     --quality)  [ "${2:-}" = "off" ] && QUALITY=0; shift 2 || exit 2 ;;
     --insecure-origin-ok) INSECURE_OK=1; shift ;;
+    --compare)  COMPARE="${2:-}"; shift 2 || exit 2 ;;
     --json)     JSON_ONLY=1; shift ;;
     --self-test) MODE="selftest"; shift ;;
-    -h|--help)  sed -n '2,25p' "$0" | sed -E 's/^#[[:space:]]?//'; exit 0 ;;
+    -h|--help)  sed -n '2,34p' "$0" | sed -E 's/^#[[:space:]]?//'; exit 0 ;;
     *) printf "unknown option: %s (see --help)\n" "$1" >&2; exit 2 ;;
   esac
 done
@@ -81,13 +88,13 @@ command -v node >/dev/null 2>&1 || {
 probe() {   # $1 url  $2 outdir("" means no screenshots)  → JSON into RESULT, returns 0/2
   local url="$1" outdir="$2" cfg
   cfg=$(node -e '
-    const [url,ready,vps,out,ignore,recon,timeout,quality,insecure] = process.argv.slice(1);
+    const [url,ready,vps,out,ignore,recon,timeout,quality,insecure,compare] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       url, ready: ready || null, viewports: vps.split(",").map(s=>s.trim()).filter(Boolean),
       out: out || null, ignore: ignore || null, recon: recon === "1",
-      timeout: Number(timeout), quality: quality === "1", insecureOriginOk: insecure === "1",
+      timeout: Number(timeout), quality: quality === "1", insecureOriginOk: insecure === "1", compare: compare || null,
     }));
-  ' "$url" "$READY" "$VIEWPORTS" "$outdir" "$IGNORE" "$RECON" "$TIMEOUT" "$QUALITY" "$INSECURE_OK")
+  ' "$url" "$READY" "$VIEWPORTS" "$outdir" "$IGNORE" "$RECON" "$TIMEOUT" "$QUALITY" "$INSECURE_OK" "$COMPARE")
   RESULT=$(node "$RUNNER" "$cfg" 2>/dev/null)
   return $?
 }
@@ -127,13 +134,21 @@ report() {   # $1 JSON
   [ -n "$wt" ] && skip "wait: $(printf '%s' "$j" | jq -r '.wait.strategy')" "$wt"
 
   sec "assets · layout"
-  local bi ff oc
+  local bi ff oc wi
+  wi=$(num "$(printf '%s' "$j" | jq -r '.assets.wrongImages // [] | length')")
   bi=$(num "$(printf '%s' "$j" | jq -r '.assets.brokenImages // [] | length')")
   ff=$(num "$(printf '%s' "$j" | jq -r '.assets.failedFonts // [] | length')")
   oc=$(num "$(printf '%s' "$j" | jq -r '.layout.occluded // [] | length')")
   if [ "$bi" -eq 0 ]; then ok "broken images 0"
   else bad "${bi} broken image(s) — the file is missing or malformed" \
     "$(printf '%s' "$j" | jq -r '.assets.brokenImages[:3][] | "[\(.viewport)] \(.src)  alt=\(.alt)"')"; fi
+  local iw ic; iw=$(num "$(printf '%s' "$j" | jq -r '.assets.imageWarnings // [] | length')")
+  ic=$(num "$(printf '%s' "$j" | jq -r '.assets.imagesChecked // 0')")
+  if [ "$wi" -eq 0 ]; then ok "wrongly placed images 0 (${ic} visible raster(s) measured)"
+  else bad "${wi} wrongly placed image(s) — they load but are drawn wrong on screen (squashed · a whole sheet)" \
+    "$(printf '%s' "$j" | jq -r '.assets.wrongImages[:4][] | "[\(.viewport)] \(.kind) \(.hint)  drawn \(.drawn) · original \(.natural)  \(.why)"')"; fi
+  [ "$iw" -gt 0 ] && warn "image WARN ${iw} — upscaled · a large original in a small box · an excessive crop (does not raise the exit code)" \
+    "$(printf '%s' "$j" | jq -r '.assets.imageWarnings[:4][] | "[\(.viewport)] \(.kind) \(.hint)  drawn \(.drawn) · original \(.natural)  \(.why)"')"
   if [ "$ff" -eq 0 ]; then ok "fonts that failed to load 0"
   else bad "${ff} font(s) failed to load — silently replaced by a system font, so the design token evaporates" \
     "$(printf '%s' "$j" | jq -r '.assets.failedFonts[:3][] | "[\(.viewport)] \(.family) \(.weight)  \(.why // "")"')"; fi
@@ -185,10 +200,13 @@ report() {   # $1 JSON
     | sed "s/^/      ${C_D}/;s/$/${C_0}/"
   [ "$RECON" -eq 0 ] && printf "      ${C_D}(--recon for up to 40 per kind)${C_0}\n"
 
-  local shots; shots=$(printf '%s' "$j" | jq -r '.screenshots[]?.path')
-  if [ -n "$shots" ]; then
+  local shots cmp cmps; shots=$(printf '%s' "$j" | jq -r '.screenshots[]?.path')
+  cmp=$(printf '%s' "$j" | jq -r '.compare.path // empty'); cmps=$(printf '%s' "$j" | jq -r '.compare.skipped // empty')
+  if [ -n "$shots" ] || [ -n "$cmp" ] || [ -n "$cmps" ]; then
     sec "evidence"
-    printf '%s\n' "$shots" | sed "s/^/  /"
+    [ -n "$shots" ] && printf '%s\n' "$shots" | sed "s/^/  /"
+    [ -n "$cmp" ] && printf "  side by side (implementation left · design right): %s\n" "$cmp"
+    [ -n "$cmps" ] && skip "side by side undecidable — not a pass, it was not produced" "$cmps"
   fi
   return 0
 }
@@ -201,6 +219,8 @@ run_self_test() {
   sec "fixtures"
   [ -f "$fx/clean.html" ] && ok "clean.html" || bad "clean.html missing" "$fx"
   [ -f "$fx/broken.html" ] && ok "broken.html" || bad "broken.html missing" "$fx"
+  [ -f "$fx/images-clean.html" ] && ok "images-clean.html" || bad "images-clean.html missing" "$fx"
+  [ -f "$fx/images-bad.html" ] && ok "images-bad.html" || bad "images-bad.html missing" "$fx"
   [ "$FAIL" -gt 0 ] && return 1
 
   sec "undecidable path (missing dependency → exit 2)"
@@ -229,7 +249,7 @@ run_self_test() {
   # ① The baseline false-positive check comes first — a clean fixture must produce no defect.
   sec "baseline (no false positives)"
   probe "file://$fx/clean.html" ""
-  local ce; ce=$(printf '%s' "$RESULT" | jq -r '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // []),(.layout.occluded // [])]|map(length)|add')
+  local ce; ce=$(printf '%s' "$RESULT" | jq -r '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // []),(.assets.wrongImages // []),(.assets.imageWarnings // []),(.layout.occluded // [])]|map(length)|add')
   if [ "$(num "$ce")" -eq 0 ]; then ok "clean.html → 0 defects · 0 broken assets · 0 occlusions (no false positives)"
   else bad "${ce} defect(s) in clean.html" "a check that blocks only misses and not false positives is soon ignored"; fi
 
@@ -250,6 +270,37 @@ run_self_test() {
   [ "$oc" -gt 0 ] && ok "fixed-bar occlusion detected (${oc})" || bad "fixed-bar occlusion not detected" "after scrolling to the end it must count buttons that overlap a fixed bar"
   local uf; uf=$(num "$(printf '%s' "$RESULT" | jq -r '.assets.failedFonts // [] | length')")
   [ "$uf" -gt 0 ] && ok "declared-but-unloaded font detected (${uf})" || bad "unloaded font not detected" "it must count a computed font-family first value that document.fonts never loaded"
+
+  # ③ The wrongly placed image axis — it must be detected by name (the intended reason), and a normal asset must produce nothing.
+  sec "image axis (no false positives → detection by defect name)"
+  probe "file://$fx/images-clean.html" ""
+  local cw cwn ci; cw=$(num "$(printf '%s' "$RESULT" | jq -r '(.assets.wrongImages // [])|length')")
+  cwn=$(num "$(printf '%s' "$RESULT" | jq -r '(.assets.imageWarnings // [])|length')")
+  ci=$(num "$(printf '%s' "$RESULT" | jq -r '.assets.imagesChecked // 0')")
+  if [ "$cw" -eq 0 ] && [ "$cwn" -eq 0 ] && [ "$ci" -ge 3 ]; then ok "images-clean.html → ${ci} 2x assets · SVG · contain · sprites measured, 0 defects · 0 WARN"
+  else bad "images-clean.html has ${cw} image defect(s) · ${cwn} WARN (${ci} measured)" "seeing a normal 2x asset as a defect soon turns the guard off. If 0 were measured, the check did not run"; fi
+  probe "file://$fx/images-bad.html" ""
+  local k
+  for k in distorted sheet; do
+    local n; n=$(num "$(printf '%s' "$RESULT" | jq -r --arg k "$k" '[(.assets.wrongImages // [])[]|select(.kind==$k)]|length')")
+    [ "$n" -gt 0 ] && ok "wrongly placed image · ${k} detected (${n})" || bad "wrongly placed image · ${k} not detected" "a defect planted in images-bad.html"
+  done
+  local nbg; nbg=$(num "$(printf '%s' "$RESULT" | jq -r '[(.assets.wrongImages // [])[]|select(.via=="background")]|length')")
+  [ "$nbg" -gt 0 ] && ok "a sheet in a CSS background image is also detected (${nbg})" || bad "CSS background sheet not detected"
+  for k in upscaled cropped; do
+    local n; n=$(num "$(printf '%s' "$RESULT" | jq -r --arg k "$k" '[(.assets.imageWarnings // [])[]|select(.kind==$k)]|length')")
+    [ "$n" -gt 0 ] && ok "image WARN · ${k} detected (${n})" || bad "image WARN · ${k} not detected"
+  done
+  local jrc=0; bash "$0" --url "file://$fx/images-bad.html" --viewport desktop --quality off --json --out "$(mktemp -d)" >/dev/null 2>&1 || jrc=$?
+  [ "$jrc" -eq 1 ] && ok "exit 1 even when the only defect is a wrongly placed image (--json included)" || bad "image defect but --json exit ${jrc}" "the exit code must be the same regardless of formatting"
+  local cdir; cdir=$(mktemp -d)
+  local prev="$fx/img/sheet.png"
+  bash "$0" --url "file://$fx/images-clean.html" --viewport desktop --quality off --compare "$prev" --out "$cdir" >/dev/null 2>&1
+  if [ -s "$cdir/compare-desktop.png" ]; then ok "--compare → composite PNG made (compare-desktop.png)"
+  else bad "--compare did not make a composite PNG" "$cdir"; fi
+  local crc=0; bash "$0" --url "file://$fx/images-clean.html" --viewport desktop --quality off --compare "$cdir/missing-file.png" --out "$cdir" >/dev/null 2>&1 || crc=$?
+  [ "$crc" -eq 0 ] && ok "design preview missing → reported undecidable, not a defect (exit 0)" || bad "a missing preview gave exit ${crc}" "folding undecidable into a block is wrong"
+  rm -rf "$cdir"
   [ "${ORANGEKIT_FX_WHY:-}" = "1" ] && printf '%s' "$RESULT" | jq -r '.runtime | to_entries[] | "      \(.key): \(.value|map(.text // .url)|join(" | "))"'
 
   printf "\n────────────────────────────────────────────\n"
@@ -291,7 +342,7 @@ if [ "$JSON_ONLY" -eq 1 ]; then
   # and takes a defect as a pass is not a gate.
   command -v jq >/dev/null 2>&1 || exit 0
   DEFECTS=$(num "$(printf '%s' "$RESULT" | jq -r \
-    '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // [])]|map(length)|add')")
+    '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // []),(.assets.wrongImages // [])]|map(length)|add')")
   [ "$DEFECTS" -gt 0 ] && exit 1
   exit 0
 fi

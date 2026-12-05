@@ -45,6 +45,14 @@ Three PRDs built from the same input diverged to 166 · 203 · 124 FRs (2026-11)
 | Question | the number of the question asked of the PO because of that row, `-` if none |
 
 - Location: a single PRD uses template §7, a modular PRD uses `shared/input-ledger.md` (the phase documents only reference the ledger)
+- **Go down to the elements of a screen** — a design-bundle screen row does not hang only the screen name on an FR. Pull out the **values · wording · buttons (actions)** visible on that screen,
+  write which FR's acceptance criteria each one is in, and if none, add it to an FR or close it with `Excluded: <reason>`. A run that hung a group of screens on a group of FRs
+  dropped screen elements — the nutrients of a list row, an achievement banner, the destination screen of a notification — with no requirement behind them (2026-12). A sentence that only lists several values
+  ("Title: A / B / C") states the condition for **when it is which value**
+- **For what you cannot use, change only the source — keep the screen** — if an external capability (a recognition model · a device sensor · an outbound send) cannot be used because of the environment or the schedule,
+  replace only the **source of that value** (user input · a mock value · a fixed table). The design's screens · displayed items · buttons stay in the FR as they are. A run that turned the constraint into a feature
+  removal ("recognition is unavailable, so no result screen") had its lowest screen against the design in exactly that place. Write `Substituted: <what by what>` on the substituted FR,
+  and take out a screen or an element only with `Excluded: <reason>` + a user decision
 - Ask **one topic at a time, pointing at a ledger row** — "§3.2 referral reward: what is the reward on a duplicate signup?". Do not ask what the ledger already filled in
   (the same principle as the four entry-condition states). Write the answer straight into the ledger's handling column and the FR's acceptance criteria
 - Ask only when the items below are still empty after reading the ledger:

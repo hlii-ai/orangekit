@@ -304,6 +304,11 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
    MASTER.md exists but there is no "## Screen map" table — run4 (2026-12) finished without an FR table so check 8 stayed silent, and another deliverable built from the same bundle
    finished with screen elements missing. The content cross-check of the screen map table is `design-sync.sh --bundle`'s job, and the render's broken images, fonts that fail to load
    and fixed-bar occlusion are `ui-probe`'s.
+10. **Leaving items in the plan sends the turn back once** (v3.50.0). Block if `dev/active/*/tasks.md` has an unchecked item · an unfinished row in the screen map table · a screen that is
+   "done" with no comparison record (`done · compared <date>`) · a Costly-or-higher slice finished with no review record, or if every item is done but there is no `/completion-review` trace.
+   **If it stops again in the same state, it passes** (the state fingerprint `closure-seen`) — stopping midway is legitimate, and a gate that blocks every turn is switched off. Two runs from the same input
+   (2026-12) ended as "done" with the last slices of their own plan left over (doc sync · full screen-map comparison · the closing review): 0/28 checked · 381 of 385 screen rows not started, 8 slices missing a required review.
+   Only the run that had step instructions verified deeply — those instructions (design review · requirements cross-check · fix after verification) were moved into the skill steps and this gate.
 
 **Why it exists** — v2's `stop-guard` **never once blocked.** There were two reasons, and each left a
 different lesson:

@@ -5,7 +5,7 @@ paths:
   - "**/app/**/page.{tsx,jsx}"
   - "**/app/**/layout.{tsx,jsx}"
 ---
-<!-- orangekit-rule-version: 3.49.0 -->
+<!-- orangekit-rule-version: 3.50.0 -->
 <!--
   Why paths was narrowed. `**/*.{tsx,jsx,vue,svelte}` is **nearly every frontend file**
   in React·Next, so this card came in on every edit, including ones with nothing to do with deciding
@@ -42,9 +42,10 @@ The bundle README told both to "never hardcode tokens, use them by name" and **w
 | --- | --- | --- |
 | Tokens | Generate `tokens.json` (or the MASTER palette) into **one theme place** (CSS variables · a theme file) and components use token names only. `offToken` goes to `nearest` | `design-sync.sh --bundle` — a defect when hex outside the tokens outnumber hex inside |
 | Typeface | **Load the token's font family as a web font** and make it the first value of `font-family`. A system font is only the fallback | Same check — a token font with no declaration in the code is a defect · a font that fails to load in `ui-probe` is a defect |
-| Icons · images | Use the bundle's `assets/icons` (or the Iconify name) and `assets/images` as they are. Do not substitute emoji, text glyphs or placeholders | A broken image in `ui-probe` is a defect |
+| Icons · images | Use the bundle's `assets/icons` (or the Iconify name) and `assets/images` as they are. Do not substitute emoji, text glyphs or placeholders. If the bundle provides cropped pieces (`assets/images/crops/`), **use those pieces** — where the design shows a piece of a sheet, do not draw the whole sheet | A broken image or a **wrongly placed image** (distorted · a whole sheet in a small box) in `ui-probe` is a defect · an upscaled raster or an excessive crop is a WARN |
 | Screens | One route per `screens/**.md` (or MASTER `pages/`). In the **"## Screen map" table** of `dev/active/<slug>/tasks.md` write screen id ↔ route · component ↔ status, and mark screens you will not build `excluded: reason` | Same check — a bundle screen missing from the table is a defect. If the table itself is missing, the end-of-turn gate blocks |
-| Elements inside a screen | Assemble every section and instance of the screen document in place (do not defer elements such as a check-in, a podium or a badge to "later"). Compare side by side with the preview PNG | A person — write the missing elements in the `Status` column of the screen map |
+| Elements inside a screen | Assemble every section and instance of the screen document in place (do not defer elements such as a check-in, a podium or a badge to "later"). For every screen, **look at the implementation side by side with the preview PNG** — `ui-probe --url <screen> --compare <preview.png>` composes one image (the machine), and **the model opens that PNG itself** (the judgement). No pixel diff: data and fonts differ and it only breeds false positives. What to look for with your eyes: missing elements · wrong, placeholder or whole-sheet images · hidden or cut-off content · elements the design does not have · wrongly chosen icons | **A screen map `Status` becomes `done · compared YYYY-MM-DD` only once a comparison record exists.** Without a record, write the missing elements instead of `done`. Nobody looks at the composite on their own — hand the composite PNG paths as a brief to the reviewer (the design lens of `orangekit-reviewer`) to have them read |
+| Where assets live | The assets the app uses (images · icons · fonts) are **committed inside the app** (`public/` · `assets/` and the like). The input bundle may not exist in another environment (CI · another teammate · a deployment build), and an app that references the bundle path loses its images there. The bundle is the original you copy from | With the input bundle directory removed, **the build succeeds** and `ui-probe` broken images are 0 |
 | Fixed bars | If there is a bottom nav or a fixed header, leave **bar height + safe-area** padding at the end of the scroll area | `ui-probe` element hidden behind a fixed bar (WARN — must be 0 to finish) |
 | Verification environment | Look at it under the runtime conditions the product declares. If the verification host is http, **the runner** treats it as a secure origin (`ui-probe --insecure-origin-ok`) — no verification bypass goes into product code | §6 |
 
@@ -161,7 +162,7 @@ A passing build is not proof that a screen appears. `tsc` passes a blank screen 
 | ✗ | A fixed-time wait | The main cause of flakiness. Do not use it |
 | Last resort | `networkidle` | Playwright discourages it — with polling·SSE·websockets it never finishes |
 
-**Three proofs** — ⓐ render screenshots (mobile·desktop) ⓑ **zero console errors·uncaught exceptions·failed requests·broken images·fonts that fail to load**
+**Three proofs** — ⓐ render screenshots (mobile·desktop) ⓑ **zero console errors·uncaught exceptions·failed requests·broken images·wrongly placed images·fonts that fail to load**
 ⓒ is the signature from §2 actually present on screen (if a bundle exists, the §0 screen map is that place). Only all three together amount to "verified".
 An element hidden behind a fixed bar is a WARN but **must be 0 to finish** — a hidden button is a button the user does not have.
 

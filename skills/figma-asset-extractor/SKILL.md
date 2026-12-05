@@ -22,7 +22,7 @@ re-checking an ambiguous node.
 ```
 - [ ] 0. Pick the path (probe)
 - [ ] 1. Settle scope and output location
-- [ ] 2. Collect raw data (REST fetch or MCP fallback)
+- [ ] 2. Collect raw data (REST fetch or MCP fallback) — including individual image crops
 - [ ] 3. build
 - [ ] 4. Naming (aliases.json)
 - [ ] 5. build → check loop
@@ -60,8 +60,10 @@ MCP (`plugin:figma:figma`) connected — if MCP `whoami` fails, have the user au
 python3 ${CLAUDE_SKILL_DIR}/scripts/figma_bundle.py fetch --url "<URL>" --out <bundle> --pages <id,id,…>
 ```
 
-Downloads the raw JSON (`raw/file.json`), original images, screen and component-variant PNGs (2x) and icon SVGs
+Downloads the raw JSON (`raw/file.json`), original images, screen and component-variant PNGs (2x), icon SVGs and **individual image-crop PNGs (2x, `assets/images/crops/`)**
 straight to disk — nothing passes through the conversation. Large files take minutes; run it in the background.
+A crop is a place where the design shows only part of a large image (a sheet) — if you export the whole sheet, whoever builds the screen squeezes all of it into a small box (measured: 23% of image fills).
+The same crop is rendered once, and if the node has children, other fills, strokes or effects that would be baked into the render, it is not rendered and only the rectangle is kept.
 If it stops or reports failures, rerun the same command with `--resume`: it reuses `raw/file.json` and skips assets already on disk.
 
 ## 2-B. Collect — MCP fallback (no token)
@@ -81,6 +83,7 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/figma_bundle.py fetch-urls --list <bundle>/r
 ```
 
 An original image's SHA-1 equals its Figma `imageHash`, so the script names it automatically.
+For crops, after `build` take `crops[].renderNode` in `manifest.json` (render targets only) with `get_screenshot` and collect them as `{"kind": "crops", "node": "<crops[].key>", "url": "…"}` — `node` is the crop key, not a node id. Crops inside an instance drop out of the summary.
 
 ## 3. build
 
@@ -97,7 +100,8 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/figma_bundle.py build --out <bundle>
 | `screens/<page>/*.md` | Per screen: preview, sibling states, prototype flow, node tree (positions, layout, tokens, instance links) |
 | `flows/<page>.md` | Flow diagrams drawn on the page (shapes and connectors) — Mermaid with branch labels, plus planning notes that point at screen elements |
 | `manifest.json` | Machine index of all of the above |
-| `assets/{screens,components,images,icons}/` | PNG and SVG |
+| `assets/{screens,components,images,icons}/` | PNG and SVG. `images/crops/` holds the individual pieces for places that show only part of a sheet |
+| `crops` in `manifest.json` | Per crop: key · name · crop file · source sheet · rectangle (x/y/w/h as a ratio of the source) · use count · example node. The `image-crop <file>` line or the `piece x=…% y=…% w=…% h=…%` line in a screen document points at this |
 
 ## 4. Naming — the only judgment the model makes in this skill
 
@@ -111,6 +115,7 @@ Figma names are often unusable as code names: `Component 11`, `Property 1=…`, 
                   "7fq0c2dd": { "reject": "Just a title + subtitle arrangement — compose it in layout" } },
   "tokens": { "color": { "#F27321": "brand/primary" }, "font": { "Poppins|700|30": "display/lg" }, "radius": { "5": "sm" } },
   "images": { "81f18cc0…": "hani-meadow-background" },
+  "crops": { "cfbe1600cad-af27e4": "shoe-sneaker" },
   "pages": { "8:880": "auth" }
 }
 ```
@@ -118,6 +123,7 @@ Figma names are often unusable as code names: `Component 11`, `Property 1=…`, 
 - Name components as code components (PascalCase) by **role**, not looks (`OrangeButton` ✗ `PrimaryButton` ○). The key is the id `check` printed
 - Adopt a candidate when it is one role; reject it with a reason when the shapes merely coincide, when it is another width of an adopted candidate,
   or when it is a mock of something the platform draws (OS status bar, a third-party sign-in sheet)
+- A crop key is `crops[].key` in `manifest.json` (it also appears in `check`'s `CROP-NAME` warning). Name it by the **visible object**, looking at the crop PNG or the sheet preview — a missing name does not block, but with hundreds of crops the implementation gets lost
 - Name tokens by role too (`text/muted`, `surface/base`). Never give one name to two values
 
 ## 5. build → check loop
@@ -132,13 +138,15 @@ Repeat 4→5 until exit 0. Fix naming defects only through aliases; fix render a
 | Defect code | Fix in |
 | --- | --- |
 | `COMP-NAME` · `COMP-DUP` · `CAND-UNDECIDED` · `TOKEN-NAME` · `TOKEN-DUP` | `aliases.json` |
-| `SCREEN-PREVIEW` · `COMP-PREVIEW` · `IMG-MISSING` | Collect again with `--resume` (see `raw/fetch-report.json`) |
+| `SCREEN-PREVIEW` · `COMP-PREVIEW` · `IMG-MISSING` · `CROP-MISSING` | Collect again with `--resume` (see `raw/fetch-report.json`). `CROP-MISSING` means a render-target crop has no PNG — a crop that keeps only a rectangle is not a defect |
+
+If the sheet file is on disk, crops are **cut locally** (when Pillow is available — `fetch` and `build` do it automatically). So a bundle whose token expired or that was collected by MCP fallback gets its crops by just rerunning `build`. Without Pillow, `fetch`'s node render and the rectangle notation take over.
 
 ## 6. Report
 
-Give the bundle path, size (pages, screens, components, adopted candidates, images, Iconify icons, flow diagrams), fidelity (full/summary),
+Give the bundle path, size (pages, screens, components, adopted candidates, images, image crops (files / rectangle only), Iconify icons, flow diagrams), fidelity (full/summary),
 token coverage per kind (low coverage means the file was drawn without tokens — say so), remaining warnings, and **one line telling the
-implementer to start from `<bundle>/README.md`**. If `dev/docs/design/*/MASTER.md` already exists, say its values may differ from Figma —
+implementer to start from `<bundle>/README.md`** (if there are crops, add "do not draw the whole sheet; use the `image-crop` file as it is"). If `dev/docs/design/*/MASTER.md` already exists, say its values may differ from Figma —
 `tokens.json` from Figma wins, and which side to change is the user's call. The bundle is large (original images); if it will be committed, say so.
 
 ## Self-check

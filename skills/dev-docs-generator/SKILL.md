@@ -23,6 +23,7 @@ Copy this checklist into your response to show progress.
 - [ ] 1 Decide whether it is needed and the document scope
 - [ ] 2 Check existing dev/active and archive
 - [ ] 3 Contract (if both sides), create the three docs, Read first per slice
+- [ ] 3.5 Design review (if there is a Costly-or-higher slice)
 - [ ] 4 User confirmation + artifact verification
 ```
 
@@ -81,9 +82,16 @@ Group the checklist into **vertical slices** — each slice cuts thinly through 
 fits into a single fresh context, and declares its predecessor slices under `Blocked by`. A wide refactoring is
 the exception to this rule and is arranged as expand → migrate → contract. The form and the criteria are in the template file.
 
+### Step 3.5: Design review — when there is a Costly-or-higher slice
+
+Before implementation, launch `orangekit-reviewer` through three lenses — correctness · security · reversibility — to review the plan · tasks · contract · schema documents,
+reflect the findings in the documents, and then **have the same reviewer confirm again that they were reflected** (resolved / partial / unresolved). A design defect is cheapest to fix in the document — the run
+that was told to do this step closed 39 of 45 findings before implementation, and the run without the instruction went into implementation with no design review. Leave one line in plan.md:
+`Design review: <date> · resolved n · remaining …`.
+
 ### Step 4: Confirm with the user
 
-Present the list of generated documents plus the approach summary from the plan, and get it confirmed.
+Present the list of generated documents plus the approach summary from the plan, and get it confirmed. If the run is one that no human answers, proceed without waiting for confirmation, but write that fact in plan.md.
 
 ## Artifact verification
 
@@ -96,6 +104,7 @@ After generating, check the items below, fix any that fail, and check once more.
 - Is the plan's verification path an executable command?
 - Does each slice have `Read first` (if the `--owning` output is empty, "none") — was it computed with the `dev/docs/**` paths that slice will edit included?
 - Does each slice have `Reversibility class` and `Completion evidence` lines — does the test path in the completion evidence match a row of the plan.md test-strategy table?
+- If there are two or more slices, is the last slice "Integration verification · close" (full re-verification · FR cross-check · full screen-map comparison · `/completion-review`)?
 - If a design bundle or `MASTER.md` exists, does the "Screen map" table have as many rows as the bundle has screens, and is the W0 slice the first slice (`design-sync.sh --bundle … --tasks` reports "0 screens missing from the table")?
 - Does plan.md have the rule-placement table and the test-strategy table (for work with business rules, is the placement table non-empty)?
 

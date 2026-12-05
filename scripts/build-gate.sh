@@ -486,6 +486,70 @@ if [ "$BUILD_RAN" -eq 1 ]; then
   fi
 fi
 
+# ── 2-f. Trying to finish with items left in the plan — the unfinished-close gate ───
+# Two runs from the same input (2026-12) ended as "done" with the last slices of their own tasks.md left over (doc sync · every screen map row done · /completion-review):
+# one run finished with 0/28 checked · 381 of 385 screen map rows not started, and both ran /completion-review zero times. Check 2-e above only looks at whether the table
+# **exists**, so creating the table and nothing else passed. A plan is text that gets read, and at the moment of finishing this gate is the only thing that takes it out again.
+#   (a) items remain (an unchecked `[ ]` · an unfinished row in the screen map table) -> send back once: reflect finished work in the documents, continue the rest, report why if stopping
+#   (b) no items remain but it was not closed (still in dev/active · no sign of /completion-review) -> send back once
+# **Stopping again in the same state is not blocked** (a state fingerprint is left in the state dir) — stopping mid-work is legitimate, and a gate that blocks every turn gets turned off.
+# A screen map "closed state" = a cell that starts with `excluded · n/a` (or the Korean 제외), or starts with `done · implemented` (or the Korean 구현 · 완료) **and** has a comparison record (`compared|verified` or the Korean 대조 + a date).
+# Anything else (todo · blank · missing elements · done with no comparison record) is unfinished — 21 browser scenarios passed and a whole-sheet image and a covered card still remained in the deliverable (2026-12): "drawn" and "same as the design" are different.
+# A finished Costly-or-higher slice with no dated review record counts as unreviewed — one run finished having skipped the required review of 8 auth · ledger slices (the 17 that were reviewed yielded Critical 2 · Important 69).
+# If tasks.md is missing or the fingerprint cannot be written, nothing is judged (undecidable != block).
+_plan_open() {   # stdout: "BOX n" · "SCREEN n" · "SLICE <title>" (a slice with unchecked boxes, at most 6)
+  local tfiles
+  tfiles=$({ ls "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; }); [ -n "$tfiles" ] || return 0
+  printf '%s\n' "$tfiles" | xargs -I{} cat {} 2>/dev/null | awk '
+    function flush_slice() {   # a finished slice (has checks, none unchecked) of Costly or higher with no dated review record is unreviewed
+      if (slice != "" && s_costly && s_box > 0 && s_open == 0 && !s_review) { norev++; if (nr < 6) { nr++; rv[nr] = slice } }
+      s_costly = 0; s_box = 0; s_open = 0; s_review = 0
+    }
+    /^## *(화면 대조|Screen map)/ { flush_slice(); slice = ""; sm = 1; hdr = 0; next }
+    /^## / { flush_slice(); slice = ""; sm = 0 }
+    /^###+ / { flush_slice(); slice = $0; sub(/^#+ */, "", slice) }
+    sm && /^\|/ {
+      if ($0 ~ /^\|[ :|-]+$/) next
+      if (!hdr) { hdr = 1; next }
+      n = split($0, c, "|"); st = c[n - 1]; gsub(/^[ \t*`]+|[ \t*`]+$/, "", st); st = tolower(st)
+      if (st ~ /^(제외|excluded|n\/a)/) next
+      if (st ~ /^(구현|완료|done|implemented)/) { if (st !~ /(대조|compared|verified)[^|]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) nocmp++; next }
+      scr++
+      next
+    }
+    slice != "" && /(되돌림 클래스|Reversibility class)[^:]*:/ { if ($0 ~ /(Costly|Irreversible)/ && $0 !~ /Reversible *\//) s_costly = 1 }
+    slice != "" && /(리뷰|Review)[^|]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ { s_review = 1 }
+    /^[[:space:]]*- \[[ xX]\]/ {
+      s_box++; k = gsub(/\[ \]/, "&")
+      if (k > 0) { box += k; s_open += k; if (slice != "" && !(slice in seen) && ns < 6) { seen[slice] = 1; ns++; order[ns] = slice } }
+    }
+    END { flush_slice(); printf "BOX %d\nSCREEN %d\nNOCMP %d\nNOREVIEW %d\n", box + 0, scr + 0, nocmp + 0, norev + 0
+          for (i = 1; i <= ns; i++) print "SLICE " order[i]; for (i = 1; i <= nr; i++) print "UNREVIEWED " rv[i] }'
+}
+if [ "$BUILD_RAN" -eq 1 ] && [ -z "$FR_BLOCK" ]; then
+  _po=$(_plan_open 2>/dev/null || true)
+  if [ -n "$_po" ]; then
+    _po_box=$(orangekit_num "$(awk <<<"$_po" '/^BOX /{ print $2 }')"); _po_scr=$(orangekit_num "$(awk <<<"$_po" '/^SCREEN /{ print $2 }')")
+    _po_cmp=$(orangekit_num "$(awk <<<"$_po" '/^NOCMP /{ print $2 }')"); _po_rev=$(orangekit_num "$(awk <<<"$_po" '/^NOREVIEW /{ print $2 }')")
+    _po_msg=""; _po_kind=""
+    if [ "$_po_box" -gt 0 ] || [ "$_po_scr" -gt 0 ] || [ "$_po_cmp" -gt 0 ] || [ "$_po_rev" -gt 0 ]; then
+      _po_kind=open
+      _po_msg=$(printf 'The plan (`dev/active/*/tasks.md`) **still has unfinished items** — Unchecked items: %s · Unfinished screen map rows: %s · Screens marked done with no comparison record: %s · Costly-or-higher slices finished with no review record: %s.\n\n%s%s\n\nIf the work is done, reflect it in the documents now (the checks · the screen row status as `done · compared YYYY-MM-DD` / `excluded: reason` — do the comparison by looking at the side-by-side image from `ui-probe` · on each slice a `Review: <reviewer> YYYY-MM-DD` line). If work remains, continue. If you have to stop now, report what remains and why — stopping again in the same state is not blocked.\n\n(Writing it in the plan is not the same as doing it — the work runs through the last slice.)' \
+        "$_po_box" "$_po_scr" "$_po_cmp" "$_po_rev" "$(awk <<<"$_po" '/^SLICE /{ sub(/^SLICE /, ""); print "  - " $0 }')" "$(awk <<<"$_po" '/^UNREVIEWED /{ sub(/^UNREVIEWED /, ""); print "  - Unreviewed: " $0 }')")
+    elif ! grep -q 'completion-review' "$(orangekit_state_dir)/skilluse.log" 2>/dev/null; then
+      _po_kind=close
+      _po_msg='Every item in the plan is done, but **the work was not closed** — it is still in `dev/active/` and there is no sign that `/completion-review` ran.\n\nCross-check the documents with `/completion-review` (the FR mapping · the screen map · the review records of Costly-or-higher slices). Do the cross-check without asking the user, and defer only the archive move if it needs confirmation. If there is a reason not to close, report it — stopping again in the same state is not blocked.'
+      _po_msg=$(printf "$_po_msg")
+    fi
+    if [ -n "$_po_msg" ]; then
+      _po_key=$(printf '%s|%s' "$_po_kind" "$_po" | cksum | awk '{ print $1 }'); _po_mark="$(orangekit_state_dir)/closure-seen"
+      if [ "$(cat "$_po_mark" 2>/dev/null)" != "$_po_key" ] && { mkdir -p "$(orangekit_state_dir)" && printf '%s' "$_po_key" > "$_po_mark"; } 2>/dev/null; then
+        FR_BLOCK="$_po_msg"
+      fi
+    fi
+  fi
+fi
+
 # ── 2-b. Source changed but not a single test file did (notice, not a block) ──────
 # OT26 evaluation (2026-11): across one tool's 3 runs, 250 implementations before any test · 244 fixes without verification — the "test before a behavior
 # change" rule was on the card but was ignored 3/3 in the defect-fix phase. Say it once, at a spot the advice does not reach. Why it does not block: it is a
