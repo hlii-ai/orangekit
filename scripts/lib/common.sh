@@ -135,7 +135,7 @@ orangekit_count_lines() {
 #
 #   SessionStart / UserPromptSubmit : plain stdout becomes the context as-is
 #   PreCompact / SessionEnd / Stop  : additionalContext (JSON) required
-#   Stop                            : decision/reason unsupported. Use continue/systemMessage
+#   Stop        : block = decision:"block"+reason (sends the model back). continue:false ends the session — never use it to block
 #   PreToolUse                      : hookSpecificOutput supported
 #
 # Usage: orangekit_emit_context <event> "<text>"
@@ -168,15 +168,20 @@ orangekit_emit_context() {
   esac
 }
 
-# Stop-family block. Not decision/reason but continue:false + systemMessage.
+# Stop-family block = **sends the model back**: `decision:"block"` + `reason` (the model receives the reason).
+# Up to 3.50.0 this was `continue:false` + `systemMessage` — that means "Claude stops processing entirely, the message is shown to the
+# user", not a send-back (official docs hooks §JSON output · §Stop decision control). Measured 2026-12-06 with `claude -p`: continue:false
+# ended after 1 turn and the model never saw the message; decision:block gave the model the reason and it went on to a 2nd turn. In runs
+# nobody watches (headless · agent teams) the old format's "send back once" meant "end the session right there". The repeat cap belongs to
+# the caller (build-gate `_block`).
 orangekit_emit_block() {
   local event="${1:-}" reason="${2:-}"
   case "$event" in
     Stop|SubagentStop)
       if command -v jq >/dev/null 2>&1; then
-        jq -n --arg r "$reason" '{continue:false, systemMessage:$r}'
+        jq -n --arg r "$reason" '{decision:"block", reason:$r}'
       else
-        printf '{"continue":false,"systemMessage":%s}\n' "$(orangekit_json_escape "$reason")"
+        printf '{"decision":"block","reason":%s}\n' "$(orangekit_json_escape "$reason")"
       fi
       ;;
     *)

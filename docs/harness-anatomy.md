@@ -11,7 +11,7 @@ the failure a device just looks complicated; with the failure, most of them are 
 > This document is not a copy but a **reading surface**, and where the values diverge the canonical source is right.
 > Copies are a source of drift — that is this repository's consistent position, and this document is no exception.
 
-**Cross-check against reality** — hooks 5 · T1 rule cards 10 · skills 29 · graph nodes 52 · edges 97
+**Cross-check against reality** — hooks 5 · T1 rule cards 10 · skills 30 · graph nodes 53 · edges 100
 (`doctor --fast` cross-checks this line against reality. Numbers written by hand are certain to go stale.)
 
 | Section | What it covers |
@@ -170,7 +170,7 @@ Read the hooks as a feature list and you cannot tell why there are exactly five.
 | --- | --- | --- | --- | --- |
 | When a session opens | `session-brief` | SessionStart | No | The moment when no file has been opened yet — the only place the norms can go |
 | **Just before** writing a file | `security-check` | PreToolUse | **Yes (exit 2)** | Find it after the write and it is already on disk |
-| When trying to end a turn | `build-gate` | Stop | **Yes (`continue:false`)** | The last gate between "written" and "works" |
+| When trying to end a turn | `build-gate` | Stop | **Yes (`decision:"block"` — sent back with a reason)** | The last gate between "written" and "works" |
 | When the context is about to vanish | `handoff` | PreCompact · SessionEnd | No | Compaction and exit arrive without warning. Only the runtime knows the moment |
 | After a skill is used | `track-skill` | PostToolUse (`Skill`) | No | The fact of use is observable only at that moment |
 
@@ -291,7 +291,7 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
    "cannot be decided, not blocking" via `orangekit_emit_notice` and pass.
 4. Parse the transcript JSONL, extract **only the commands of the assistant's Bash tool calls**, and check
    whether a build/test/typecheck/lint command was actually there.
-5. If not, read the real commands from `orangekit.config.json`, give concrete guidance, and block with `continue:false`.
+5. If not, read the real commands from `orangekit.config.json`, give concrete guidance, and send the model back with `decision:"block"` (it receives the reason).
 6. **A subagent's edits are this session's too** (v3.48.0). Read `<transcript directory>/<session_id>/subagents/agent-*.jsonl` with the same index and
    join them — when main works as an orchestrator its own transcript has 0 edits, so the gate stayed silent forever
    (OT26 2026-11 · 0 blocks in 3 runs).
@@ -315,7 +315,7 @@ different lesson:
 
 | v2's mistake | Lesson | v3's answer |
 | --- | --- | --- |
-| Output `{"decision":"block"}` — Stop does not support this field | **An unsupported field is silently ignored.** The output format differs per event | `orangekit_emit_block` emits only `continue:false`+`systemMessage` |
+| Stop block emitted as `continue:false`+`systemMessage` (through 3.50.0) — that pair ends the turn and the message is shown only to the user | **"Blocked" and "sent back" are different things.** Platform behavior is confirmed from the docs and by measurement (2026-12-06 `claude -p`: the model never saw the message and the run ended after 1 turn) | `orangekit_emit_block` emits `decision:"block"`+`reason` — the model receives the reason and keeps working |
 | `tail -200 transcript \| grep -qE "(build\|test)"` — passes if the word "test" appears anywhere in the conversation | **The presence of a string is not evidence of execution** | Parse the JSONL and look only at `input.command` of `tool_use` entries with `name=="Bash"` |
 
 The first gave rise to `orangekit_emit_*` in `common.sh`, and the second gave rise to this harness's whole
@@ -378,7 +378,7 @@ Three devices correspond 1:1 to the three causes of v2's death.
 | SessionStart · UserPromptSubmit · UserPromptExpansion | **plain stdout** |
 | PreCompact · SessionEnd · Stop · SubagentStop · PostToolUse | `{"additionalContext": …}` |
 | PreToolUse | `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}` |
-| Stop, blocking | `{"continue":false,"systemMessage":…}` — **`decision`/`reason` are unsupported** |
+| Stop, blocking | `{"decision":"block","reason":…}` — sends the model back. **`continue:false` ends the turn and `systemMessage` is shown to the user only** |
 
 So that nobody has to memorize this table the function picks instead, and `doctor --fast` separately lints the
 hook scripts and fails them if they use a field the event does not support. **Instead of the document, the code
@@ -502,7 +502,7 @@ automatic run silently overwriting a user-modified copy never happens, and an up
 
 ### Why T2 is on-demand
 
-Make the bodies of 29 skills resident and there is no context left. What is resident is only each skill's
+Make the bodies of 30 skills resident and there is no context left. What is resident is only each skill's
 `description`, and even that has its budget measured in characters by `doctor --usage`.
 **Norms have to be resident and procedures can arrive when invoked** — that division is the boundary between T1 and T2.
 
@@ -757,7 +757,7 @@ Not taking the person out of the self-improvement loop is deliberate design.
 
 ## 04 — Graph engineering — what a checklist cannot answer
 
-**Canonical**: `workflow.graph.json` (52 nodes · 97 edges) · `dev/docs/port-to-origin/phase-5-graph.md`
+**Canonical**: `workflow.graph.json` (53 nodes · 100 edges) · `dev/docs/port-to-origin/phase-5-graph.md`
 
 ### Why a graph
 
@@ -783,7 +783,7 @@ A **node** is an asset that executes or holds state. There are 7 `kind`s:
 
 | kind | Count | What |
 | --- | --- | --- |
-| `skill` | 31 | 29 skills + `harness-evaluation` (the `orangekit-harness` plugin) + `install-guide` (a node standing up the assembly-only path separately) |
+| `skill` | 32 | 30 skills + `harness-evaluation` (the `orangekit-harness` plugin) + `install-guide` (a node standing up the assembly-only path separately) |
 | `stage` | 6 | `understand` · `plan` · `build` · `verify` · `cross-check` · `rule-promotion` — **the model's behaviour**, so code cannot emit them |
 | `hook` | 5 | the only category that code executes |
 | `agent` | 2 | `orangekit-planner` · `orangekit-reviewer` |
@@ -900,7 +900,7 @@ loop.** A finding has to go back to the main session, and that is the `orangekit
 An agent does not inherit `.claude/rules/`, so the norms it needs are written **directly into the agent prompt**.
 But so that the same norm is not asserted in two places, one side is left as a quotation.
 
-### 29 skills — divided by how they fire
+### 30 skills — divided by how they fire
 
 | How it fires | Examples | Character |
 | --- | --- | --- |

@@ -85,7 +85,7 @@
       "path": "scripts/build-gate.sh",
       "event": "Stop",
       "blocks": true,
-      "note": "continue:false + systemMessage. Stop does not support decision/reason",
+      "note": "sends the model back with decision:block + reason. continue:false only ends the turn",
       "on_error": [
         "user-report"
       ]
@@ -320,7 +320,13 @@
         "P2"
       ],
       "path": "skills/prd-generator/SKILL.md",
-      "when": "P2 — no matching PRD in dev/docs/prd/"
+      "when": "P2 — no matching PRD in dev/docs/prd/",
+      "beforeWrite": {
+        "paths": [
+          "dev/docs/prd/**"
+        ],
+        "why": "P2 — write a PRD in this skill's template (FR ids · acceptance criteria · screen-element comparison)"
+      }
     },
     {
       "id": "dev-docs-generator",
@@ -454,6 +460,17 @@
       "path": "skills/ui-ux-design/SKILL.md",
       "when": "entered from build as render proof (Step 6) after a UI file change, or fired by description on a design-system or screen-design request",
       "produces": "design system (dev/docs/design/<project>/MASTER.md)"
+    },
+    {
+      "id": "design-conformance",
+      "kind": "skill",
+      "phase": [
+        "P4",
+        "P5"
+      ],
+      "path": "skills/design-conformance/SKILL.md",
+      "when": "P4 — before closing a screen slice in a project with a design bundle · P5 — the full screen comparison when closing the work (implemented screen <-> bundle preview · planned elements · asset use)",
+      "produces": "comparison evidence (.claude/.orangekit/conformance.log · `done · compared <date>` in the screen map)"
     },
     {
       "id": "figma-asset-extractor",
@@ -902,6 +919,21 @@
       "from": "build",
       "to": "ui-ux-design",
       "cond": "render proof after a UI file change — bring it up with /run, then ui-probe"
+    },
+    {
+      "from": "build",
+      "to": "design-conformance",
+      "cond": "a screen slice finished in a project with a design bundle — compare it side by side with the preview"
+    },
+    {
+      "from": "design-conformance",
+      "to": "build",
+      "cond": "differences found in the comparison (missing element · wrong image · unused asset) — exit predicate: 0 differences for that screen or a recorded reason"
+    },
+    {
+      "from": "design-conformance",
+      "to": "completion-review",
+      "cond": "the full screen comparison passes (status --closing 0 defects), then finish the documents"
     },
     {
       "from": "ui-ux-design",

@@ -74,7 +74,8 @@
 | Screen id · name | Route · component | Status (todo / done · compared YYYY-MM-DD / excluded: reason / missing elements: …) |
 | --- | --- | --- |
 | {id} {name} | {/route} | todo |
-<!-- The canonical status notation is the "Elements inside a screen" row of `.claude/rules/ui-design.md` §0 — the end-of-turn gate counts a "done" with no comparison record, and `todo`, as unfinished. -->
+<!-- The canonical status notation is the "Elements inside a screen" row of `.claude/rules/ui-design.md` §0 — the end-of-turn gate counts a "done" with no comparison record, and `todo`, as unfinished.
+     The first token of the first cell is the screen id (the bundle manifest's / screen document's Figma id as it is) — the evidence line of `/design-conformance` attaches to the row by this id. -->
 
 ## Slices
 <!-- Cut each slice vertically — through schema, API, UI, and tests, so it demonstrates behavior by itself.
@@ -88,11 +89,11 @@
 
 ### S1. {slice title}
 - Blocked by: none — can start immediately
-- Read first: {the rule cards and skills that own the files this slice will create or edit — the output of `security-check.sh --owning <path…>`}
+- Read first: {the rule cards and skills that own the files this slice will create or edit — the output of `security-check.sh --owning <path…>` · for a screen slice, this slice's screen document (`screens/…md`) and preview PNG path for each screen — a subagent reads only what is written here}
 - Reversibility class: {Reversible / Costly / Irreversible — decided by path. For Costly or above, the completion evidence must carry a review record}
 - What works when it is done: {what becomes functional from the user's point of view}
 - Contract: {only when both sides are in play — which row of wire-contract.md §4 it uses}
-- Completion evidence: {the test file path per layer (a row of the plan.md test-strategy table) · for Costly or above `Review: orangekit-reviewer <date>` · the demo path · for a screen slice, the screen map row + `ui-probe` 0 defects · 0 occlusions}
+- Completion evidence: {the test file path per layer (a row of the plan.md test-strategy table) · for Costly or above `Review: orangekit-reviewer <date>` · the demo path · for a screen slice, `/design-conformance` — the comparison evidence line of this slice's screen + the screen map row `done · compared <date>` + `ui-probe` 0 defects · 0 occlusions}
 - [ ] {task item — with a clear completion condition}
 
 ### S2. {slice title}
@@ -104,8 +105,8 @@
 - Blocked by: every slice before it
 - Reversibility class: Reversible (verification) — a fix that comes out of here follows the class of the slice it belongs to
 - What works when it is done: everything is checked again **after** the last fix, anything out of line has been fixed, and the work is closed
-- Completion evidence: the full test suite · a re-run log of the browser journeys (after the last fix) · a `ui-probe --compare` comparison record for every screen map row · a build that succeeds without the input bundle · the `/completion-review` result (the FR cross-check table · review records · document cross-check — Step 4.5 of that skill is canonical)
-- [ ] re-run the full verification (in an empty environment) · [ ] full screen-map comparison — fix the screens that are out of line · [ ] build without the input bundle · [ ] show plan.md "Check exclusions" to the reviewer · [ ] `/completion-review` — fix the reported unimplemented and unreviewed items and run it again
+- Completion evidence: the full test suite · a re-run log of the browser journeys (after the last fix) · `/design-conformance` over everything — `conformance.sh status --closing` 0 defects (an evidence line for every row) · `conformance.sh assets` 0 defects · a build that succeeds without the input bundle · the `/completion-review` result (the FR cross-check table · review records · document cross-check — Step 4.5 of that skill is canonical)
+- [ ] re-run the full verification (in an empty environment) · [ ] full screen-map comparison with `/design-conformance` — fix the screens that are out of line · [ ] build without the input bundle · [ ] show plan.md "Check exclusions" to the reviewer · [ ] `/completion-review` — fix the reported unimplemented and unreviewed items and run it again
 ```
 
 ### Slice rules

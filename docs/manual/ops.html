@@ -349,7 +349,7 @@
       <thead><tr><th style="width:180px">Event</th><th style="width:270px">How it blocks</th><th>Watch out</th></tr></thead>
       <tbody>
         <tr><td class="m">PreToolUse</td><td><b>exit 2</b> — the tool call itself is refused</td><td>The simplest blocking point. Content checks are portable; path checks are not</td></tr>
-        <tr><td class="m">Stop</td><td><code>continue:false</code> + <code>systemMessage</code></td><td><b>It does not support <code>decision</code> / <code>reason</code>.</b> v2 didn't know that and never blocked once</td></tr>
+        <tr><td class="m">Stop</td><td><code>decision:"block"</code> + <code>reason</code></td><td><b>Sends the model back with the reason.</b> <code>continue:false</code> ends the turn and <code>systemMessage</code> is shown to the user only — through 3.50.0 that pair was used, so nothing was ever sent back</td></tr>
         <tr><td class="m">PreCompact · SessionEnd</td><td>cannot block</td><td><b>Plain stdout does not become context</b> → JSON required</td></tr>
         <tr><td class="m">SessionStart</td><td>cannot block</td><td>One of the <b>few events where plain stdout does become context</b></td></tr>
         <tr><td class="m">PostToolUse</td><td>cannot block</td><td>Telemetry. <code>matcher: Skill</code> narrows it to skill invocations</td></tr>

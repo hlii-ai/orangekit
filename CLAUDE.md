@@ -31,7 +31,7 @@ The files below are canonical. **Do not copy them here** — a copy is a source 
 ## Required after any change
 
 ```bash
-npm test                            # doctor --default · --self-test · --consumer (proves the consumer layout) · skill-lint (official authoring standard) · render proof (unverified without playwright)
+npm test                            # doctor --default · --self-test · --consumer (proves the consumer layout) · skill-lint (official authoring standard) · render proof (unverified without playwright) · screen comparison (conformance)
 bash harness/skills/harness-evaluation/scripts/routing-eval.sh --cases harness/skills/harness-evaluation/assets/routing-cases-hard.jsonl   # if you changed a description — costs `claude -p` calls
 bash skills/stack-guide-generator/scripts/guide-gate.sh --self-test   # guide harness — add --regress on a version bump (shipped-asset regression)
 bash skills/stack-guide-generator/scripts/pack-smoke.sh --self-test

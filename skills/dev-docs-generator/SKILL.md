@@ -65,8 +65,9 @@ Create them in `dev/active/<slug>/` using the three forms in `assets/doc-templat
 
 **If a design bundle (`dev/docs/design/figma/*/manifest.json`) or a `MASTER.md` exists**, fill the "Screen map" table in tasks.md with every bundle
 screen (screens you will not build get `excluded: reason`), and make the first slice W0 design system (tokens -> theme · font loading · asset paths).
-Put that screen's `screens/**.md` and `tokens.json` in each screen slice's "Read first" — reading the bundle README and obeying it
-differed in an observed failure, so point at the files to read slice by slice.
+Put that screen's `screens/**.md`, the **preview PNG path**, and `tokens.json` in each screen slice's "Read first" — reading the bundle README and obeying it
+differed in an observed failure, so point at the files to read slice by slice. The "Completion evidence" of a screen slice is the comparison evidence of `/design-conformance`
+(the S1 · last-slice lines of the template) — the first cell of a screen map row must start with the bundle's screen id so the evidence attaches to the row.
 
 For each slice, fill in **Read first** — pass the file paths that slice will create or edit to
 `bash "${CLAUDE_PLUGIN_ROOT}/scripts/security-check.sh" --owning <path…>` and the rule cards and skills that own them come out, using the
@@ -104,8 +105,8 @@ After generating, check the items below, fix any that fail, and check once more.
 - Is the plan's verification path an executable command?
 - Does each slice have `Read first` (if the `--owning` output is empty, "none") — was it computed with the `dev/docs/**` paths that slice will edit included?
 - Does each slice have `Reversibility class` and `Completion evidence` lines — does the test path in the completion evidence match a row of the plan.md test-strategy table?
-- If there are two or more slices, is the last slice "Integration verification · close" (full re-verification · FR cross-check · full screen-map comparison · `/completion-review`)?
-- If a design bundle or `MASTER.md` exists, does the "Screen map" table have as many rows as the bundle has screens, and is the W0 slice the first slice (`design-sync.sh --bundle … --tasks` reports "0 screens missing from the table")?
+- If there are two or more slices, is the last slice "Integration verification · close" (full re-verification · FR cross-check · full screen-map comparison with `/design-conformance` · `/completion-review`)?
+- If a design bundle or `MASTER.md` exists, does the "Screen map" table have as many rows as the bundle has screens, and is the W0 slice the first slice (`design-sync.sh --bundle … --tasks` reports "0 screens missing from the table"), and does each screen slice have the screen document and preview PNG in "Read first" and `/design-conformance` in "Completion evidence"?
 - Does plan.md have the rule-placement table and the test-strategy table (for work with business rules, is the placement table non-empty)?
 
 ## Reference documents

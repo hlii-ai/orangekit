@@ -162,6 +162,9 @@ the status is `DONE` — because the other axes were judged.
 
 **Turn this on only when the brief gave composite image paths** (the `compare-*.png` that `ui-probe --compare` makes — implementation on the left, design preview on the right).
 With no path, report this axis as "cannot be judged". Do not compare against an image that does not exist by guessing.
+Even with no path, **verify any claim that a comparison was done**: if a screen map table exists, do not trust the text in the table (`done · compared <date>`) — count the evidence lines:
+is the row's id in field 2 (the screen id) of `.claude/.orangekit/conformance.log` (`conformance.sh status` of `/design-conformance` gives the same verdict)?
+A screen row closed with no evidence line goes in Important as "closed without comparing", and then open the composite PNG from the 5-field evidence line and run this axis.
 This axis looks at the **screen**, not the code — because a screen can be wrong even when every test passes
 (an image that loads without breaking and is simply the wrong one is something no assertion catches).
 

@@ -107,13 +107,13 @@ P="$T/n2"; proj "$P"; echo 'export {}' > "$P/src/a.ts"; (cd "$P" && git add -A &
 echo 'export const x = 1' > "$P/src/a.ts"; : > "$P/.st/session-baseline.txt"
 { tu Edit "{\"file_path\":\"$P/src/a.ts\",\"old_string\":\"{}\",\"new_string\":\"x\"}"; printf '%s\n' "$SURR"; tu Bash '{"command":"npx vitest run"}'; } > "$T/n2.jsonl"
 bg "$P" "$T/n2.jsonl"
-case "$BG" in *'"continue": false'*|*'"continue":false'*) nok "N2 tests run after an unparseable line" "blocked: $(printf '%s' "$BG" | head -c 100)" ;;
+case "$BG" in *'"decision": "block"'*|*'"decision":"block"'*) nok "N2 tests run after an unparseable line" "blocked: $(printf '%s' "$BG" | head -c 100)" ;;
   *) ok "N2 tests run after an unparseable transcript line still count (no block)" ;; esac
 
 # ── N3 · build-gate with a Windows-form Edit path ────────────────────────
 tu Edit '{"file_path":"C:\\Users\\me\\proj\\src\\a.ts","old_string":"{}","new_string":"x"}' > "$T/n3.jsonl"
 bg "$P" "$T/n3.jsonl"
-case "$BG" in *'"continue": false'*|*'"continue":false'*) ok "N3 an Edit with a C:\\ path is this session's edit (blocked without tests)" ;;
+case "$BG" in *'"decision": "block"'*|*'"decision":"block"'*) ok "N3 an Edit with a C:\\ path is this session's edit (blocked without tests)" ;;
   *) nok "N3 Windows Edit path" "not blocked — C:\\Users\\me\\proj\\src\\a.ts did not match src/a.ts" ;; esac
 
 # ── N6 · handoff lists an indented open task ─────────────────────────────
@@ -408,7 +408,7 @@ b10() {   # $1 want (pass|block)  $2 cwd ("" = none recorded)  $3 command
   : > "$P/.st/session-baseline.txt"
   jq -nc --arg c "$3" --arg d "$2" '{type:"assistant"} + (if $d == "" then {} else {cwd:$d} end) + {message:{content:[{type:"tool_use",name:"Bash",input:{command:$c}}]}}' > "$T/b10.jsonl"
   bg "$P" "$T/b10.jsonl"
-  case "$BG" in *'"continue": false'*|*'"continue":false'*) got=block ;; *) got=pass ;; esac
+  case "$BG" in *'"decision": "block"'*|*'"decision":"block"'*) got=block ;; *) got=pass ;; esac
   local lbl; case "$2" in "") lbl="(no cwd)" ;; "$P") lbl="(root)" ;; *) lbl="(${2#"$P"/})" ;; esac
   lbl="$lbl $(printf '%s' "$3" | tr '\n' '~')"
   [ "$got" = "$1" ] && ok "B10 $1 $lbl" || nok "B10 $lbl" "expected $1, got $got"
@@ -529,9 +529,9 @@ P="$T/tib"; proj "$P"; echo 'export {}' > "$P/src/a.ts"; (cd "$P" && git add -A 
 echo 'export const x = 1' > "$P/src/a.ts"; : > "$P/.st/session-baseline.txt"; TB="$T/tib.jsonl"
 tu Bash '{"command":"ls"}' > "$TB"; bg "$P" "$TB"
 tu Edit "{\"file_path\":\"$P/src/a.ts\",\"old_string\":\"{}\",\"new_string\":\"x\"}" >> "$TB"; bg "$P" "$TB"
-case "$BG" in *'"continue": false'*|*'"continue":false'*) ok "TI build-gate sees an Edit in the appended tail (blocked, no tests)" ;; *) nok "TI build-gate tail Edit" "not blocked" ;; esac
+case "$BG" in *'"decision": "block"'*|*'"decision":"block"'*) ok "TI build-gate sees an Edit in the appended tail (blocked, no tests)" ;; *) nok "TI build-gate tail Edit" "not blocked" ;; esac
 tu Bash '{"command":"npx vitest run"}' >> "$TB"; bg "$P" "$TB"
-case "$BG" in *'"continue": false'*|*'"continue":false'*) nok "TI build-gate tail test run" "blocked although tests ran in the tail" ;; *) ok "TI build-gate sees the test run in the appended tail (no block)" ;; esac
+case "$BG" in *'"decision": "block"'*|*'"decision":"block"'*) nok "TI build-gate tail test run" "blocked although tests ran in the tail" ;; *) ok "TI build-gate sees the test run in the appended tail (no block)" ;; esac
 
 # SessionStart warms the same cache off the hook's stdout/stderr and races real gates safely.
 P="$T/tiw"; proj "$P"; TX="$T/tiw.jsonl"; CI="$P/.st/transcript-index.tiw"

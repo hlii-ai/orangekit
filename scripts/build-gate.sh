@@ -9,22 +9,49 @@
 #   2. `tail -200 transcript | grep -qE "(build|test)"` — the word "test" appearing
 #      anywhere in the conversation was enough to pass.
 #
-# v3 (1) emits continue:false + systemMessage and
+# v3 (1) emits decision:block + reason, which **sends the model back** (up to 3.50.0 it was continue:false — that ended the session) and
 #     (2) parses the transcript JSONL and looks only at actual Bash tool calls.
 
-INPUT=$(< /dev/stdin) 2>/dev/null || INPUT='{}'   # $(< …) reads without a cat exec; unreadable stdin → {} as before
+# Read directly from fd 0 — reopening it by the `/dev/stdin` path cannot read a socket stdin on Linux (security-check.sh line 17 comment is the source of truth)
+INPUT=$(cat 2>/dev/null) || INPUT=''; ORANGEKIT_BLIND=0; [ -n "$INPUT" ] || { INPUT='{}'; ORANGEKIT_BLIND=1; }
 # shellcheck source=lib/common.sh
 _OK_PY_LAZY=1   # never runs Python: skip win-compat's Windows python probes on every call
 source "${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/scripts/lib/common.sh"
 # One jq for all three fields (and the heartbeat's timestamp) — read first, it has no side effect
-orangekit_fields "$INPUT" STOP_ACTIVE '.stop_hook_active' TRANSCRIPT '.transcript_path' SESSION_ID '.session_id'
+orangekit_fields "$INPUT" STOP_ACTIVE '.stop_hook_active' TRANSCRIPT '.transcript_path' SESSION_ID '.session_id' \
+  BG_WORK '([.background_tasks[]? | select(.type == "subagent" or .type == "workflow" or .type == "teammate" or .type == "cloud session")] | length)'
 orangekit_begin "build-gate" "$INPUT"
+[ "$ORANGEKIT_BLIND" = 1 ] && orangekit_heartbeat 3 "hook input unreadable — this call judged nothing (the blocking device did not work)"
 
 cd "$ORANGEKIT_ROOT" 2>/dev/null || exit 0
 orangekit_edge "build" "build-gate"   # automatic at Stop — records the traversal fact regardless of the verdict
 
-# Infinite-loop prevention: if we are already continuing because of this hook, do not block again
-[ "$STOP_ACTIVE" = "true" ] && exit 0
+# If the subagents · workflows we handed work to are still running, this stop is not an "end" but a "wait" — judge nothing.
+# The orchestrator (routing P4) launches slices and stops many times while it waits for notifications (measured 2026-12: 23 times in one session). Sending it
+# back each time with "verification did not run" would have the main session touching the same files as the subagents. Judge at the stop after all the delegated work has returned.
+# (`background_tasks` = only work in progress · official docs hooks §Stop input. Shell tasks such as a dev server left running are not counted.)
+[ "$(orangekit_num "${BG_WORK:-0}")" -gt 0 ] && exit 0
+
+# Infinite-loop prevention is done **where the block is emitted** (`_block`) — bailing out here on `stop_hook_active` alone would allow one block per prompt
+# (per whole session when headless): after one "verification did not run" send-back, the plan · screen comparison verdicts would never run again.
+# A block is a send-back (`decision:block`), so the model works and stops again. We judge again then, but ⓐ if the reason text is **identical** to the
+# immediately preceding block (nothing changed) it is lowered to a notice, and ⓑ blocks of the same kind are issued at most 3 times per session. The platform also cuts off at 8 consecutive calls without a tool call.
+_block() {   # $1 kind (verify · plan)  $2 reason
+  local kind="$1" reason="$2" sid log last n key
+  sid=${SESSION_ID//[^A-Za-z0-9._-]/}; log="$(orangekit_state_dir)/stop-blocks.${sid:-nosession}"
+  key="$kind $(printf '%s' "$reason" | cksum | awk '{ print $1 }')"
+  # The repeat record is only consulted at a stop **that follows a send-back** (`stop_hook_active`) — the first stop of a new prompt is a new chain, so the record is cleared.
+  # (without telling chains apart, the gate goes silent when the next prompt ends in the same state)
+  [ "$STOP_ACTIVE" = "true" ] || rm -f "$log" 2>/dev/null || true
+  last=$(tail -1 "$log" 2>/dev/null || true)
+  n=$(orangekit_num "$(grep -c "^$kind " "$log" 2>/dev/null || true)")
+  if [ "$last" = "$key" ] || [ "$n" -ge 3 ]; then
+    orangekit_emit_notice "Stop" "$(printf '%s\n\n(Already sent back for the same reason — not blocking any more. What remains is as above)' "$reason")"
+    return 0
+  fi
+  { mkdir -p "$(orangekit_state_dir)" && printf '%s\n' "$key" >> "$log"; } 2>/dev/null || true
+  orangekit_emit_block "Stop" "$reason"
+}
 
 # ── 1. Were any source files changed in this session? ─────────────────
 git rev-parse --git-dir >/dev/null 2>&1 || exit 0
@@ -34,6 +61,20 @@ git rev-parse --git-dir >/dev/null 2>&1 || exit 0
 # out of the difference no matter how much it changed — the gate went silent on the most common path of all, resuming work.
 BASELINE="$(orangekit_state_dir)/session-baseline.txt"
 CURRENT=$(orangekit_worktree_snapshot)
+
+# **Committed** changes of this session are "changed" too. The snapshot difference sees only uncommitted changes, but a flow that commits per slice has a clean tree at the end —
+# measured 2026-12: in a session where 27 subagents wrote hundreds of sources and committed 3 times, this gate did exit 0 here and never reached the
+# verification · plan · screen-comparison verdicts below (2 to 2-f). The baseline is the HEAD SessionStart left (`session-base-head`).
+# With no baseline (before the first commit · an old session) or HEAD unchanged, git is not called any further — a session that did no work costs 0.
+# Other people's commits brought in by pull · rebase get mixed in here, but 1-b filters again by "files this session's transcript touched".
+COMMITTED=""
+_bh=$(cat "$(orangekit_state_dir)/session-base-head" 2>/dev/null || true)
+if [ -n "$_bh" ]; then
+  _hd=$(git rev-parse --verify -q HEAD 2>/dev/null || true)
+  if [ -n "$_hd" ] && [ "$_hd" != "$_bh" ] && git cat-file -e "$_bh^{commit}" 2>/dev/null; then
+    COMMITTED=$(git diff --name-only "$_bh" "$_hd" 2>/dev/null || true)
+  fi
+fi
 
 if [ -z "$CURRENT" ]; then
   CHANGED=""   # a clean tree: both branches below would give "" (the one empty line they see is dropped by the `$( )`)
@@ -45,6 +86,8 @@ elif [ -f "$BASELINE" ]; then
 else
   CHANGED=$(printf '%s\n' "$CURRENT" | orangekit_snapshot_paths | sort -u)
 fi
+
+[ -z "$COMMITTED" ] || CHANGED=$(printf '%s\n%s\n' "$CHANGED" "$COMMITTED" | grep -v '^$' | sort -u)
 
 # Source extensions only (config, docs and markdown excluded)
 # dart is the Flutter app axis — leave it out and a session that only edited .dart passes with no verification
@@ -500,7 +543,12 @@ fi
 _plan_open() {   # stdout: "BOX n" · "SCREEN n" · "SLICE <title>" (a slice with unchecked boxes, at most 6)
   local tfiles
   tfiles=$({ ls "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; }); [ -n "$tfiles" ] || return 0
-  printf '%s\n' "$tfiles" | xargs -I{} cat {} 2>/dev/null | awk '
+  # "Compared" is counted by **evidence**, not by the row's text — the 2nd field of the `conformance.log` that `/design-conformance` (conformance.sh compare)
+  # leaves for each screen (the screen id) must equal that row's id (the first token of the first cell). Measured 2026-12: a run that never compared once
+  # ended with "screen map all done · /completion-review" ticked — writing a date is not a comparison.
+  local _ev; _ev=$(cut -d'|' -f2 "$(orangekit_state_dir)/conformance.log" 2>/dev/null | sort -u || true)
+  printf '%s\n' "$tfiles" | xargs -I{} cat {} 2>/dev/null | ORANGEKIT_CONF_IDS="$_ev" awk '
+    BEGIN { k = split(ENVIRON["ORANGEKIT_CONF_IDS"], e, "\n"); for (i = 1; i <= k; i++) if (e[i] != "") ev[e[i]] = 1 }
     function flush_slice() {   # a finished slice (has checks, none unchecked) of Costly or higher with no dated review record is unreviewed
       if (slice != "" && s_costly && s_box > 0 && s_open == 0 && !s_review) { norev++; if (nr < 6) { nr++; rv[nr] = slice } }
       s_costly = 0; s_box = 0; s_open = 0; s_review = 0
@@ -513,7 +561,10 @@ _plan_open() {   # stdout: "BOX n" · "SCREEN n" · "SLICE <title>" (a slice wit
       if (!hdr) { hdr = 1; next }
       n = split($0, c, "|"); st = c[n - 1]; gsub(/^[ \t*`]+|[ \t*`]+$/, "", st); st = tolower(st)
       if (st ~ /^(제외|excluded|n\/a)/) next
-      if (st ~ /^(구현|완료|done|implemented)/) { if (st !~ /(대조|compared|verified)[^|]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) nocmp++; next }
+      if (st ~ /^(구현|완료|done|implemented)/) {
+        id = c[2]; gsub(/[`*]/, "", id); sub(/^[ \t]+/, "", id); split(id, tk, /[ \t]/); id = tk[1]
+        if (st !~ /(대조|compared|verified)[^|]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ || !(id in ev)) nocmp++
+        next }
       scr++
       next
     }
@@ -534,7 +585,7 @@ if [ "$BUILD_RAN" -eq 1 ] && [ -z "$FR_BLOCK" ]; then
     _po_msg=""; _po_kind=""
     if [ "$_po_box" -gt 0 ] || [ "$_po_scr" -gt 0 ] || [ "$_po_cmp" -gt 0 ] || [ "$_po_rev" -gt 0 ]; then
       _po_kind=open
-      _po_msg=$(printf 'The plan (`dev/active/*/tasks.md`) **still has unfinished items** — Unchecked items: %s · Unfinished screen map rows: %s · Screens marked done with no comparison record: %s · Costly-or-higher slices finished with no review record: %s.\n\n%s%s\n\nIf the work is done, reflect it in the documents now (the checks · the screen row status as `done · compared YYYY-MM-DD` / `excluded: reason` — do the comparison by looking at the side-by-side image from `ui-probe` · on each slice a `Review: <reviewer> YYYY-MM-DD` line). If work remains, continue. If you have to stop now, report what remains and why — stopping again in the same state is not blocked.\n\n(Writing it in the plan is not the same as doing it — the work runs through the last slice.)' \
+      _po_msg=$(printf 'The plan (`dev/active/*/tasks.md`) **still has unfinished items** — Unchecked items: %s · Unfinished screen map rows: %s · Screens marked done with no comparison evidence: %s · Costly-or-higher slices finished with no review record: %s.\n\n%s%s\n\nIf the work is done, reflect it in the documents now (the checks · the screen row status as `done · compared YYYY-MM-DD` / `excluded: reason` — `/design-conformance` makes a side-by-side image for each screen and leaves an evidence line — a row with only a date is not counted as a comparison · on each slice a `Review: <reviewer> YYYY-MM-DD` line). If work remains, continue. If you have to stop now, report what remains and why — stopping again in the same state is not blocked.\n\n(Writing it in the plan is not the same as doing it — the work runs through the last slice.)' \
         "$_po_box" "$_po_scr" "$_po_cmp" "$_po_rev" "$(awk <<<"$_po" '/^SLICE /{ sub(/^SLICE /, ""); print "  - " $0 }')" "$(awk <<<"$_po" '/^UNREVIEWED /{ sub(/^UNREVIEWED /, ""); print "  - Unreviewed: " $0 }')")
     elif ! grep -q 'completion-review' "$(orangekit_state_dir)/skilluse.log" 2>/dev/null; then
       _po_kind=close
@@ -605,7 +656,7 @@ _ui_render_notice() {
 
 if [ "$BUILD_RAN" -eq 1 ] && [ -n "$FR_BLOCK" ]; then
   orangekit_edge "build-gate" "build"
-  orangekit_emit_block "Stop" "$FR_BLOCK"
+  _block plan "$FR_BLOCK"
   exit 0
 fi
 
@@ -635,10 +686,10 @@ MORE=""
 
 orangekit_edge "build-gate" "build"   # block → re-enter build
 if [ -n "${STALE_VERIFY:-}" ]; then
-  orangekit_emit_block "Stop" "$(printf '%s source files changed this session and verification ran, but **the last edit (%s) is after the last verification (%s)** — that edit has never been verified.\n\n%s%s\n\nRun again: %s\n\n(a file edited after the tests ran is an unverified file)' \
+  _block verify "$(printf '%s source files changed this session and verification ran, but **the last edit (%s) is after the last verification (%s)** — that edit has never been verified.\n\n%s%s\n\nRun again: %s\n\n(a file edited after the tests ran is an unverified file)' \
     "$SRC_COUNT" "$EDIT_TS" "$STALE_VERIFY" "$FILES" "$MORE" "$HINT")"
 else
-  orangekit_emit_block "Stop" "$(printf '%s source files changed this session but the build/tests were not run.\n\n%s%s\n\nRun: %s\n\n(written ≠ working — verification is part of the same action)' \
+  _block verify "$(printf '%s source files changed this session but the build/tests were not run.\n\n%s%s\n\nRun: %s\n\n(written ≠ working — verification is part of the same action)' \
     "$SRC_COUNT" "$FILES" "$MORE" "$HINT")"
 fi
 exit 0

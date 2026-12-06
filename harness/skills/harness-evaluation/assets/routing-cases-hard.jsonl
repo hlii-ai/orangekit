@@ -123,3 +123,9 @@
 {"id":"h-orangekit-feedback-2","query":"The orangekit security hook keeps crashing with exit 1 on my git push commands — can you report that upstream to the plugin people?","expect":["orangekit-feedback"],"kind":"pos"}
 {"id":"h-orangekit-feedback-3","query":"Users say the checkout page throws a 500 when the cart is empty. Track the bug down and fix it.","expect":["none"],"kind":"near"}
 {"id":"h-orangekit-feedback-4","query":"Open a GitHub issue in our repo for the flaky login test so the team can pick it up.","expect":["none"],"kind":"near"}
+{"id":"h-design-conformance-1","query":"The home screen is built, but put next to the Figma mockup it looks quite different. Find where it drifted and bring it in line.","expect":["design-conformance"],"kind":"pos"}
+{"id":"h-design-conformance-2","query":"I finished one screen slice. Before closing it, compare the design bundle preview with the real screen and check that no element is missing.","expect":["design-conformance"],"kind":"pos"}
+{"id":"h-design-conformance-3","query":"I think the app barely used the design assets we were given. Check whether the bundle's images and icons actually made it onto the real screens, and fix it.","expect":["design-conformance"],"kind":"pos"}
+{"id":"h-design-conformance-4","query":"Go screen by screen and check that every element in the spec is on the built screen, and conversely that nothing is on it that the spec doesn't have.","expect":["design-conformance"],"kind":"pos"}
+{"id":"h-design-conformance-near-1","query":"There is no reference mockup at all. Decide the screen tone and component style for a booking app first.","expect":["ui-ux-design"],"kind":"near"}
+{"id":"h-design-conformance-near-2","query":"Implementation is all done. Tick the dev/active docs, bring the architecture and API docs up to date, then close out the work.","expect":["completion-review"],"kind":"near"}

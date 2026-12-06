@@ -60,7 +60,7 @@ v3's five hooks are supplied automatically by the plugin, so the project copies 
 | File | Reason for removal |
 | --- | --- |
 | `session-start-validator.sh` | Miscalculated root → integer comparison collapsed. Replaced by `session-brief` |
-| `stop-guard.sh` | Emitted `decision`/`reason`, which Stop does not support → never blocked once. Replaced by `build-gate` |
+| `stop-guard.sh` | Never blocked once. Replaced by `build-gate` |
 | `pre-compact-saver.sh` | PreCompact plain-text stdout never reaches the context → ineffective. Replaced by `handoff` |
 | `post-tool-use-*.sh` (three of them) | Scanned all of `/tmp` on every tool call. The consumer was removed too, so they are pointless |
 | `pre-tool-use-guard.sh` | Did not fire, because the absolute/relative path regexes did not match |

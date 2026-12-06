@@ -13,8 +13,12 @@
 # `--owning <path>…` — not the hook but a lookup mode: prints, one per line, the rule cards and skills the gate would require before the first write to that path.
 # The planning stage (dev-docs-generator) uses it to fill in "Read first" for each slice — it must be the **same judgement** as the gate, so no copy is kept.
 # `--scratch-db new|url|psql|drop|list <name>` — not the hook but the **dedicated path for scratch verification DBs** (see "Scratch-DB path" below).
-# $(< …) reads stdin without a cat exec; unreadable stdin → {} as before
-case "${1:-}" in --owning|--scratch-db) INPUT='{}' ;; *) INPUT=$(< /dev/stdin) 2>/dev/null || INPUT='{}' ;; esac
+# stdin is read **directly from fd 0** — never reopened by path (`/dev/stdin`). Claude Code hands the hook its stdin as a socket, and Linux
+# cannot open a socket by path (ENXIO). `$(< /dev/stdin)` (the fork saving of 3.46.0) only read on macOS; on Linux every call collapsed to `{}`,
+# so the secret · destructive-command · prerequisite-knowledge gates all saw nothing and exited 0 (measured 2026-12: 5 runs, 1,000+ calls, 0 blocks).
+# A call that could not read is not passed silently — below it is recorded as a failure in the heartbeat and the next session brief reports it.
+ORANGEKIT_BLIND=0
+case "${1:-}" in --owning|--scratch-db) INPUT='{}' ;; *) INPUT=$(cat 2>/dev/null) || INPUT=''; [ -n "$INPUT" ] || { INPUT='{}'; ORANGEKIT_BLIND=1; } ;; esac
 # shellcheck source=lib/common.sh
 _OK_PY_LAZY=1   # never runs Python: skip win-compat's Windows python probes on every call
 source "${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/scripts/lib/common.sh"
@@ -27,10 +31,11 @@ orangekit_slashes_v ORANGEKIT_ROOT "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show
 
 # Every field this hook reads, with one jq call (one per field used to cost a fork and an exec each, on every tool call)
 orangekit_fields "$INPUT" TOOL_NAME '.tool_name' FILE_PATH '.tool_input.file_path' CONTENT '.tool_input.content' \
-  NEW_STRING '.tool_input.new_string' F_CMD '.tool_input.command' F_TP '.transcript_path' F_SID '.session_id' F_CWD '.cwd'
+  NEW_STRING '.tool_input.new_string' F_CMD '.tool_input.command' F_TP '.transcript_path' F_SID '.session_id' F_CWD '.cwd' F_AID '.agent_id'
 orangekit_slashes_v FILE_PATH "$FILE_PATH"   # C:\…\a.ts → C:/…/a.ts (Windows)
 # The heartbeat comes right after the field read, which also gives it its timestamp (no `date` exec)
 [ -n "$ORANGEKIT_ROOT" ] && [ "${1:-}" != "--owning" ] && [ "${1:-}" != "--scratch-db" ] && orangekit_heartbeat 0
+[ "$ORANGEKIT_BLIND" = 1 ] && [ -n "$ORANGEKIT_ROOT" ] && orangekit_heartbeat 3 "hook input unreadable — this call judged nothing (the blocking device did not work)"
 
 # Avoid self-reference when this hook itself is being handled (the pattern strings match themselves)
 [[ "$FILE_PATH" =~ security-check\.sh$ ]] && exit 0
@@ -59,8 +64,8 @@ orangekit_slashes_v FILE_PATH "$FILE_PATH"   # C:\…\a.ts → C:/…/a.ts (Wind
 #                    so a card is required for edits to existing files too. A skill is required only for new files
 #   Entered          card: a Read (to the end — not if `limit` is shorter than the card) · `cat` · a Read of a file at that card's path
 #                    (= native load). Skill: a Skill tool call · the user's `/skill` command
-# **Each item blocks only once per session** — a subagent reads in its own transcript, which may not show in the main record,
-# and blocking twice on the same item would loop forever. From the second time it is a notice.
+# **Each item blocks only once — the main session once per session, a subagent once per agent.** Blocking twice on the same item would loop
+# forever. From the second time it is a notice. The verdict uses the caller's own record (a subagent's own transcript — the `agent_id` branch of `_knowledge_gate`).
 # **Undecidable** (no transcript · jq · root) does not block and only emits a notice (harness-change "three states").
 # Known limit — a file written by a script (python · node) has a target that cannot be read from the command, so it is not caught.
 _globs_ere() {   # stdin: one glob per line → ERE `^(…|…)$` (empty string if none)
@@ -80,7 +85,7 @@ _session_reads() {   # $1 transcript → since the last compaction, "R<TAB>path<
   # The old pass exited with jq's status, and this hook died with it, when the last transcript line made the program fail
   # (an unreadable transcript: 2); that status is kept so the verdict stays the same.
   local m c kc kv
-  orangekit_transcript_index "$1" "$F_SID" || return
+  orangekit_transcript_index "$1" "${KG_TI_SID:-$F_SID}" || return
   awk 'substr($0, 1, 2) == "K\t" { l = substr($0, 3); if (l == "C") { n = 0; next } a[++n] = l }
        END { for (i = 1; i <= n; i++) print a[i] }' "$ORANGEKIT_TI"
   IFS=' ' read -r m c kc kv _ < "$ORANGEKIT_TI" || true
@@ -270,6 +275,15 @@ _knowledge_gate() {   # $1 project-relative path  $2 1=new file 0=existing  → 
   [ ${#names[@]} -gt 0 ] || return 0
   local tp sid state list
   tp=$F_TP; _clean_sid sid "$F_SID"
+  # A call inside a subagent (`agent_id` — common hook input in the official docs) is judged by **that agent's** record and blocks once for that agent.
+  # Before, both the verdict and the "only once" were per session: the main record has none of a subagent's Reads, so it always read "not read",
+  # and in parallel slices only the first agent was blocked while the rest passed with a notice — most agents writing screens wrote them without
+  # that path's card (measured 2026-12: UI card loaded 1/27). The agent record is `<main transcript dir>/<session_id>/subagents/agent-<agent_id>.jsonl`
+  # (platform-contract §6) and the index cache key is the same as build-gate 1-c. If the file is not there yet, the undecidable branch below takes it (notice, no block).
+  if [ -n "${F_AID:-}" ]; then
+    local _aid; _clean_sid _aid "$F_AID"
+    tp="$(dirname "$F_TP")/$F_SID/subagents/agent-$_aid.jsonl"; sid="$sid.agent-$_aid"; KG_TI_SID="$sid"
+  fi
   # Undecidable — no transcript · no jq · or the time budget is spent (an advisory gate must not run the hook into its 15 s timeout)
   if [ -z "$tp" ] || [ ! -f "$tp" ] || ! command -v jq >/dev/null 2>&1 || [ "$SECONDS" -ge "$KG_DEADLINE" ]; then
     list=$(for i in "${!names[@]}"; do [ "${kinds[$i]}" = card ] && printf '  - Read .claude/rules/%s\n' "${names[$i]}" || printf '  - skill /%s\n' "${names[$i]}"; done)
@@ -320,7 +334,7 @@ $list"
       else printf '  - Call with the Skill tool: /%s\n' "${names[$i]}" >&2; fi
     done
     printf '\nA rule card loads only when a file is *read*, and a skill applies only when it is *called* — writing from judgement in your head alone skips both.\n' >&2
-    printf 'Load the items above, then redo this work to that standard. (Each item stops you only once per session)\n' >&2
+    printf 'Load the items above, then redo this work to that standard. (Each item stops you only once)\n' >&2
     printf 'To avoid this stop next time: read the cards listed under "Read first" in the plan (tasks.md) slice when you start the slice.\n' >&2
     exit 2
   fi

@@ -1,0 +1,113 @@
+---
+name: design-conformance
+description: Compares each implemented screen side by side with the design you were given (the Figma bundle preview) and the planning documents, fixes what is out of line, audits whether the design assets were actually used, and leaves comparison evidence. Use in a project that has a design bundle or planning documents, right after building or changing a screen, before closing a slice, and for "it doesn't match the Figma", "match the design", "compare the screens", "you didn't use the assets". For setting a direction when there is no design use /ui-ux-design; for extracting a bundle from Figma use /figma-asset-extractor; for wrapping up the documents of finished work use /completion-review.
+---
+
+# Design Conformance
+
+**Drawn != the same as the design.** Tests and browser scenarios check whether a screen *works*; this skill checks whether the screen is
+*what the received design and plan say*. The standard is the input the project received — the bundle's screen documents and preview PNGs,
+and the screen elements in the PRD and planning documents. Do not "fix" what is not in the input to suit your taste.
+
+Copy this checklist into your response to show progress:
+
+```
+- [ ] 1 Confirm the inputs (bundle · screen map table · planning documents)
+- [ ] 2 Comparison plan — conformance.sh plan
+- [ ] 3 For each screen: bring it up → compare → open the composite PNG → fix → compare again → update the table
+- [ ] 4 Asset audit — conformance.sh assets
+- [ ] 5 Planned-element comparison
+- [ ] 6 Status and report — conformance.sh status
+```
+
+## 1. Confirm the inputs — which path is this
+
+| Inputs you have | What to do |
+| --- | --- |
+| A design bundle (`manifest.json` · `screens/**.md` · `assets/screens/*.png`) + the tasks.md "Screen map" table | all of 2–6 |
+| A bundle but no "Screen map" table | make the table first — the tasks.md template of `/dev-docs-generator`. Comparing without a table leaves no record of what was not looked at |
+| Only planning documents or a PRD, no bundle | skip 2–4 and do only 5 (planned-element comparison) |
+| Neither | not this skill's job — to set a direction use `/ui-ux-design` |
+
+The default bundle location is `dev/docs/design/figma/*/`. If you received it somewhere else, pass `--bundle <directory>` to every command.
+
+## 2. Comparison plan
+
+```bash
+bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" plan
+```
+
+It lists the rows that are not excluded and have no comparison evidence, with the preview PNG path. If you are closing a single slice, only that slice's
+rows are the target; if you are closing the whole work, all of them are. Run the script (no need to read it) — options are in `--help`.
+
+## 3. For each screen — compare → fix → compare again
+
+Bring the app up with the built-in `/run` (this skill does not start a server). Then, one screen at a time:
+
+```bash
+bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" compare --screen <screen id> --url <that screen's URL>
+```
+
+`<screen id>` is exactly the first token of the table's first cell (e.g. `376:9168`). The script composes the implementation screenshot and the preview into one
+image and leaves an evidence line. **Open the composite PNG yourself with the Read tool** — the script does not judge
+(a pixel diff only breeds false positives from data and font differences). Keep the screen document (`screens/**.md`) beside it and write down the differences:
+
+| What to look for | What it usually looks like |
+| --- | --- |
+| Missing element | a section · card · badge · background of the design is not on the screen |
+| Extra element | a section or button is on the screen that is in neither the design nor the plan |
+| Wrong picture | a placeholder · emoji · a different asset, a whole sheet where a crop belongs |
+| Hidden · cut off | a card covered by a fixed bar, text that overflows and is cut |
+| Layout | a big difference in section order · alignment · overlap (a card over a background) · spacing |
+
+**Fix the differences, then compare again with the same command.** When no difference is left, change that row of the table to `done · compared YYYY-MM-DD`.
+A difference you leave on purpose is written `missing elements: <what> — <reason>`, and a screen you will not build `excluded: <reason>`.
+The canonical notation is `.claude/rules/ui-design.md` §0.
+
+- A difference that comes from data (names · numbers · dates) is not a difference. Look at structure · pictures · layout
+- A state a URL cannot reach (a sheet · a modal · mid-animation) is left as a screenshot taken after you produce that state:
+  `compare --screen <id> --shot <screenshot.png>` — there is no composite, so open the two PNGs separately
+- If `compare` cannot judge (exit 2 — no node · playwright, connection failed), no evidence is left. That row has not been
+  compared: do not write "compared" in the table and report it as undecidable
+- If differences remain after fixing the same screen 3 times, stop and write the remaining differences in the table and the report
+
+## 4. Asset audit
+
+```bash
+bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" assets
+```
+
+Among the assets the documents of screens marked implemented point at (`image` · `image-crop` · icons), it lists those that are nowhere in the app source,
+and those where the original sheet went in where a crop belongs. Fix the result — **copy the asset from the bundle into the app** and use it in that place
+(do not reference the input bundle path directly). Go back to 3 and compare the fixed screen again.
+If it cannot find the source directory, pass `--src <directory>`.
+
+## 5. Planned-element comparison
+
+Look at what the bundle cannot see — the elements and behavior the PRD and planning documents require of a screen. For each screen (or slice):
+
+1. Pull that screen's elements out of the PRD and planning documents (displayed items · buttons · states: empty · error · loading · no permission)
+2. Find them one by one in the implemented screen — if absent, "missing element"; if present but in neither plan nor design, "extra element"
+3. When the plan and the design differ from each other, do not choose — write the two side by side and report it (the decision belongs to the user · the PO)
+
+Implement the missing elements, and leave what you decided not to implement in the table and the report with the reason.
+
+## 6. Status and report
+
+```bash
+bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" status            # when closing a slice
+bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" status --closing  # when closing the whole work — unfinished rows are defects too
+```
+
+"Closed as done with no evidence" must be 0. The end-of-turn gate · the reviewer · `/completion-review` use the same verdict —
+a row where only a date was written in the table and `compare` was never run is counted as not compared.
+
+In the report write only what was actually done: screens compared / screens remaining, differences fixed, differences left and why, rows that were undecidable.
+
+**A limit or a cost is not a reason to skip a row.** If a usage limit or time kept you from finishing, do not close the table as `done`;
+leave the remaining rows as they are and report "N screens not compared" — an uncompared screen that looks closed is the most expensive defect.
+
+## The evidence line
+
+`conformance.sh compare` leaves one line per comparison in `.claude/.orangekit/conformance.log`:
+`time|screen id|URL|preview|composite PNG|ui-probe exit code`. Do not write this file by hand — it is evidence only if it is the trace of a run.

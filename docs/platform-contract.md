@@ -166,7 +166,7 @@ checked: 2026-08-24 · source: https://code.claude.com/docs/en/hooks
 | --- | --- | --- |
 | `SessionStart` | no | **plain stdout becomes context** |
 | `PreToolUse` | yes (exit 2) | `hookSpecificOutput.additionalContext` |
-| `Stop` / `SubagentStop` | yes | **`decision` and `reason` unsupported.** Use `continue` · `systemMessage` · `additionalContext` |
+| `Stop` / `SubagentStop` | yes | **Block = `decision:"block"` + `reason`** (or stderr with exit 2) — the model receives the reason and keeps working. `continue:false` is not a block but an **end** (§5.4) |
 | `PreCompact` | yes (exit 2) | **plain stdout does not enter the context** → JSON required |
 | `SessionEnd` | no | plain stdout is a debug log line |
 | `PostToolUse` | — | JSON |
@@ -192,6 +192,49 @@ checked: 2026-08-26 · source: https://code.claude.com/docs/en/hooks
 >
 > **A gap in instrumentation has the same shape as a dead hook.** What separates them is "was there an
 > opportunity for the event to occur?", and that is answered by **the firing condition**, not by the log.
+
+### 5.4 A Stop "block" is a send-back — `continue:false` is an end
+
+checked: 2026-12-06 · source: https://code.claude.com/docs/en/hooks (§JSON output · §Stop decision control · §Stop input) + measurement
+
+| output | what happens | who receives the message |
+| --- | --- | --- |
+| `{"decision":"block","reason":…}` · exit 2 (stderr) | Claude cannot stop and **keeps working** | **the model** (`reason`) |
+| `{"continue":false,"systemMessage":…}` | Claude **stops processing entirely** | the user only (`systemMessage` is a warning display) |
+| `hookSpecificOutput.additionalContext` | the conversation continues (feedback, not an error) | the model |
+
+> Measured (2026-12-06 · `claude -p`, two projects differing only in the Stop hook, prompt "Reply with exactly: hello"):
+> `continue:false + systemMessage` → ended after 1 turn, the model never saw the message. `decision:block + reason` → the model received the reason and carried out the instruction on turn 2.
+>
+> **The previous edition of this file (checked 2026-08-24) said "Stop does not support decision · reason", and on that premise every block in `build-gate`
+> was `continue:false`.** The wording was "send back once", but the actual behavior was "end the session on the spot" — in a conversation someone is watching,
+> the user read the message and gave the instruction again, which hid it; in a run nobody watches (headless · agent teams) the remaining work simply stayed undone.
+
+- `stop_hook_active` means "already continuing because of a Stop hook". The platform cuts it off at 8 in a row (reset by a tool call) (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`).
+  Bailing out on this field alone allows one block per prompt — the repeat cap is applied per reason (`build-gate.sh` `_block`).
+- The Stop input's `background_tasks` (work in progress only · `type`: `shell` · `subagent` · `workflow` · `teammate` …) separates **"the end" from "a stop while waiting for delegated work"**.
+  An orchestrator launches subagents and stops many times — judging those stops would have the main session touching the subagents' files.
+- The hook input's `agent_id` · `agent_type` exist **only for a call inside a subagent** (common to PreToolUse · PostToolUse). They are the key of the per-subagent verdict.
+- `SubagentStart` cannot block and puts `additionalContext` ahead of that agent's first prompt (the input carries no prompt).
+
+### 5.5 Hook stdin is a socket — do not reopen it by path
+
+checked: 2026-12-06 · source: measurement (not described in the official docs)
+
+Claude Code (Node) gives the hook process a **socket** as stdin (`stat -L /proc/self/fd/0` → socket). Linux **cannot open a socket by the path** `/dev/stdin` ·
+`/proc/self/fd/0` (ENXIO: `No such device or address`). macOS opens it because `/dev/fd/N` duplicates the fd.
+
+| how it reads | macOS | Linux |
+| --- | --- | --- |
+| `$(cat)` · `read` (directly from fd 0) | reads | reads |
+| `$(< /dev/stdin)` (path reopen) | reads | **fails → empty input** |
+
+> 3.46.0 changed the `$(cat)` of the two blocking hooks (`security-check` · `build-gate`) to `$(< /dev/stdin)` to save one fork. The failure was folded by
+> `2>/dev/null || INPUT='{}'` and so was **silent** — on Linux (containers · CI · WSL) the secret · destructive-command · prior-knowledge ·
+> stop gates of 3.46.0~3.50.0 exited 0 on empty input on every call (1,000+ calls over 5 benchmark runs · 0 blocks). The self-check ran on macOS and passed, and the heartbeat recorded
+> only "the hook ran", so the briefing read "hooks 5/5 healthy". **The largest case of alive != working.**
+> Now ⓐ it reads from fd 0, ⓑ a call that could not read is recorded in the heartbeat as a failure (code 3) and reported by the next briefing, and ⓒ `doctor --fast` looks at path reopens and
+> `--consumer` at socket-stdin injection.
 
 ### 5.3 timeout — the default and the fate of exceeding it
 

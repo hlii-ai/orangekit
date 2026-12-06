@@ -4,8 +4,9 @@ paths:
   - "**/*.{css,scss}"
   - "**/app/**/page.{tsx,jsx}"
   - "**/app/**/layout.{tsx,jsx}"
+  - "**/{pages,screens,views,features,routes}/**/*.{tsx,jsx,vue,svelte}"
 ---
-<!-- orangekit-rule-version: 3.50.0 -->
+<!-- orangekit-rule-version: 3.51.0 -->
 <!--
   Why paths was narrowed. `**/*.{tsx,jsx,vue,svelte}` is **nearly every frontend file**
   in React·Next, so this card came in on every edit, including ones with nothing to do with deciding
@@ -17,6 +18,11 @@ paths:
   direction gets decided. Greenfield (a brand-new first screen) is the spot paths, which matches at read time,
   never covered, and there the hook's summons (Write + new + a UI extension) covers precisely. Together the two
   keep the reach, and only the blanket load of every ordinary component·utility tsx whose direction is already settled was dropped.
+  The `app/**/page` in ⓒ is only the screen-file spot of Next.js. In stacks that put screens under `pages/` · `screens/` · `views/` ·
+  `features/` · `routes/` (Vite + React Router · React Native · Vue · SvelteKit) the screen files matched none of this card's paths —
+  measured 2026-12: in a project whose screens lived in `features/*/XPage.tsx`, only 1 of 27 implementation subagents received this card,
+  and §0 (the bundle comparison) reached nobody. So five screen-level directories were added. This is not a return to the blanket
+  (`**/*.tsx`) — utilities · hooks · api are still left out.
 -->
 
 # UI Design Judgement Card
@@ -44,7 +50,7 @@ The bundle README told both to "never hardcode tokens, use them by name" and **w
 | Typeface | **Load the token's font family as a web font** and make it the first value of `font-family`. A system font is only the fallback | Same check — a token font with no declaration in the code is a defect · a font that fails to load in `ui-probe` is a defect |
 | Icons · images | Use the bundle's `assets/icons` (or the Iconify name) and `assets/images` as they are. Do not substitute emoji, text glyphs or placeholders. If the bundle provides cropped pieces (`assets/images/crops/`), **use those pieces** — where the design shows a piece of a sheet, do not draw the whole sheet | A broken image or a **wrongly placed image** (distorted · a whole sheet in a small box) in `ui-probe` is a defect · an upscaled raster or an excessive crop is a WARN |
 | Screens | One route per `screens/**.md` (or MASTER `pages/`). In the **"## Screen map" table** of `dev/active/<slug>/tasks.md` write screen id ↔ route · component ↔ status, and mark screens you will not build `excluded: reason` | Same check — a bundle screen missing from the table is a defect. If the table itself is missing, the end-of-turn gate blocks |
-| Elements inside a screen | Assemble every section and instance of the screen document in place (do not defer elements such as a check-in, a podium or a badge to "later"). For every screen, **look at the implementation side by side with the preview PNG** — `ui-probe --url <screen> --compare <preview.png>` composes one image (the machine), and **the model opens that PNG itself** (the judgement). No pixel diff: data and fonts differ and it only breeds false positives. What to look for with your eyes: missing elements · wrong, placeholder or whole-sheet images · hidden or cut-off content · elements the design does not have · wrongly chosen icons | **A screen map `Status` becomes `done · compared YYYY-MM-DD` only once a comparison record exists.** Without a record, write the missing elements instead of `done`. Nobody looks at the composite on their own — hand the composite PNG paths as a brief to the reviewer (the design lens of `orangekit-reviewer`) to have them read |
+| Elements inside a screen | Assemble every section and instance of the screen document in place (do not defer elements such as a check-in, a podium or a badge to "later"). For every screen, **look at the implementation side by side with the preview PNG** — `/design-conformance` is that procedure: the script composes one image with `ui-probe --compare` and leaves an **evidence line** (the machine), and **the model opens that PNG itself** (the judgement). No pixel diff: data and fonts differ and it only breeds false positives. What to look for with your eyes: missing elements · wrong, placeholder or whole-sheet images · hidden or cut-off content · elements the design does not have · wrongly chosen icons | **A screen map `Status` becomes `done · compared YYYY-MM-DD` only once a comparison record exists** — the record is both the text in the table and the evidence line `conformance.sh compare` left (a row with only a date is counted as not compared). Without a record, write the missing elements instead of `done`. Nobody looks at the composite on their own — hand the composite PNG paths as a brief to the reviewer (the design lens of `orangekit-reviewer`) to have them read |
 | Where assets live | The assets the app uses (images · icons · fonts) are **committed inside the app** (`public/` · `assets/` and the like). The input bundle may not exist in another environment (CI · another teammate · a deployment build), and an app that references the bundle path loses its images there. The bundle is the original you copy from | With the input bundle directory removed, **the build succeeds** and `ui-probe` broken images are 0 |
 | Fixed bars | If there is a bottom nav or a fixed header, leave **bar height + safe-area** padding at the end of the scroll area | `ui-probe` element hidden behind a fixed bar (WARN — must be 0 to finish) |
 | Verification environment | Look at it under the runtime conditions the product declares. If the verification host is http, **the runner** treats it as a secure origin (`ui-probe --insecure-origin-ok`) — no verification bypass goes into product code | §6 |

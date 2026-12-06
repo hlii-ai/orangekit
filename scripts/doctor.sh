@@ -422,19 +422,34 @@ run_fast() {
   if [ ! -f "$hooks_json" ]; then
     bad "hooks/hooks.json missing"
   else
-    # Does a script registered on the Stop event write decision/reason?
+    # A Stop hook block must be a **send-back** (`decision:"block"` + `reason` — the model receives the reason and keeps working).
+    # `continue:false` means "stop processing entirely" and `systemMessage` is shown only to the user — calling that a "block" ends the
+    # session on the spot in a run nobody watches (up to 3.50.0 this check was backwards: it treated decision as unsupported.
+    # Official docs hooks §Stop decision control · the 2026-12-06 measurement is in docs/platform-contract.md §5).
     local stop_scripts
     stop_scripts=$(command -v jq >/dev/null 2>&1 && jq -r '.hooks.Stop[]?.hooks[]?.command // empty' "$hooks_json" 2>/dev/null | grep -oE '[a-z-]+\.sh' || true)
     local viol=0
-    for s in $stop_scripts; do
-      [ -f "scripts/$s" ] || continue
-      if { code_lines "scripts/$s" || true; } | grep -qE '"(decision|reason)"[[:space:]]*:'; then
-        bad "Stop hook '$s' uses unsupported fields (decision/reason)" \
-            "Stop supports only additionalContext/continue/systemMessage. This output is silently ignored"
+    for s in $stop_scripts scripts/lib/common.sh; do
+      s=${s#scripts/}; [ -f "scripts/$s" ] || continue
+      if { code_lines "scripts/$s" || true; } | grep -qE 'continue"?[[:space:]]*:[[:space:]]*false'; then
+        bad "Stop hook '$s' blocks with continue:false" \
+            "continue:false ends the session — to send the model back use decision:\"block\" + reason"
         viol=$((viol+1))
       fi
     done
-    [ "$viol" -eq 0 ] && [ -n "$stop_scripts" ] && ok "Stop hook output spec conformant"
+    [ "$viol" -eq 0 ] && [ -n "$stop_scripts" ] && ok "Stop hook output spec conformant (block = decision:block)"
+
+    # Hooks read stdin from fd 0 — reopening it by the `/dev/stdin` path cannot read a socket stdin on Linux, so the hook runs on empty input
+    # (3.46.0~3.50.0: both blocking hooks passed blind on every call on Linux · the macOS self-check passed). Only code lines, not comments, are looked at.
+    local sv=0 hs
+    for hs in $(jq -r '[.hooks|to_entries[].value[]?.hooks[]?.command | capture("(?<f>[a-z0-9-]+\\.sh)").f] | unique | .[]' "$hooks_json" 2>/dev/null || true); do
+      [ -f "scripts/$hs" ] || continue
+      if { code_lines "scripts/$hs" || true; } | grep -qE '/dev/(stdin|fd/0)|/proc/self/fd/0'; then
+        bad "hook '$hs' reopens stdin by path" "on Linux a socket stdin cannot be opened by path (ENXIO) — read from fd 0 with \$(cat)"
+        sv=$((sv+1))
+      fi
+    done
+    [ "$sv" -eq 0 ] && ok "hook stdin reads — no path reopen"
 
     # For PreCompact, plain stdout does not become context
     local pc_scripts
@@ -1755,8 +1770,8 @@ run_self_test() {
       case "$event" in
         Stop|SubagentStop|PreCompact|SessionEnd)
           if printf '%s' "$out" | jq -e . >/dev/null 2>&1; then
-            if printf '%s' "$out" | jq -e 'has("decision") or has("reason")' >/dev/null 2>&1; then
-              bad "$(basename "$f") [$event]: unsupported field in the output"; continue
+            if printf '%s' "$out" | jq -e '.continue == false' >/dev/null 2>&1; then
+              bad "$(basename "$f") [$event]: continue:false output (ends the session — a block is decision:block)"; continue
             fi
           else
             bad "$(basename "$f") [$event]: plain-text output (this event requires JSON)"; continue
@@ -3204,8 +3219,8 @@ run_consumer() {
         bash "$cache/scripts/build-gate.sh" 2>/dev/null) || code=$?
   if [ "$code" -ne 0 ]; then
     bad "build-gate: exit $code with no transcript" "an undecidable verdict was folded into a block — a false positive makes hooks get turned off"
-  elif printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
-    bad "build-gate: undecidable yet continue:false" "it must not block"
+  elif printf '%s' "$out" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
+    bad "build-gate: undecidable yet blocked (decision:block)" "it must not block"
   else
     ok "build-gate: undecidable → no block"
   fi
@@ -3258,7 +3273,7 @@ run_consumer() {
     warn "UI notice unverified — no jq" "an undecidable verdict is not folded into a pass"
   elif [ "$code" -ne 0 ]; then
     bad "build-gate: exit $code on the UI notice path" "a notice must not change the exit code"
-  elif printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+  elif printf '%s' "$out" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
     bad "build-gate: the UI notice went out as a block" "a false-positive block makes the user turn the hook off"
   elif printf '%s' "$out" | grep -q 'no trace that the render was checked'; then
     ok "build-gate: UI change + build only → notice raised, no block"
@@ -3292,7 +3307,7 @@ run_consumer() {
             bash "$cache/scripts/build-gate.sh" 2>/dev/null) || code=$?
     if ! command -v jq >/dev/null 2>&1; then
       warn "verification-command recognition unverified — no jq" "an undecidable verdict is not folded into a pass"; break
-    elif printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+    elif printf '%s' "$out" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
       [ "$vwant" = "block" ] && ok "build-gate: '$vcmd' → not an execution → blocked" \
         || bad "build-gate: '$vcmd' was not recognized as an execution → blocked" "a false positive that blocks a session which ran the prescribed verification command — it makes hooks get turned off"
     else
@@ -3319,7 +3334,7 @@ run_consumer() {
       out=$(printf '{"stop_hook_active":false,"transcript_path":"%s"}' "$vt" \
             | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" \
               bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
-      if printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+      if printf '%s' "$out" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         if [ "$vwant" = "block" ]; then
           printf '%s' "$out" | grep -q 'verify\.sh' && ok "build-gate: only a mention of verify (echo) → blocked, guidance is the verify command" \
             || bad "build-gate: blocked a verify mention but the guidance lacks the verify command" "when config has verify, that must be the guidance"
@@ -3346,7 +3361,7 @@ run_consumer() {
           | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" \
             bash "$cache/scripts/build-gate.sh" 2>/dev/null) || code=$?
     if [ "$code" -ne 0 ]; then bad "build-gate: exit $code on the tests-unchanged notice path" "a notice must not change the exit code"
-    elif printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then bad "build-gate: the tests-unchanged notice went out as a block" "a false-positive block makes the user turn the hook off"
+    elif printf '%s' "$out" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then bad "build-gate: the tests-unchanged notice went out as a block" "a false-positive block makes the user turn the hook off"
     elif printf '%s' "$out" | grep -q 'not a single test file changed'; then ok "build-gate: source change + verification + no test change → notice, no block"
     else bad "build-gate: the tests-unchanged notice did not appear" "a session with a behavior change and no test ends silently"; fi
     # A session in which a test file changed too — must stay silent
@@ -3394,7 +3409,7 @@ run_consumer() {
       printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
       gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"%s"}' "$vt" "$gsid" \
              | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
-      if printf '%s' "$gout" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+      if printf '%s' "$gout" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         if [ "$gwant" = block ]; then
           printf '%s' "$gout" | grep -q -- "$gneed" && ok "build-gate: $glabel → blocked (reason matches)" \
             || bad "build-gate: $glabel → blocked, but the reason differs" "it only proves anything if it blocks for the intended reason: '$gneed'"
@@ -3405,6 +3420,61 @@ run_consumer() {
       fi
       rm -rf "$tmp/$gsid"
     done
+    # ⓑ-2 Committed edits · waiting · repeats — 3.51.0 (measured 2026-12: in a session that committed per slice the tree was clean so the gate bailed out at step 1,
+    #      the "block" was continue:false so it could not send the model back, and the hook could not read its input on Linux — all three are proved here)
+    local gbase gh0
+    git -C "$up" rev-parse --verify -q HEAD >/dev/null 2>&1 || git -C "$up" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base >/dev/null 2>&1 || true
+    gh0=$(git -C "$up" rev-parse --verify -q HEAD 2>/dev/null || true)
+    if [ -n "$gh0" ]; then
+      for gcase in "committed edit, no verification|g7|block|were not run|base|false|[]" \
+                   "committed edit but no session base HEAD (no baseline)|g8|pass||nobase|false|[]" \
+                   "stop while a delegated subagent is running|g9|pass||base|false|[{\"id\":\"t1\",\"type\":\"subagent\",\"status\":\"running\"}]" \
+                   "stop with only a left-running shell task|g10|block|were not run|base|false|[{\"id\":\"t2\",\"type\":\"shell\",\"status\":\"running\"}]"; do
+        IFS='|' read -r glabel gsid gwant gneed gbase gact gbg <<< "$gcase"
+        gline 1 "$(gE)" > "$vt"
+        printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+        git -C "$up" add -A >/dev/null 2>&1; git -C "$up" -c user.name=t -c user.email=t@t commit -q -m "slice $gsid" >/dev/null 2>&1 || true
+        mkdir -p "$up/.claude/.orangekit"
+        if [ "$gbase" = base ]; then printf '%s\n' "$gh0" > "$up/.claude/.orangekit/session-base-head"; else rm -f "$up/.claude/.orangekit/session-base-head"; fi
+        [ -z "$(git -C "$up" status --porcelain -- src 2>/dev/null)" ] || { bad "build-gate: $glabel — the fixture was not committed" "this proof only holds with a clean tree"; continue; }
+        gout=$(printf '{"stop_hook_active":%s,"transcript_path":"%s","session_id":"%s","background_tasks":%s}' "$gact" "$vt" "$gsid" "$gbg" \
+               | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+        if printf '%s' "$gout" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
+          if [ "$gwant" = block ]; then
+            printf '%s' "$gout" | grep -q -- "$gneed" && ok "build-gate: $glabel → blocked (reason matches)" \
+              || bad "build-gate: $glabel → blocked, but the reason differs" "it only proves anything if it blocks for the intended reason: '$gneed'"
+          else bad "build-gate: $glabel → blocked (false positive)" "blocking a waiting orchestrator or a session with no baseline turns the hook off"; fi
+        else
+          [ "$gwant" = pass ] && ok "build-gate: $glabel → passes" \
+            || bad "build-gate: $glabel → passed (miss)" "it cannot see a session that committed and finished — the 0 blocks of the 2026-12 runs"
+        fi
+      done
+      # Stopping again with nothing changed after a send-back is lowered to a notice (no endless loop). The first stop of a new prompt blocks again
+      gline 1 "$(gE)" > "$vt"; printf '%s\n' "$gh0" > "$up/.claude/.orangekit/session-base-head"; local g1o g2o g3o
+      g1o=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g11"}' "$vt" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      g2o=$(printf '{"stop_hook_active":true,"transcript_path":"%s","session_id":"g11"}' "$vt" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      g3o=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g11"}' "$vt" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if printf '%s' "$g1o" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' \
+         && ! printf '%s' "$g2o" | grep -q '"decision"' && printf '%s' "$g2o" | grep -q 'systemMessage' \
+         && printf '%s' "$g3o" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
+        ok "build-gate: sent back → a continued stop with the same reason is a notice → a new prompt blocks again"
+      else bad "build-gate: the repeat-block cap is off" "1st must be block · a continued stop with the same reason a notice · a new chain a block"; fi
+      if printf '%s' "$g1o" | jq -e '.continue == false' >/dev/null 2>&1; then bad "build-gate: the block is continue:false" "that ends the session — it cannot send the model back"; fi
+      rm -f "$up/.claude/.orangekit/session-base-head" "$up"/.claude/.orangekit/stop-blocks.*
+    fi
+    # The hook reads its input even when stdin is a **socket** — Claude Code launches hooks with a socket stdin. Linux cannot open a socket by the /dev/stdin path, so
+    # the two blocking hooks of 3.46.0~3.50.0 ran on empty input on every call. macOS allows the path reopen, so this case catches the old code only on Linux
+    # (the static check "hook stdin reads" sees the same thing on both OSes).
+    if command -v python3 >/dev/null 2>&1; then
+      gline 1 "$(gE)" > "$vt"; printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+      gout=$(GIN="$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g12"}' "$vt")" CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" \
+        python3 -c 'import os,socket,subprocess,sys
+a,b=socket.socketpair(); p=subprocess.Popen(["bash",sys.argv[1]],stdin=b,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL); b.close()
+a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.write(p.communicate()[0].decode())' "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if printf '%s' "$gout" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then ok "build-gate: reads and judges input delivered on a socket stdin"
+      else bad "build-gate: could not read socket stdin input" "the stdin Claude Code provides is a socket — if it cannot be read, every verdict passes on empty input"; fi
+      git -C "$up" checkout -q -- src/Card.tsx 2>/dev/null || true
+    fi
     # ⓒ FR scope gate — put a PRD and tasks.md in the working tree
     mkdir -p "$up/dev/active/feat" "$up/dev/docs/prd"
     printf '# PRD\n\n| ID | Requirement |\n| --- | --- |\n| FR-1 | a |\n| FR-2 | b |\n| FR-3 | c |\n| FR-201~284 | a group in the overview — not a definition |\n\n## FR-4\n' > "$up/dev/docs/prd/prd-x.md"
@@ -3423,7 +3493,7 @@ run_consumer() {
       printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
       gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g7"}' "$vt" \
              | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
-      if printf '%s' "$gout" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+      if printf '%s' "$gout" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         if [ "$gwant" = block ]; then
           printf '%s' "$gout" | grep -q -- "$gneed" && ok "build-gate: FR gate — $glabel → blocked (reason matches)" \
             || bad "build-gate: FR gate — $glabel → blocked, but the reason differs" "the message must contain '$gneed'"
@@ -3441,7 +3511,7 @@ run_consumer() {
       case "$glabel" in
         "FR table missing") printf '# Tasks\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
         "screen map missing") printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
-        "both tables present") printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        "both tables present") mkdir -p "$up/.claude/.orangekit"; printf '2026-12-05T00:00:00Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log"; printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
       esac
       # A case with both tables and every item done passes only if the closing trace (/completion-review) is there too — the 3.50.0 unfinished-close gate
       rm -f "$up/.claude/.orangekit/closure-seen"; mkdir -p "$up/.claude/.orangekit"; printf '2026-12-05T00:00:00Z|orangekit-product:completion-review\n' > "$up/.claude/.orangekit/skilluse.log"
@@ -3449,7 +3519,7 @@ run_consumer() {
       printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
       gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g8"}' "$vt" \
              | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
-      if printf '%s' "$gout" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+      if printf '%s' "$gout" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         if [ "$gwant" = block ]; then
           printf '%s' "$gout" | grep -q -- "$gneed" && ok "build-gate: missing tables — $glabel → blocked (reason matches)" \
             || bad "build-gate: missing tables — $glabel → blocked, but the reason differs" "the message must contain '$gneed'"
@@ -3462,7 +3532,10 @@ run_consumer() {
     # (e) Unfinished close — leaving items in the plan sends the turn back once, and stopping again in the same state passes (3.50.0: "done" at 0/28 checked · 381 screen rows not started)
     #    Closing — if every item is done but there is no /completion-review trace it is sent back once, and with the trace it passes
     local ghead; ghead='# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n'
-    for gcase in "unchecked items|block|Unchecked items: 2" "stopping again in the same state|pass|" "screen row todo|block|Unfinished screen map rows: 1" "done without a comparison record|block|Screens marked done with no comparison record: 1" \
+    # Comparison is counted by evidence (the screen id in conformance.log) — the "done · compared <date>" rows in the cases below are closed because of this line
+    mkdir -p "$up/.claude/.orangekit"; printf '2026-12-05T00:00:00Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log"
+    for gcase in "unchecked items|block|Unchecked items: 2" "stopping again in the same state|pass|" "screen row todo|block|Unfinished screen map rows: 1" "done without a comparison record|block|Screens marked done with no comparison evidence: 1" \
+                 "dated but no comparison evidence|block|Screens marked done with no comparison evidence: 1" "evidence belongs to another screen (same id prefix only)|block|Screens marked done with no comparison evidence: 1" \
                  "Costly slice with no review record|block|Unreviewed: S2 Payment" "all done but not closed|block|the work was not closed" "closing trace present|pass|"; do
       IFS='|' read -r glabel gwant gneed <<< "$gcase"
       case "$glabel" in
@@ -3471,7 +3544,11 @@ run_consumer() {
         "stopping again in the same state") : ;;
         "screen row todo") printf "${ghead}"'| 1:1 Home | /home | todo |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
         "done without a comparison record") printf "${ghead}"'| 1:1 Home | /home | done |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
-        "Costly slice with no review record") printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1 Login\n- Reversibility class: Irreversible\n- Completion evidence: t · Review: orangekit-reviewer 2026-12-05\n- [x] a\n\n### S2 Payment\n- Reversibility class: Costly\n- Completion evidence: t\n- [x] b\n\n### S3 Wording\n- Reversibility class: Reversible\n- [x] c\n' > "$up/dev/active/feat/tasks.md" ;;
+        "dated but no comparison evidence") rm -f "$up/.claude/.orangekit/closure-seen"; : > "$up/.claude/.orangekit/conformance.log"
+          printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1\n- [x] a · b\n' > "$up/dev/active/feat/tasks.md" ;;
+        "evidence belongs to another screen (same id prefix only)") rm -f "$up/.claude/.orangekit/closure-seen"; printf '2026-12-05T00:00:00Z|1:10|http://x/other|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log"
+          printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1\n- [x] a · b · c\n' > "$up/dev/active/feat/tasks.md" ;;
+        "Costly slice with no review record") printf '2026-12-05T00:00:00Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log"; printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1 Login\n- Reversibility class: Irreversible\n- Completion evidence: t · Review: orangekit-reviewer 2026-12-05\n- [x] a\n\n### S2 Payment\n- Reversibility class: Costly\n- Completion evidence: t\n- [x] b\n\n### S3 Wording\n- Reversibility class: Reversible\n- [x] c\n' > "$up/dev/active/feat/tasks.md" ;;
         "all done but not closed") printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n| 1:2 Old | — | excluded: discarded draft |\n\n### S1\n- Reversibility class: Costly\n- Completion evidence: Review: orangekit-reviewer 2026-12-05\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
         "closing trace present") rm -f "$up/.claude/.orangekit/closure-seen"; printf '2026-12-05T00:00:00Z|orangekit-product:completion-review\n' > "$up/.claude/.orangekit/skilluse.log" ;;
       esac
@@ -3479,7 +3556,7 @@ run_consumer() {
       printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
       gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g9"}' "$vt" \
              | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
-      if printf '%s' "$gout" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+      if printf '%s' "$gout" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         if [ "$gwant" = block ]; then
           printf '%s' "$gout" | grep -q -- "$gneed" && ok "build-gate: unfinished close — $glabel → blocked (reason matches)" \
             || bad "build-gate: unfinished close — $glabel → blocked, but the reason differs" "the message must contain '$gneed'"
@@ -3489,7 +3566,7 @@ run_consumer() {
           || bad "build-gate: unfinished close — $glabel → passed (miss)" "it cannot stop a session that ends leaving the last slices of the plan (2026-12, two runs)"
       fi
     done
-    rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/skilluse.log"
+    rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/skilluse.log" "$up/.claude/.orangekit/conformance.log"
     rm -rf "$up/dev" "$up"/.claude/.orangekit/transcript-index.g*
     unset -f gts gE gB gline gsub
   fi
@@ -3510,7 +3587,7 @@ run_consumer() {
       out=$(printf '{"stop_hook_active":false,"transcript_path":"%s"}' "$vt" \
             | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$dp" \
               bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
-      if printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+      if printf '%s' "$out" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         [ "$dwant" = "block" ] && ok "build-gate: only .dart changed + no verification → blocked" \
           || bad "build-gate: .dart changed + '$dcmd', yet blocked" "it does not recognize flutter verification"
       else
@@ -3547,7 +3624,7 @@ run_consumer() {
     printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
     out=$(printf '{"stop_hook_active":false,"transcript_path":"%s"}' "$bt" \
           | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
-    printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false' \
+    printf '%s' "$out" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' \
       && bad "build-gate: blocked a long session (transcript 600KB+) that ran verification" "the SIGPIPE 141 of jq | awk exit read as \"did not run\"" \
       || ok "build-gate: verification run recognized in a long session → pass"
 
@@ -3556,14 +3633,14 @@ run_consumer() {
     printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
     out=$(printf '{"stop_hook_active":false,"transcript_path":"%s"}' "$vt" \
           | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
-    printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false' \
+    printf '%s' "$out" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' \
       && bad "build-gate: blocked over a file this session never touched" "counted a parallel session's edit as this session's" \
       || ok "build-gate: another session's edit → no block (a session that Edited the same file is blocked above)"
     # A file changed only through Bash (sed -i) is still this session's
     printf '%s\n' "$(jq -nc '{type:"assistant",message:{content:[{type:"tool_use",name:"Bash",input:{command:"sed -i \"\" s/a/b/ src/Card.tsx"}}]}}')" > "$vt"
     out=$(printf '{"stop_hook_active":false,"transcript_path":"%s"}' "$vt" \
           | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
-    printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false' \
+    printf '%s' "$out" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' \
       && ok "build-gate: file changed with Bash (sed -i) + no verification → blocked" \
       || bad "build-gate: let a file changed with Bash pass with no verification" "a path mentioned in a Bash command is not counted as this session's"
     # The same name in a **different directory** that was only read is no trace of this file (B10) — but a continuing path still counts
@@ -3573,7 +3650,7 @@ run_consumer() {
       b10want=${b10cmd##*|}
       out=$(printf '{"stop_hook_active":false,"transcript_path":"%s"}' "$vt" \
             | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
-      if printf '%s' "$out" | grep -q '"continue"[[:space:]]*:[[:space:]]*false'; then
+      if printf '%s' "$out" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         [ "$b10want" = block ] && ok "build-gate: '${b10cmd%|*}' → this session's file → blocked" \
           || bad "build-gate: blocked over a read of a same-named file in another directory" "a bare file name match counts — false block with parallel sessions"
       else

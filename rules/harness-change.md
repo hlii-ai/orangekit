@@ -4,7 +4,7 @@ paths:
   - "scripts/**"
   - "hooks/**"
 ---
-<!-- orangekit-rule-version: 3.29.0 -->
+<!-- orangekit-rule-version: 3.51.0 -->
 <!--
   paths fires **only in a consumer project** (the plugin repository has no .claude/rules/).
   So the list holds only paths that are true in the consumer layout — the consumer's .claude/ assets·hooks·scripts·
@@ -89,7 +89,8 @@ If you created or changed a hook·script, **actually run the following**. No ski
    — put numbers through `orangekit_num()`. `|| echo 0` is **forbidden**
 2. Emit output only through `orangekit_emit_context` / `orangekit_emit_block`
    — the supported fields differ per event. An unsupported field is **silently ignored**
-   — Stop does not support `decision`/`reason` (use `continue`+`systemMessage`)
+   — a Stop block is `decision:"block"`+`reason` (it sends the model back). `continue:false` ends the session and `systemMessage` is shown to the user only
+   — read hook stdin from fd 0 (`$(cat)`) — reopening it by the `/dev/stdin` path gives empty input on Linux
    — for PreCompact/SessionEnd, plain stdout does not enter the context (JSON is required)
 3. `bash "${CLAUDE_PLUGIN_ROOT:-.}/scripts/doctor.sh" --default` + `--self-test` → confirm they pass
 

@@ -1,6 +1,6 @@
 ---
 name: ui-ux-design
-description: Sets a screen's visual direction and builds a design system — UI style, color palette, font pairing, industry-specific tone, chart types, component styling. Use when building a landing page, dashboard, or new screen, when the user says "it looks flat" or "make it more polished", and when choosing dark-mode contrast, color, typography, or layout. For making images such as pictures and icons use /image-generator; for diagrams use diagram-design; for screen structure and user flows use /service-planner.
+description: Sets a screen's visual direction and builds a design system — UI style, color palette, font pairing, industry-specific tone, chart types, component styling. Use when building a landing page, dashboard, or new screen, when the user says "it looks flat" or "make it more polished", and when choosing dark-mode contrast, color, typography, or layout. For making images such as pictures and icons use /image-generator; for diagrams use diagram-design; for screen structure and user flows use /service-planner; for comparing a design you were given (a Figma bundle) with the implemented screen use /design-conformance.
 ---
 
 # UI/UX Design Intelligence
@@ -231,6 +231,8 @@ npm i -D playwright && npx playwright install chromium
 ```
 
 On a pnpm/yarn project, run the same two commands through that package manager instead.
+
+Comparing the screen with a design you were given (the bundle preview) is done not by this skill but by `/design-conformance` — it calls this probe's `--compare` and leaves the evidence. This skill looks only at render defects.
 
 Bring the server up with the built-in `/run` (this skill does not manage servers). Point the probe at that URL:
 

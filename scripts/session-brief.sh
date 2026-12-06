@@ -166,6 +166,10 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   # rewriting the pipeline here would diverge from the copy on the build-gate side.
   mkdir -p "$(orangekit_state_dir)" 2>/dev/null || true
   orangekit_worktree_snapshot > "$(orangekit_state_dir)/session-baseline.txt" 2>/dev/null || true
+  # HEAD when the session started — the baseline the stop gate uses to count "changes this session **committed**". The snapshot sees only
+  # uncommitted changes, so a flow that commits per slice (the agent-team default) ends with a clean tree and the gate slipped out as "nothing changed" (measured 2026-12).
+  # A repository before its first commit has no HEAD — the file is left empty as "no baseline" (the gate then looks at uncommitted changes only).
+  { git rev-parse --verify -q HEAD 2>/dev/null || true; } > "$(orangekit_state_dir)/session-base-head" 2>/dev/null || true
   # build-gate's UI render notice fires once per session. The marker is opened here —
   # a warning that never turns off teaches people to ignore it.
   rm -f "$(orangekit_state_dir)/ui-notice.stamp" 2>/dev/null || true
