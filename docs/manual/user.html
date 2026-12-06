@@ -1111,7 +1111,7 @@
           <td><span class="pill p-hook">build-gate</span> <span class="badge b-always">blocks</span><br><span class="m" style="font-size:11px;color:var(--faint)">139 lines</span></td>
           <td class="m">Stop<br><span style="font-family:var(--body);color:var(--soft)">when the turn tries to end</span></td>
           <td><b>Refuses to let the session finish</b> when source changed and no build or test ran. Reads git state and parses the transcript for <b>actual Bash invocations</b>.</td>
-          <td>v2's version of this <b>never blocked once.</b> ⓐ It emitted <span class="m">{"decision":"block"}</span>, and <b>Stop does not support that field</b>. ⓑ It judged with <span class="m">grep "test"</span>, so the word "test" anywhere in the conversation let it through.</td>
+          <td>v2's version of this <b>never blocked once.</b> ⓐ It misread the Stop contract (it believed <span class="m">decision</span>/<span class="m">reason</span> were unsupported), so it <b>never sent the model back</b>. ⓑ It judged with <span class="m">grep "test"</span>, so the word "test" anywhere in the conversation let it through.</td>
         </tr>
         <tr>
           <td><span class="pill p-hook">handoff</span><br><span class="m" style="font-size:11px;color:var(--faint)">90 lines · 2 registrations</span></td>
@@ -1146,7 +1146,7 @@
     <div>
       <h4>Every event supports different fields</h4>
       <ul>
-        <li><span class="m">Stop</span> <b>does not support</b> <span class="m">decision</span>/<span class="m">reason</span> → use <span class="m">continue</span> + <span class="m">systemMessage</span></li>
+        <li>A <span class="m">Stop</span> block is <span class="m">decision:"block"</span> + <span class="m">reason</span> → <b>it sends the model back</b>. <span class="m">continue:false</span> ends the turn and <span class="m">systemMessage</span> is shown only to the user</li>
         <li><span class="m">PreCompact</span>·<span class="m">SessionEnd</span> plain stdout never becomes context → JSON required</li>
         <li><b>Unsupported fields are silently ignored</b> — which is why v2's gate never fired</li>
       </ul>

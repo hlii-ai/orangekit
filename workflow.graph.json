@@ -475,8 +475,11 @@
     {
       "id": "figma-asset-extractor",
       "kind": "skill",
+      "phase": [
+        "P2-A"
+      ],
       "path": "skills/figma-asset-extractor/SKILL.md",
-      "when": "Fires by description when asked to extract or turn into assets a Figma file given by URL. Implementing one node right away is figma-design-to-code; setting direction with no design is ui-ux-design",
+      "when": "P2-A — when a Figma file (URL) is given with a planning document and tech stack and no bundle exists or the source is newer, call it before the PRD and dev docs (the bundle is an input to both). Also fires by description when asked to extract or turn into assets. Implementing one node right away is figma-design-to-code; setting direction with no design is ui-ux-design",
       "produces": "design bundle (dev/docs/design/figma/<slug>/ — README · tokens.json · components/ · screens/ · flows/ · manifest.json · assets/)"
     },
     {

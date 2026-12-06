@@ -45,6 +45,9 @@ Three PRDs built from the same input diverged to 166 · 203 · 124 FRs (2026-11)
 | Question | the number of the question asked of the PO because of that row, `-` if none |
 
 - Location: a single PRD uses template §7, a modular PRD uses `shared/input-ledger.md` (the phase documents only reference the ledger)
+- **A Figma URL is an input row too** — put the design file (URL) you were given on the ledger as a row. If the bundle (`dev/docs/design/figma/*/manifest.json`) does not exist yet,
+  **extract it first with `/figma-asset-extractor` before building the ledger** — the screen-id rows and the screen elements (values · wording · buttons) come from the bundle's screen documents.
+  A PRD written without a bundle covers only "what was read". If the bundle was received outside the standard place, read it where it is
 - **Go down to the elements of a screen** — a design-bundle screen row does not hang only the screen name on an FR. Pull out the **values · wording · buttons (actions)** visible on that screen,
   write which FR's acceptance criteria each one is in, and if none, add it to an FR or close it with `Excluded: <reason>`. A run that hung a group of screens on a group of FRs
   dropped screen elements — the nutrients of a list row, an achievement banner, the destination screen of a notification — with no requirement behind them (2026-12). A sentence that only lists several values

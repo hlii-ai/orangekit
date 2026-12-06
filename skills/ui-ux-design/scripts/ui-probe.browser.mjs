@@ -28,20 +28,30 @@ function bail(reason, hint) {
 // -- resolving playwright ------------------------------------------------
 // An ESM import resolves **relative to this file**. This file lives inside the plugin cache and
 // has no node_modules. It has to use the consumer project's install, so resolve relative to cwd.
-async function loadChromium() {
-  const req = createRequire(path.join(process.cwd(), 'ui-probe.resolve.cjs'));
+// Resolution order: (1) cwd (the project's own install) (2) the harness tools directory (CFG.toolsDir — what ui-probe.sh installed by itself).
+// **Every** candidate is collected: (1) may have playwright but not its chromium revision, and then (2)'s can launch.
+async function loadCandidates() {
+  const roots = [['cwd', process.cwd()]];
+  if (CFG.toolsDir) roots.push(['tools', CFG.toolsDir]);
+  const found = [];
   const errs = [];
-  for (const name of ['playwright', 'playwright-core', '@playwright/test']) {
-    try {
-      const mod = await import(pathToFileURL(req.resolve(name)).href);
-      const chromium = (mod.chromium || mod.default?.chromium);
-      if (chromium) return { chromium, from: name };
-    } catch (e) { errs.push(`${name}: ${e.code || e.message}`); }
+  for (const [label, root] of roots) {
+    const req = createRequire(path.join(root, 'ui-probe.resolve.cjs'));
+    for (const name of ['playwright', 'playwright-core', '@playwright/test']) {
+      try {
+        const mod = await import(pathToFileURL(req.resolve(name)).href);
+        const chromium = (mod.chromium || mod.default?.chromium);
+        if (chromium) { found.push({ chromium, from: `${label}:${name}` }); break; }
+      } catch (e) { errs.push(`${label}/${name}: ${e.code || e.message}`); }
+    }
   }
-  bail(
-    'playwright could not be found',
-    `Install it in this project: npm i -D playwright && npx playwright install chromium\n(paths checked: ${errs.join(' / ')})`
-  );
+  if (found.length === 0) {
+    bail(
+      'playwright could not be found',
+      `Install it in this project: npm i -D playwright && npx playwright install chromium\n(paths checked: ${errs.join(' / ')})`
+    );
+  }
+  return found;
 }
 
 // -- the collector that runs inside the page ------------------------------
@@ -355,7 +365,8 @@ async function inPageImageAudit() {
 }
 
 // -- run -----------------------------------------------------------------
-const { chromium, from } = await loadChromium();
+const candidates = await loadCandidates();
+let from = candidates[0].from;
 
 let browser;
 // Reproducing a secure context — if the verification environment is an http host, secure-context-only APIs such as crypto.subtle and geolocation are absent,
@@ -364,12 +375,15 @@ const launchArgs = [];
 if (CFG.insecureOriginOk) {
   try { const o = new URL(CFG.url); if (o.protocol === 'http:') launchArgs.push(`--unsafely-treat-insecure-origin-as-secure=${o.origin}`); } catch { /* file:// etc. */ }
 }
-try {
-  browser = await chromium.launch({ headless: true, args: launchArgs });
-} catch (e) {
+const launchErrs = [];
+for (const c of candidates) {
+  try { browser = await c.chromium.launch({ headless: true, args: launchArgs }); from = c.from; break; }
+  catch (e) { launchErrs.push(`${c.from}: ${e.message.split('\n')[0]}`); }
+}
+if (!browser) {
   bail(
     'chromium could not be launched',
-    `Install the browser binary: npx playwright install chromium\n(${e.message.split('\n')[0]})`
+    `Install the browser binary: npx playwright install chromium\n(${launchErrs.join(' / ')})`
   );
 }
 

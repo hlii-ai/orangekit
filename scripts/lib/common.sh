@@ -258,9 +258,15 @@ orangekit_worktree_snapshot() {
   # The path list as before (porcelain · rename target · sort -u) — a failing git status still fails this function, as the pipeline did
   # git status first on its own: a clean tree (the common Stop) needs no sed and no sort. Its output fed back through printf is
   # the same lines the pipe carried (porcelain ends every line with a newline)
-  list=$(git status --porcelain 2>/dev/null) || return
+  # `--untracked-files=all` — the default (normal) folds a new directory that was never committed or tracked into a single `?? apps/` line. Then the list has no
+  # path with a source extension and the stop gate falls out as "no changed source" (measured 2026-12-06: 0 blocks in 3 sessions that created all of `apps/` with 0 commits).
+  # It is spelled out so the result is the same whatever the user's `status.showUntrackedFiles` setting is. What is gitignored is still left out.
+  list=$(git status --porcelain --untracked-files=all 2>/dev/null) || return
   [ -n "$list" ] || return 0
   list=$(printf '%s\n' "$list" | sed -E 's/^.{3}//; s/^.* -> //' | sort -u) || return
+  # The harness's own state directory (.claude/.orangekit — logs · evidence · the tools' `tools/node_modules`) is not a subject of "did the source change?".
+  # With `status.showUntrackedFiles=all`, thousands of .js files in the tools directory would look like new sources mid-session
+  list=$(printf '%s\n' "$list" | grep -v '^"\{0,1\}\.claude/\.orangekit/' || true)
   [ -n "$list" ] || return 0
   while IFS= read -r f; do
     [ -z "$f" ] && continue

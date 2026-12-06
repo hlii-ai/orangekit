@@ -210,6 +210,9 @@ checked: 2026-12-06 · source: https://code.claude.com/docs/en/hooks (§JSON out
 > was `continue:false`.** The wording was "send back once", but the actual behavior was "end the session on the spot" — in a conversation someone is watching,
 > the user read the message and gave the instruction again, which hid it; in a run nobody watches (headless · agent teams) the remaining work simply stayed undone.
 
+- The end-of-turn gate's "stale comparison evidence" verdict compares the transcript index's time (milliseconds) with the evidence log's time (seconds) **aligned to the second** — compared as raw strings it flips inside the same second.
+- **A stop's output is one JSON object** — even when the reasons of both gates apply, only one is emitted (only the first object is read). If one kind drops to a notice inside a chain
+  but the other can still block, the other is emitted (`build-gate.sh` 3.52.0).
 - `stop_hook_active` means "already continuing because of a Stop hook". The platform cuts it off at 8 in a row (reset by a tool call) (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`).
   Bailing out on this field alone allows one block per prompt — the repeat cap is applied per reason (`build-gate.sh` `_block`).
 - The Stop input's `background_tasks` (work in progress only · `type`: `shell` · `subagent` · `workflow` · `teammate` …) separates **"the end" from "a stop while waiting for delegated work"**.

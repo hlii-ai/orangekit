@@ -3511,7 +3511,7 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
       case "$glabel" in
         "FR table missing") printf '# Tasks\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
         "screen map missing") printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
-        "both tables present") mkdir -p "$up/.claude/.orangekit"; printf '2026-12-05T00:00:00Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log"; printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        "both tables present") mkdir -p "$up/.claude/.orangekit"; printf '2026-12-05T00:00:00Z|1:1|http://x/home|p.png|c.png|0\n2026-12-05T00:00:01Z|@assets|-|-|-|0\n' > "$up/.claude/.orangekit/conformance.log"; printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
       esac
       # A case with both tables and every item done passes only if the closing trace (/completion-review) is there too — the 3.50.0 unfinished-close gate
       rm -f "$up/.claude/.orangekit/closure-seen"; mkdir -p "$up/.claude/.orangekit"; printf '2026-12-05T00:00:00Z|orangekit-product:completion-review\n' > "$up/.claude/.orangekit/skilluse.log"
@@ -3533,7 +3533,8 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     #    Closing — if every item is done but there is no /completion-review trace it is sent back once, and with the trace it passes
     local ghead; ghead='# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n'
     # Comparison is counted by evidence (the screen id in conformance.log) — the "done · compared <date>" rows in the cases below are closed because of this line
-    mkdir -p "$up/.claude/.orangekit"; printf '2026-12-05T00:00:00Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log"
+    # (put the asset-check evidence `@assets … 0` alongside — from 3.52.0, closing every screen without asset-check evidence is blocked)
+    mkdir -p "$up/.claude/.orangekit"; printf '2026-12-05T00:00:00Z|1:1|http://x/home|p.png|c.png|0\n2026-12-05T00:00:01Z|@assets|-|-|-|0\n' > "$up/.claude/.orangekit/conformance.log"
     for gcase in "unchecked items|block|Unchecked items: 2" "stopping again in the same state|pass|" "screen row todo|block|Unfinished screen map rows: 1" "done without a comparison record|block|Screens marked done with no comparison evidence: 1" \
                  "dated but no comparison evidence|block|Screens marked done with no comparison evidence: 1" "evidence belongs to another screen (same id prefix only)|block|Screens marked done with no comparison evidence: 1" \
                  "Costly slice with no review record|block|Unreviewed: S2 Payment" "all done but not closed|block|the work was not closed" "closing trace present|pass|"; do
@@ -3548,9 +3549,9 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
           printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1\n- [x] a · b\n' > "$up/dev/active/feat/tasks.md" ;;
         "evidence belongs to another screen (same id prefix only)") rm -f "$up/.claude/.orangekit/closure-seen"; printf '2026-12-05T00:00:00Z|1:10|http://x/other|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log"
           printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1\n- [x] a · b · c\n' > "$up/dev/active/feat/tasks.md" ;;
-        "Costly slice with no review record") printf '2026-12-05T00:00:00Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log"; printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1 Login\n- Reversibility class: Irreversible\n- Completion evidence: t · Review: orangekit-reviewer 2026-12-05\n- [x] a\n\n### S2 Payment\n- Reversibility class: Costly\n- Completion evidence: t\n- [x] b\n\n### S3 Wording\n- Reversibility class: Reversible\n- [x] c\n' > "$up/dev/active/feat/tasks.md" ;;
+        "Costly slice with no review record") printf '2026-12-05T00:00:00Z|1:1|http://x/home|p.png|c.png|0\n2026-12-05T00:00:01Z|@assets|-|-|-|0\n' > "$up/.claude/.orangekit/conformance.log"; printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1 Login\n- Reversibility class: Irreversible\n- Completion evidence: t · Review: orangekit-reviewer 2026-12-05\n- [x] a\n\n### S2 Payment\n- Reversibility class: Costly\n- Completion evidence: t\n- [x] b\n\n### S3 Wording\n- Reversibility class: Reversible\n- [x] c\n' > "$up/dev/active/feat/tasks.md" ;;
         "all done but not closed") printf "${ghead}"'| 1:1 Home | /home | done · compared 2026-12-05 |\n| 1:2 Old | — | excluded: discarded draft |\n\n### S1\n- Reversibility class: Costly\n- Completion evidence: Review: orangekit-reviewer 2026-12-05\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
-        "closing trace present") rm -f "$up/.claude/.orangekit/closure-seen"; printf '2026-12-05T00:00:00Z|orangekit-product:completion-review\n' > "$up/.claude/.orangekit/skilluse.log" ;;
+        "closing trace present") rm -f "$up/.claude/.orangekit/closure-seen"; printf '2026-12-05T00:00:00Z|orangekit-product:completion-review\n2026-12-05T00:00:01Z|agent:orangekit-product:orangekit-reviewer\n' > "$up/.claude/.orangekit/skilluse.log" ;;
       esac
       gline 1 "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt"
       printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
@@ -3566,6 +3567,164 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
           || bad "build-gate: unfinished close — $glabel → passed (miss)" "it cannot stop a session that ends leaving the last slices of the plan (2026-12, two runs)"
       fi
     done
+    # (f) Evidence carries the result, carries the call, and finds a bundle wherever it sits — 3.52.0 (calm-weather rehearsal 2026-12-06 · static review A·B·C·E)
+    #    A if the **latest line** of the comparison evidence has exit code 1 (defects) the screen does not close · B a screen cannot be closed without asset-check evidence (@assets)
+    #    C if a review record names the plugin reviewer but there is no trace that subagent was called (an agent: line in skilluse.log) it is unreviewed — no log means undecidable · a human reviewer is not judged
+    #    E a bundle outside dev/docs/design (the same shallow search as conformance.sh find_bundle) with no screen map table is blocked
+    local fh='# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:1 Home | /home | done · compared 2026-12-05 |\n\n'
+    local fsl_plug='### S1 Login\n- Reversibility class: Costly\n- Completion evidence: t · Review: orangekit-reviewer 2026-12-05\n- [x] a\n'
+    local fsl_human='### S1 Login\n- Reversibility class: Costly\n- Completion evidence: t · Review: a-human-reviewer 2026-12-05\n- [x] a\n'
+    local fl_ok='2026-12-05T00:00:00Z|1:1|http://x/home|p.png|c.png|0' fl_def='2026-12-05T00:00:01Z|1:1|http://x/home|p.png|c.png|1'
+    local fl_a0='2026-12-05T00:00:02Z|@assets|-|-|-|0' fl_a1='2026-12-05T00:00:02Z|@assets|-|-|-|1'
+    local sk_close='2026-12-05T00:00:00Z|orangekit-product:completion-review' sk_agent='2026-12-05T00:00:01Z|agent:orangekit-product:orangekit-reviewer'
+    mkdir -p "$up/dev/active/feat"
+    for gcase in "latest comparison evidence has defects (1)|block|Screens left with defects after comparison: 1|f1" "a code-0 line for the same id after a defect line|pass||f2" \
+                 "every screen closed but no @assets line|block|Asset checks not passed: 1|f3" "latest @assets line 0|pass||f4" "latest @assets line 1|block|Asset checks not passed: 1|f5" \
+                 "review record names orangekit-reviewer but no call trace|block|no trace that the reviewer was called|f6" "reviewer call trace (agent: line) present|pass||f7" \
+                 "no skilluse.log at all (undecidable)|block|the work was not closed|f8" "review record names a human reviewer|pass||f9" \
+                 "bundle outside the standard place + no screen map table|block|Screen map|f10"; do
+      IFS='|' read -r glabel gwant gneed gsid <<< "$gcase"
+      rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/skilluse.log" "$up/.claude/.orangekit/conformance.log"; rm -rf "${up:?}/dev/docs/design" "${up:?}/inputs"
+      mkdir -p "$up/.claude/.orangekit"
+      case "$gsid" in
+        f1) printf '%s\n%s\n%s\n' "$fl_ok" "$fl_def" "$fl_a0" > "$up/.claude/.orangekit/conformance.log"; printf "${fh}### S1\n- [x] a\n" > "$up/dev/active/feat/tasks.md"; printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log" ;;
+        f2) printf '%s\n%s\n%s\n' "$fl_def" "$fl_ok" "$fl_a0" > "$up/.claude/.orangekit/conformance.log"; printf "${fh}### S1\n- [x] a\n" > "$up/dev/active/feat/tasks.md"; printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log" ;;
+        f3) printf '%s\n' "$fl_ok" > "$up/.claude/.orangekit/conformance.log"; printf "${fh}### S1\n- [x] a\n" > "$up/dev/active/feat/tasks.md"; printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log" ;;
+        f4) printf '%s\n%s\n' "$fl_ok" "$fl_a0" > "$up/.claude/.orangekit/conformance.log"; printf "${fh}### S1\n- [x] a\n" > "$up/dev/active/feat/tasks.md"; printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log" ;;
+        f5) printf '%s\n%s\n%s\n' "$fl_ok" "$fl_a0" "$fl_a1" > "$up/.claude/.orangekit/conformance.log"; printf "${fh}### S1\n- [x] a\n" > "$up/dev/active/feat/tasks.md"; printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log" ;;
+        f6) printf '%s\n%s\n' "$fl_ok" "$fl_a0" > "$up/.claude/.orangekit/conformance.log"; printf "${fh}${fsl_plug}" > "$up/dev/active/feat/tasks.md"; printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log" ;;
+        f7) printf '%s\n%s\n' "$fl_ok" "$fl_a0" > "$up/.claude/.orangekit/conformance.log"; printf "${fh}${fsl_plug}" > "$up/dev/active/feat/tasks.md"; printf '%s\n%s\n' "$sk_close" "$sk_agent" > "$up/.claude/.orangekit/skilluse.log" ;;
+        f8) printf '%s\n%s\n' "$fl_ok" "$fl_a0" > "$up/.claude/.orangekit/conformance.log"; printf "${fh}${fsl_plug}" > "$up/dev/active/feat/tasks.md" ;;
+        f9) printf '%s\n%s\n' "$fl_ok" "$fl_a0" > "$up/.claude/.orangekit/conformance.log"; printf "${fh}${fsl_human}" > "$up/dev/active/feat/tasks.md"; printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log" ;;
+        f10) mkdir -p "$up/inputs/figma/screens" "$up/inputs/figma/assets"; printf '{"screens":[{"id":"1:1","name":"Home","file":"screens/home.md"}]}\n' > "$up/inputs/figma/manifest.json"
+             printf '# Tasks\n\n## FR mapping\n| FR | S | E | T |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md"; printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log" ;;
+      esac
+      gline 1 "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt"
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
+      gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"%s"}' "$vt" "$gsid" \
+             | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if printf '%s' "$gout" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
+        if [ "$gwant" = block ]; then
+          if ! printf '%s' "$gout" | grep -q -- "$gneed"; then bad "build-gate: evidence gate — $glabel → blocked, but the reason differs" "the message must contain '$gneed'"
+          elif [ "$gsid" = f8 ] && printf '%s' "$gout" | grep -q 'no trace that the reviewer was called'; then bad "build-gate: evidence gate — $glabel → judged the call trace with no log" "folding undecidable into a block is a false positive"
+          else ok "build-gate: evidence gate — $glabel → blocked (reason matches)"; fi
+        else bad "build-gate: evidence gate — $glabel → blocked (false positive)" "blocking a session whose evidence is complete turns the hook off"; fi
+      else
+        [ "$gwant" = pass ] && ok "build-gate: evidence gate — $glabel → passes" \
+          || bad "build-gate: evidence gate — $glabel → passed (miss)" "it cannot see evidence with no result · a review record with no call · a bundle outside the standard place (calm-weather rehearsal 2026-12-06)"
+      fi
+    done
+    rm -rf "${up:?}/inputs" "${up:?}/dev/docs/design"
+    # (g) Chain — when a repeated verify block would release, the plan gate blocks again / the same plan reason is a notice / a new prompt in an already-announced state stays silent. One JSON per stop
+    #    State: the plan still has unchecked items. A = verification after the edit (BUILD_RAN) · B = an edit after verification (stale verification)
+    rm -rf "${up:?}/dev/docs"   # if the PRD stays, the FR table gate speaks first — here only the plan's unchecked items are looked at
+    printf '# Tasks\n\n### S1\n- [ ] a\n' > "$up/dev/active/feat/tasks.md"; printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log"
+    local gA="$tmp/chainA.jsonl" gBt="$tmp/chainB.jsonl" c1 c2 c3 c4 c5 c6
+    gline 1 "$(gE)" > "$gA"; gline 5 "$(gB 'npx tsc --noEmit')" >> "$gA"
+    gline 1 "$(gB 'npx tsc --noEmit')" > "$gBt"; gline 5 "$(gE)" >> "$gBt"
+    chain() { printf '{"stop_hook_active":%s,"transcript_path":"%s","session_id":"%s"}' "$1" "$2" "$3" \
+                | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null || true; }
+    rm -f "$up"/.claude/.orangekit/stop-blocks.* "$up/.claude/.orangekit/closure-seen"; printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+    c1=$(chain false "$gA" chain1); c2=$(chain true "$gBt" chain1); c3=$(chain true "$gBt" chain1)
+    if printf '%s' "$c1" | grep -q 'still has unfinished items' && printf '%s' "$c1" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' \
+       && printf '%s' "$c2" | grep -q 'the last edit' && printf '%s' "$c2" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' \
+       && printf '%s' "$c3" | grep -q 'still has unfinished items' && printf '%s' "$c3" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' \
+       && [ "$(printf '%s' "$c3" | jq -s 'length' 2>/dev/null)" = 1 ]; then
+      ok "build-gate: chain — plan block → verify block → when verify repeats, the plan block is emitted again (one JSON)"
+    else bad "build-gate: the chain went wrong — a repeated verify swallowed the plan gate" "it must be 1 plan block · 2 verify block · 3 plan block (one object) (calm-weather rehearsal: it was released at the 3rd)"; fi
+    rm -f "$up"/.claude/.orangekit/stop-blocks.* "$up/.claude/.orangekit/closure-seen"; printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+    c4=$(chain false "$gA" chain2); c5=$(chain true "$gA" chain2); c6=$(chain false "$gA" chain2)
+    if printf '%s' "$c4" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' \
+       && ! printf '%s' "$c5" | grep -q '"decision"' && printf '%s' "$c5" | grep -q 'still has unfinished items' && printf '%s' "$c5" | grep -q 'systemMessage'; then
+      ok "build-gate: chain — plan block → a stop that continues in the same state is a notice (not a block)"
+    else bad "build-gate: the same plan reason was blocked in a row, or there is no notice" "the same reason inside a chain must drop to a notice"; fi
+    if ! printf '%s' "$c6" | grep -q '"decision"' && ! printf '%s' "$c6" | grep -q 'still has unfinished items'; then
+      ok "build-gate: chain — in an already-announced state, the first stop of a new prompt stays silent (closure-seen)"
+    else bad "build-gate: a new prompt blocked again in an already-announced state" "closure-seen must silence the first stop of a new chain"; fi
+    rm -f "$up"/.claude/.orangekit/stop-blocks.* "$gA" "$gBt"
+    unset -f chain
+    # (h) track-skill — a subagent call is left as `agent:<type>` (the reviewer-call evidence), skill records stay as they were, and any other tool leaves nothing
+    local tsk="$up/.claude/.orangekit/skilluse.log" tin tl
+    rm -f "$tsk"
+    for tin in '{"tool_name":"Agent","tool_input":{"subagent_type":"orangekit-product:orangekit-reviewer","description":"d","prompt":"p"}}' \
+               '{"tool_name":"Task","tool_input":{"description":"d","prompt":"p"}}' \
+               '{"tool_name":"Skill","tool_input":{"skill":"orangekit-product:design-conformance"}}' \
+               '{"tool_name":"Bash","tool_input":{"command":"ls"}}'; do
+      printf '%s' "$tin" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/track-skill.sh" >/dev/null 2>&1 || true
+    done
+    tl=$(cut -d'|' -f2 "$tsk" 2>/dev/null | tr '\n' ' ')
+    if [ "$tl" = "agent:orangekit-product:orangekit-reviewer agent:general-purpose orangekit-product:design-conformance " ]; then
+      ok "track-skill: Agent → agent:<subagent_type> · no type → agent:general-purpose · Skill unchanged · Bash leaves no record"
+    else bad "track-skill's record went wrong: ${tl:-empty log}" "Agent/Task must be agent:<type>, Skill its name, and anything else no line"; fi
+    rm -f "$tsk"
+    # (i) Source inside a new directory that was never committed or tracked — git status's default folds it into one `?? apps/` line and the stop gate fell out as "no changed source"
+    #    (2026-12-06 measured: 0 blocks in 3 sessions that created all of apps/ with 0 commits · a gate run was left in hookrun). The result must be the same even with the user's
+    #    status.showUntrackedFiles=no setting. The heartbeat leaves "judgement reached" and "skipped" apart.
+    local up2="$tmp/proj-untracked" uwf uout ures
+    rm -rf "${up2:?}"; mkdir -p "$up2/apps/web/app" "$up2/dev/active/x" "$up2/.claude/.orangekit"
+    (cd "$up2" && git init -q && git config status.showUntrackedFiles no) >/dev/null 2>&1
+    printf 'export default function Page() { return <div>%s</div>; }\n' "$RANDOM" > "$up2/apps/web/app/page.tsx"
+    uwf='{"type":"tool_use","name":"Write","input":{"file_path":"'"$up2"'/apps/web/app/page.tsx"}}'
+    printf '{"type":"assistant","uuid":"u1","timestamp":"2026-12-06T01:00:01.000Z","cwd":"%s","message":{"content":[%s]}}\n' "$up2" "$uwf" > "$tmp/untracked-a.jsonl"
+    uout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"u1"}' "$tmp/untracked-a.jsonl" \
+           | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up2" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+    if printf '%s' "$uout" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' && printf '%s' "$uout" | grep -q 'were not run'; then
+      ok "build-gate: 0 commits + source in an untracked new directory + no verification → blocked (reason matches · even with showUntrackedFiles=no)"
+    else bad "build-gate: cannot see source inside an untracked new directory" "git status's default folds it into one apps/ line — 3 sessions ended with 0 blocks (2026-12-06)"; fi
+    if grep -q 'build-gate|.*|judgement reached' "$up2/.claude/.orangekit/hookrun.log" 2>/dev/null; then ok "build-gate: the heartbeat leaves \"judgement reached\" (a run != a verdict)"
+    else bad "build-gate: it entered the verdict but the heartbeat has no reached record" "the run line of hookrun alone cannot tell whether the gate judged"; fi
+    # The plan gate in the same state — after verification ran, a screen row closed as "done" with no comparison evidence is blocked
+    printf '# Tasks\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:1 Home | /home | done · compared 2026-12-05 |\n\n### S1\n- [x] a\n' > "$up2/dev/active/x/tasks.md"
+    printf '{"type":"assistant","uuid":"u2","timestamp":"2026-12-06T01:00:05.000Z","cwd":"%s","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"npx tsc --noEmit"}}]}}\n' "$up2" >> "$tmp/untracked-a.jsonl"
+    ures=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"u2"}' "$tmp/untracked-a.jsonl" \
+           | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up2" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+    if printf '%s' "$ures" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' && printf '%s' "$ures" | grep -q 'Screens marked done with no comparison evidence: 1'; then
+      ok "build-gate: same state (0 commits · untracked directory), after verification ran, a \"done\" row with no comparison evidence → plan block (reason matches)"
+    else bad "build-gate: a session with no commits did not reach the plan gate" "$(printf '%s' "$ures" | head -c 200)"; fi
+    rm -rf "${up2:?}" "$tmp/untracked-a.jsonl"
+    # (j) A screen edit after the comparison makes that evidence stale — 3.52.0 (2026-12-06 full inspection, round 2: a requirement was added and the screen edited after the work was moved to dev/archive, and it ended with 0 re-comparisons).
+    #    It must hold even when tasks.md is not in dev/active (only the archive), and times are compared aligned to the second (index `…:30.000Z` · log `…:10Z`).
+    local sgc sglabel sgwant sgneed sgsid sgout sgtouch
+    mkdir -p "$up/.claude/.orangekit"
+    for sgc in "tsx edit after the evidence · tasks.md only in dev/archive|block|screen source changed|s1|card" \
+               "an evidence line for that screen added after the edit|pass||s2|card" \
+               "no bundle|pass||s3|card" "no conformance.log|pass||s4|card" \
+               "only a non-screen-extension source (.ts) edited|pass||s5|util" "evidence in the same second as the edit|pass||s6|card"; do
+      IFS='|' read -r sglabel sgwant sgneed sgsid sgtouch <<< "$sgc"
+      rm -rf "${up:?}/dev"; rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/conformance.log"
+      mkdir -p "$up/dev/archive/feat" "$up/dev/docs/design/figma/fx/screens" "$up/dev/docs/design/figma/fx/assets"
+      printf '{"screens":[{"id":"1:1","name":"Home","file":"screens/home.md"}]}\n' > "$up/dev/docs/design/figma/fx/manifest.json"
+      printf '# Tasks (archived)\n\n### S1\n- [x] a\n' > "$up/dev/archive/feat/tasks.md"
+      printf '%s\n' '2026-12-05T00:00:00Z|orangekit-product:completion-review' > "$up/.claude/.orangekit/skilluse.log"
+      case "$sgsid" in
+        s1|s5) printf '2026-12-03T01:00:10Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log" ;;
+        s2) printf '2026-12-03T01:00:10Z|1:1|http://x/home|p.png|c.png|0\n2026-12-03T01:00:40Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log" ;;
+        s3) printf '2026-12-03T01:00:10Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log"; rm -rf "${up:?}/dev/docs/design" ;;
+        s4) : ;;
+        s6) printf '2026-12-03T01:00:30Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log" ;;
+      esac
+      if [ "$sgtouch" = util ]; then
+        printf 'export const u = %s;\n' "$RANDOM$RANDOM" > "$up/src/util.ts"
+        gline 30 '{"type":"tool_use","name":"Edit","input":{"file_path":"'"$up"'/src/util.ts"}}' > "$vt"
+      else
+        printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+        gline 30 "$(gE)" > "$vt"
+      fi
+      gline 50 "$(gB 'npx tsc --noEmit')" >> "$vt"
+      sgout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"%s"}' "$vt" "$sgsid" \
+              | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if printf '%s' "$sgout" | grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
+        if [ "$sgwant" = block ]; then
+          if ! printf '%s' "$sgout" | grep -q -- "$sgneed"; then bad "build-gate: stale comparison evidence — $sglabel → blocked, but the reason differs" "the message must contain '$sgneed'"
+          elif [ -d "$up/dev/active" ]; then bad "build-gate: stale comparison evidence — $sglabel → the fixture has dev/active" "this proof holds only with the archive alone"
+          else ok "build-gate: stale comparison evidence — $sglabel → blocked (reason matches)"; fi
+        else bad "build-gate: stale comparison evidence — $sglabel → blocked (false positive)" "blocking a session whose evidence is current or that is not a subject of judgement turns the hook off"; fi
+      else
+        [ "$sgwant" = pass ] && ok "build-gate: stale comparison evidence — $sglabel → passes (not judged or evidence current)" \
+          || bad "build-gate: stale comparison evidence — $sglabel → passed (miss)" "it ends with no re-comparison although the screen was edited after the comparison (2026-12-06 full inspection, round 2)"
+      fi
+    done
+    rm -f "$up/src/util.ts"; rm -rf "${up:?}/dev"
     rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/skilluse.log" "$up/.claude/.orangekit/conformance.log"
     rm -rf "$up/dev" "$up"/.claude/.orangekit/transcript-index.g*
     unset -f gts gE gB gline gsub
@@ -3813,14 +3972,19 @@ run_usage() {
     # $2 in the log is the normalized name the platform gives (`orangekit-product:foo`), while the control group for the
     # never-invoked verdict below is the `skills/` directory name (`foo`). Without stripping the prefix the two never
     # agree, and a skill you just invoked is printed as "no invocation record" on the same screen (evaluation v5 · E-19).
-    awk -F'|' '{n=$2; sub(/^[^:]*:/,"",n); c[n]++} END{for(k in c) printf "    %-32s %d\n", k, c[k]}' "$d/skilluse.log" | sort -k2 -rn | head -20
+    # An `agent:<type>` line is a subagent call (track-skill 3.52.0+) — not counted as a skill, shown separately below
+    awk -F'|' '$2 !~ /^agent:/ {n=$2; sub(/^[^:]*:/,"",n); c[n]++} END{for(k in c) printf "    %-32s %d\n", k, c[k]}' "$d/skilluse.log" | sort -k2 -rn | head -20
+    if awk -F'|' '$2 ~ /^agent:/ { f = 1 } END { exit !f }' "$d/skilluse.log" 2>/dev/null; then
+      printf "    ${C_D}subagent calls (not skills):${C_0}\n"
+      awk -F'|' '$2 ~ /^agent:/ {n=$2; sub(/^agent:/,"",n); c[n]++} END{for(k in c) printf "    %-32s %d\n", k, c[k]}' "$d/skilluse.log" | sort -k2 -rn | head -10
+    fi
 
     # Plugin skills with no invocation record within the measurement window — an observation list, not a verdict.
     # Only an asset that stays uninvoked over the long run (months) is proposed to the user as a retirement candidate.
     local unseen="" un=0 sname
     while IFS= read -r sname; do
       [ -z "$sname" ] && continue
-      awk -F'|' -v s="$sname" '{n=$2; sub(/^[^:]*:/,"",n); if (n == s) f = 1} END {exit !f}' "$d/skilluse.log" 2>/dev/null \
+      awk -F'|' -v s="$sname" '$2 !~ /^agent:/ {n=$2; sub(/^[^:]*:/,"",n); if (n == s) f = 1} END {exit !f}' "$d/skilluse.log" 2>/dev/null \
         || { un=$((un+1)); unseen="$unseen $sname"; }
     done < <(ls -1 "$PLUGIN_ROOT/skills" 2>/dev/null)
     if [ "$un" -gt 0 ]; then

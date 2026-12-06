@@ -172,7 +172,7 @@ Read the hooks as a feature list and you cannot tell why there are exactly five.
 | **Just before** writing a file | `security-check` | PreToolUse | **Yes (exit 2)** | Find it after the write and it is already on disk |
 | When trying to end a turn | `build-gate` | Stop | **Yes (`decision:"block"` — sent back with a reason)** | The last gate between "written" and "works" |
 | When the context is about to vanish | `handoff` | PreCompact · SessionEnd | No | Compaction and exit arrive without warning. Only the runtime knows the moment |
-| After a skill is used | `track-skill` | PostToolUse (`Skill`) | No | The fact of use is observable only at that moment |
+| After a skill or subagent is used | `track-skill` | PostToolUse (`Skill\|Agent\|Task`) | No | The fact of use is observable only at that moment |
 
 The same division is expressed as the **4 intervention points** in `harness/skills/harness-evaluation/SKILL.md` —
 ① opening briefing ② decision moment ③ action checkpoint ④ after-the-fact recovery. **The same failure lands
@@ -284,7 +284,8 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
 
 **What it does** (`scripts/build-gate.sh`)
 
-1. If `stop_hook_active` is true, pass immediately (infinite-loop prevention).
+1. Infinite-loop prevention is done **where the block is emitted** (`_block`) — a reason identical to the block just before it drops to a notice, and blocks of the same kind are issued at most 3 times per chain.
+   Bailing out on `stop_hook_active` alone would allow one block per prompt (3.51.0).
 2. Compare `session-baseline.txt` with the current snapshot using `comm` to pick out only the files
    **changed this session**, then keep only source extensions (excluding `.config.`/`.test.`/`.spec.`).
 3. **The decision is 3-state.** If `jq` is missing or the transcript cannot be read → announce
@@ -303,12 +304,26 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
 9. **Close the hole where no table means the check never turns on** (v3.49.0). Block when a PRD exists but tasks.md has no FR mapping table, and when a design bundle or
    MASTER.md exists but there is no "## Screen map" table — run4 (2026-12) finished without an FR table so check 8 stayed silent, and another deliverable built from the same bundle
    finished with screen elements missing. The content cross-check of the screen map table is `design-sync.sh --bundle`'s job, and the render's broken images, fonts that fail to load
-   and fixed-bar occlusion are `ui-probe`'s.
+   and fixed-bar occlusion are `ui-probe`'s. Bundle detection works **the same way as `find_bundle` in `conformance.sh`** (the standard place first, otherwise a depth-5 sweep for
+   `manifest.json` with `screens/` · `assets/` beside it · 3.52.0) — so a bundle received outside the standard place is not read as "absent" and the check is not switched off.
 10. **Leaving items in the plan sends the turn back once** (v3.50.0). Block if `dev/active/*/tasks.md` has an unchecked item · an unfinished row in the screen map table · a screen that is
    "done" with no comparison record (`done · compared <date>`) · a Costly-or-higher slice finished with no review record, or if every item is done but there is no `/completion-review` trace.
    **If it stops again in the same state, it passes** (the state fingerprint `closure-seen`) — stopping midway is legitimate, and a gate that blocks every turn is switched off. Two runs from the same input
    (2026-12) ended as "done" with the last slices of their own plan left over (doc sync · full screen-map comparison · the closing review): 0/28 checked · 381 of 385 screen rows not started, 8 slices missing a required review.
    Only the run that had step instructions verified deeply — those instructions (design review · requirements cross-check · fix after verification) were moved into the skill steps and this gate.
+11. **Evidence carries the result and carries the call, not just the run** (v3.52.0 · calm-weather rehearsal 2026-12-06). (a) A screen counts as compared only when the exit code of the **latest** comparison
+   evidence line for its id is `0` or `shot` — if the latest line is a defect code it is counted separately as "defects left after comparison" (`CMPDEF`) and does not close. (b) `conformance.sh assets`
+   leaves an `@assets` line (exit code) on every run, and when every screen is closed (there are done rows and no unfinished row) but that latest line is missing or 1, it stays open.
+   (c) If a review record names the plugin reviewer (`orangekit-reviewer`) but `skilluse.log` has no `agent:…reviewer` line, it is "no trace of the reviewer being called" —
+   nothing is judged if the log file does not exist, and the record of another reviewer (a person, codex) is not a subject of judgement.
+12. **A screen edit after the comparison makes that evidence stale** (v3.52.0). When there is a design bundle and `conformance.log` has a screen evidence line, if the last edit time of a screen source this session changed (tsx · jsx · vue · svelte · css · scss)
+   is later than the newest screen evidence time **at second precision**, it blocks as a plan kind — it is evaluated even with no `dev/active/*/tasks.md` (a follow-up change after the work was archived). If the edit time is unknown nothing is judged.
+   Limit: css · scss reach it only when the same session also changed a file with a source extension.
+13. **A block continues inside a chain** (v3.52.0). Even when verification is stale (the last edit is after the last verification) the plan gates (8 to 11) are **evaluated too**. If the verify reason is the same as the
+   block just before it and would drop to a notice but the plan reason can still block, the plan block is emitted (one JSON per stop). `closure-seen` (the state already announced) silences
+   the plan gate only at **the first stop of a new prompt**, and inside a chain `_block`'s rule (a notice when the same reason repeats · 3 per kind) judges — plan → verify →
+   plan (state unchanged) blocks again, plan → plan (state unchanged) is a notice, and a new prompt in an already-announced state is silent. In the calm-weather rehearsal the gate was released in the order plan block → verify block →
+   verify repeats, and the screen comparison ended at 0 runs.
 
 **Why it exists** — v2's `stop-guard` **never once blocked.** There were two reasons, and each left a
 different lesson:
@@ -340,11 +355,12 @@ Two scripts asserting the same content is itself a source of drift.
 
 ---
 
-### ⑤ `track-skill` — PostToolUse (matcher `Skill`)
+### ⑤ `track-skill` — PostToolUse (matcher `Skill|Agent|Task`)
 
 **What it does** (`scripts/track-skill.sh`) — it appends one line with the invoked skill name and the UTC time
 to `skilluse.log`, emits the `build→track-skill` edge, and rotates past 5000 lines.
-That is all.
+A subagent call (`Agent` · `Task`) is left as `time|agent:<subagent_type>` (`agent:general-purpose` when there is no type) (3.52.0) —
+the evidence by which `build-gate` tells "there is a review record but no trace of the reviewer being called". `doctor --usage` does not count `agent:` lines as skills.
 
 **Why it exists** — without it, "cleaning up unused skills" is guesswork forever. The v2 audit had to treat
 "the output directory is empty" as evidence of use. To keep the discipline **nothing is culled without
@@ -403,7 +419,7 @@ this is a case of making an exception where the rule harms the purpose and **wri
 | --- | --- | --- | --- |
 | `.claude/.orangekit/hookrun.log` | every hook (`orangekit_heartbeat`) | the survival rate in `session-brief` · `doctor --usage` | 2000 rows → most recent 1000 |
 | `.claude/.orangekit/graph.log` | hooks (`orangekit_edge`) | edge traversal in `doctor --usage` | — |
-| `.claude/.orangekit/skilluse.log` | `track-skill` | the never-invoked list in `doctor --usage` | 5000 rows → most recent 2500 |
+| `.claude/.orangekit/skilluse.log` | `track-skill` (skill names · `agent:<type>`) | the never-invoked list in `doctor --usage` · the reviewer-call verdict of `build-gate` | 5000 rows → most recent 2500 |
 | `.claude/.orangekit/session-baseline.txt` | `session-brief` | `build-gate` | overwritten every session. **One** thing, `orangekit_worktree_snapshot` in `common.sh`, owns the creation and comparison formula — two copies of it were the root of the v3.27.0 defect |
 
 There is **only one** reason the location can be redirected with `ORANGEKIT_STATE_DIR` / `ORANGEKIT_HANDOFF_DIR`:
@@ -1125,7 +1141,10 @@ A project that needs it installs it explicitly — the command is in Step 6 of t
 npm i -D playwright && npx playwright install chromium
 ```
 
-Without it, `ui-probe` **guides you to the install command and stops**, with exit 2. It does not pass silently.
+Without it, `ui-probe` **installs it by itself once** (3.52.0) — not into the project's `package.json` but into the harness-owned directory
+`.claude/.orangekit/tools` with `npm i --prefix` + `playwright install chromium`, and the resolution order is cwd → tools. It answers a rehearsal that read "no browser" as an environment limit and skipped the comparison
+(0 runs even with a network). With `ORANGEKIT_UI_PROBE_NO_INSTALL=1` it does not install, and if the install fails it gives exit 2 and the reason (the last line of the install
+command) — **neither a silent pass nor folded into a defect.** A failure is left as a marker (`tools/install-failed`) and is not retried within an hour.
 
 ### Block proof — the proof of this device only actually ran in v3.27.0
 

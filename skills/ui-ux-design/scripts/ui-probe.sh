@@ -31,6 +31,13 @@
 #       The quality measurements (contrast · touch target · body size · cursor · motion) are **WARN and do not raise the exit code** —
 #       if a false positive such as text over an image spreads into a block, the user turns the guard off.
 #
+# Browser self-install: if playwright (or its chromium) cannot be found, it installs it by itself **once** and tries again — "no browser" is not a reason to skip
+#       the screen comparison (2026-12 rehearsal: with a network available it did not install and ended with 0 comparisons). The install location is not the
+#       project's package.json but a harness-owned directory `<state dir>/tools` (default .claude/.orangekit/tools — excluded from snapshots and the source-change verdict):
+#       `npm i --prefix <tools> playwright` → `<tools>/node_modules/.bin/playwright install chromium`. Resolution order is cwd → tools.
+#       With ORANGEKIT_UI_PROBE_NO_INSTALL=1 it does not install. If the install fails it gives exit 2 and the reason (the last line of the install command) —
+#       **neither a silent pass nor a defect.** A failure is left as a tools/install-failed marker and is not retried for 1 hour (or until the marker is deleted).
+#
 # Exit codes: 0 = no defects · 1 = defects found · 2 = undecidable (node·playwright·connection failure)·usage error
 set -uo pipefail   # no -e: run every check to the end and emit the whole report
 
@@ -55,6 +62,10 @@ num()  { local v; v=$(printf '%s' "${1:-}" | tr -d '[:space:]'); case "$v" in ''
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 RUNNER="$HERE/ui-probe.browser.mjs"
+SELF_ABS="$HERE/$(basename "${BASH_SOURCE[0]}")"
+# Harness-owned tools directory — does not touch the project's package.json. conformance.sh passes ORANGEKIT_STATE_DIR
+TOOLS_DIR="${ORANGEKIT_STATE_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}/.claude/.orangekit}/tools"
+PROVISION_MSG=""
 
 URL=""; READY=""; VIEWPORTS="mobile,desktop"; OUT=""; IGNORE=""; RECON=0
 TIMEOUT=15; QUALITY=1; JSON_ONLY=0; MODE="run"; INSECURE_OK=0; COMPARE=""
@@ -73,7 +84,7 @@ while [ $# -gt 0 ]; do
     --compare)  COMPARE="${2:-}"; shift 2 || exit 2 ;;
     --json)     JSON_ONLY=1; shift ;;
     --self-test) MODE="selftest"; shift ;;
-    -h|--help)  sed -n '2,34p' "$0" | sed -E 's/^#[[:space:]]?//'; exit 0 ;;
+    -h|--help)  sed -n '2,41p' "$0" | sed -E 's/^#[[:space:]]?//'; exit 0 ;;
     *) printf "unknown option: %s (see --help)\n" "$1" >&2; exit 2 ;;
   esac
 done
@@ -88,15 +99,56 @@ command -v node >/dev/null 2>&1 || {
 probe() {   # $1 url  $2 outdir("" means no screenshots)  → JSON into RESULT, returns 0/2
   local url="$1" outdir="$2" cfg
   cfg=$(node -e '
-    const [url,ready,vps,out,ignore,recon,timeout,quality,insecure,compare] = process.argv.slice(1);
+    const [url,ready,vps,out,ignore,recon,timeout,quality,insecure,compare,toolsDir] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       url, ready: ready || null, viewports: vps.split(",").map(s=>s.trim()).filter(Boolean),
       out: out || null, ignore: ignore || null, recon: recon === "1",
-      timeout: Number(timeout), quality: quality === "1", insecureOriginOk: insecure === "1", compare: compare || null,
+      timeout: Number(timeout), quality: quality === "1", insecureOriginOk: insecure === "1", compare: compare || null, toolsDir: toolsDir || null,
     }));
-  ' "$url" "$READY" "$VIEWPORTS" "$outdir" "$IGNORE" "$RECON" "$TIMEOUT" "$QUALITY" "$INSECURE_OK" "$COMPARE")
+  ' "$url" "$READY" "$VIEWPORTS" "$outdir" "$IGNORE" "$RECON" "$TIMEOUT" "$QUALITY" "$INSECURE_OK" "$COMPARE" "$TOOLS_DIR")
   RESULT=$(node "$RUNNER" "$cfg" 2>/dev/null)
   return $?
+}
+
+# ── browser self-install ───────────────────────────────────────────────
+# Returns 0 = the install was attempted and finished (worth probing again) · 1 = not done or failed (reason in PROVISION_MSG)
+_prov_fail() {   # $1 reason — leave a marker and put the reason in PROVISION_MSG
+  PROVISION_MSG="$1"
+  mkdir -p "$TOOLS_DIR" 2>/dev/null && printf '%s\n' "$1" > "$TOOLS_DIR/install-failed" 2>/dev/null || true
+  return 1
+}
+provision() {
+  if [ "${ORANGEKIT_UI_PROBE_NO_INSTALL:-}" = "1" ]; then
+    PROVISION_MSG="auto-install is off (ORANGEKIT_UI_PROBE_NO_INSTALL=1) — install it yourself: npm i -D playwright && npx playwright install chromium"; return 1
+  fi
+  local mark="$TOOLS_DIR/install-failed"
+  # Do not repeat the same failure on every call — if the marker is within 60 minutes, give its reason as it is (deleting the marker retries at once)
+  if [ -f "$mark" ] && [ -z "$(find "$mark" -mmin +60 2>/dev/null)" ]; then
+    PROVISION_MSG="the previous auto-install failed (not retried within 60 minutes · delete $mark to retry): $(tail -3 "$mark" 2>/dev/null | tr '\n' ' ')"; return 1
+  fi
+  command -v npm >/dev/null 2>&1 || { _prov_fail "npm is missing so playwright cannot be installed — install Node.js (npm)"; return 1; }
+  mkdir -p "$TOOLS_DIR" 2>/dev/null || { PROVISION_MSG="cannot create the tools directory: $TOOLS_DIR"; return 1; }
+  printf '*\n' > "$TOOLS_DIR/.gitignore" 2>/dev/null || true     # tools are not subject to commits or the change verdict
+  printf '  %sno browser — installing one automatically, once → %s%s\n' "$C_D" "$TOOLS_DIR" "$C_0" >&2
+  local log="$TOOLS_DIR/install.log" pw="$TOOLS_DIR/node_modules/.bin/playwright"
+  { [ -x "$pw" ] || npm i --prefix "$TOOLS_DIR" playwright --no-audit --no-fund --loglevel=error >"$log" 2>&1; } \
+    || { _prov_fail "npm i playwright failed: $(tail -3 "$log" 2>/dev/null | tr '\n' ' ')"; return 1; }
+  [ -x "$pw" ] || { _prov_fail "the playwright executable was not created: $pw"; return 1; }
+  "$pw" install chromium >>"$log" 2>&1 \
+    || { _prov_fail "playwright install chromium failed: $(tail -3 "$log" 2>/dev/null | tr '\n' ' ')"; return 1; }
+  rm -f "$mark" 2>/dev/null || true
+  return 0
+}
+# If the result is "no playwright · no chromium", install once and probe again — other undecidable causes (connection failure etc.) are not solved by installing
+probe_with_provision() {   # same arguments as probe → RESULT · returns 0/2
+  local rc=0
+  probe "$@" || rc=$?
+  if printf '%s' "$RESULT" | grep -qE '"undecidable":"(playwright|chromium)'; then
+    if provision; then probe "$@" || rc=$?
+    else return 2   # the reason (PROVISION_MSG) is printed by report
+    fi
+  fi
+  return $rc
 }
 
 # ── verdict + formatting ─────────────────────────────────────────────
@@ -111,6 +163,7 @@ report() {   # $1 JSON
   if [ -n "$und" ]; then
     printf "undecidable — %s\n" "$und" >&2
     printf '%s' "$j" | jq -r '.hint // empty' >&2
+    [ -n "$PROVISION_MSG" ] && printf 'auto-install: %s\n' "$PROVISION_MSG" >&2
     return 2
   fi
 
@@ -226,10 +279,42 @@ run_self_test() {
   sec "undecidable path (missing dependency → exit 2)"
   # Point cwd at an empty directory with no node_modules so playwright resolution fails.
   local empty rc; empty=$(mktemp -d)
-  rc=0; (cd "$empty" && node "$RUNNER" '{"url":"about:blank","viewports":["desktop"],"timeout":5}' >/dev/null 2>&1) || rc=$?
-  rm -rf "$empty"
+  # These checks download nothing — they run with the self-install switched off by ORANGEKIT_UI_PROBE_NO_INSTALL=1 (hermetic)
+  rc=0; (cd "$empty" && ORANGEKIT_UI_PROBE_NO_INSTALL=1 node "$RUNNER" '{"url":"about:blank","viewports":["desktop"],"timeout":5}' >/dev/null 2>&1) || rc=$?
   if [ "$rc" -eq 2 ]; then ok "playwright missing → exit 2 (undecidable, not a block)"
   else bad "playwright is missing yet exit ${rc}" "folding undecidable into a defect makes a false positive"; fi
+
+  sec "browser self-install (proving only the branches, downloading nothing)"
+  local ro
+  # (a) opt-out: it does not install, gives exit 2 + the reason, and no node_modules appears in the tools directory
+  rc=0; ro=$(cd "$empty" && ORANGEKIT_STATE_DIR="$empty/state" ORANGEKIT_UI_PROBE_NO_INSTALL=1 bash "$SELF_ABS" --url about:blank --viewport desktop 2>&1) || rc=$?
+  if [ "$rc" -eq 2 ] && printf '%s' "$ro" | grep -q 'auto-install is off' && [ ! -d "$empty/state/tools/node_modules" ]; then
+    ok "ORANGEKIT_UI_PROBE_NO_INSTALL=1 → no install, exit 2 · reason 'auto-install is off'"
+  else bad "the opt-out path went wrong (exit ${rc})" "$(printf '%s' "$ro" | tail -3)"; fi
+  # (b) resolution order: when cwd has none, the tools directory's playwright is **found and used** (the launch-failure reason of a fake package is the proof)
+  mkdir -p "$empty/state/tools/node_modules/playwright"
+  printf '{"name":"playwright","version":"0.0.0","main":"index.js"}\n' > "$empty/state/tools/node_modules/playwright/package.json"
+  printf 'module.exports = { chromium: { launch: async () => { throw new Error("stub-launch-marker"); } } };\n' > "$empty/state/tools/node_modules/playwright/index.js"
+  rc=0; ro=$(cd "$empty" && node "$RUNNER" "{\"url\":\"about:blank\",\"viewports\":[\"desktop\"],\"timeout\":5,\"toolsDir\":\"$empty/state/tools\"}" 2>/dev/null) || rc=$?
+  # (Node 24 rarely dies with 139 during shutdown after process.exit(2) — the output is already out by then, so judge by the output and allow only 2 · 139 as the code)
+  if { [ "$rc" -eq 2 ] || [ "$rc" -eq 139 ]; } && printf '%s' "$ro" | grep -q 'tools:playwright: stub-launch-marker'; then
+    ok "resolution order cwd → tools: it finds the tools directory's playwright and tries to launch it"
+  else bad "the tools directory is not in the resolution order (exit ${rc})" "$(printf '%s' "$ro" | head -c 300)"; fi
+  rm -rf "${empty:?}/state"
+  # (c) failure marker: a marker within 60 minutes is not retried and its reason is given (npm is not called)
+  mkdir -p "$empty/state/tools"; printf 'fake install failure reason\n' > "$empty/state/tools/install-failed"
+  rc=0; ro=$(cd "$empty" && ORANGEKIT_STATE_DIR="$empty/state" bash "$SELF_ABS" --url about:blank --viewport desktop 2>&1) || rc=$?
+  if [ "$rc" -eq 2 ] && printf '%s' "$ro" | grep -q 'fake install failure reason' && [ ! -d "$empty/state/tools/node_modules" ]; then
+    ok "recent failure marker → no retry, exit 2 · the earlier reason is given as it is"
+  else bad "the failure-marker path went wrong (exit ${rc})" "$(printf '%s' "$ro" | tail -3)"; fi
+  # (d) the path that really attempts the install — with a fake npm that fails: it tries, gives the install command's last line as the reason, leaves the marker, and exits 2 (neither a silent pass nor a defect)
+  rm -rf "${empty:?}/state"; mkdir -p "$empty/bin"
+  printf '#!/bin/bash\necho "fake-npm-boom" >&2\nexit 1\n' > "$empty/bin/npm"; chmod +x "$empty/bin/npm"
+  rc=0; ro=$(cd "$empty" && PATH="$empty/bin:$PATH" ORANGEKIT_STATE_DIR="$empty/state" bash "$SELF_ABS" --url about:blank --viewport desktop 2>&1) || rc=$?
+  if [ "$rc" -eq 2 ] && printf '%s' "$ro" | grep -q 'fake-npm-boom' && [ -s "$empty/state/tools/install-failed" ]; then
+    ok "a failed install attempt → exit 2 · the install command's last line is the reason · the failure marker is left"
+  else bad "the install-failure path went wrong (exit ${rc})" "$(printf '%s' "$ro" | tail -3)"; fi
+  rm -rf "${empty:?}"
 
   # From here on playwright must actually be present.
   # The verdict is on **whether it is null** — a successful result also always carries the
@@ -328,7 +413,7 @@ else
   mkdir -p "$OUT" 2>/dev/null || OUT=""
 fi
 
-probe "$URL" "$OUT"
+probe_with_provision "$URL" "$OUT"
 PROBE_RC=$?
 if [ "$PROBE_RC" -ne 0 ] && [ -z "$RESULT" ]; then
   printf "undecidable — the runner produced no result (node %s)\n" "$(node --version 2>/dev/null)" >&2
@@ -337,6 +422,7 @@ fi
 
 if [ "$JSON_ONLY" -eq 1 ]; then
   printf '%s\n' "$RESULT"
+  [ -n "$PROVISION_MSG" ] && printf 'auto-install: %s\n' "$PROVISION_MSG" >&2
   printf '%s' "$RESULT" | grep -q '"undecidable":null' || exit 2
   # The exit code must be the same whether or not there is formatting — a script that uses --json
   # and takes a defect as a pass is not a gate.

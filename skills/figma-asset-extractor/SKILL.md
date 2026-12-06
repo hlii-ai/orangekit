@@ -1,6 +1,6 @@
 ---
 name: figma-asset-extractor
-description: Reads a Figma design file, breaks its screens down into components, and extracts tokens, component specs, screen layouts, flow diagrams, images and icons into a design bundle under dev/docs/design/figma/. Use when the user gives a Figma URL and asks to "extract the design", "turn the Figma into assets", "pull out the components", or before building a product from a finished plan and design. Implementing a single screen straight into code goes to figma-design-to-code; setting a visual direction when no design exists goes to /ui-ux-design.
+description: Reads a Figma design file, breaks its screens down into components, and extracts tokens, component specs, screen layouts, flow diagrams, images and icons into a design bundle under dev/docs/design/figma/. Use when the user gives a Figma URL and asks to "extract the design", "turn the Figma into assets", "pull out the components", and when a Figma file (URL) is given together with a planning document and the user says "build the product like this" — before the PRD and implementation. Implementing a single screen straight into code goes to figma-design-to-code; setting a visual direction when no design exists goes to /ui-ux-design.
 ---
 
 # /figma-asset-extractor — Figma → design bundle

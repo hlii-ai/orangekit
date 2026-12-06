@@ -60,15 +60,19 @@ image and leaves an evidence line. **Open the composite PNG yourself with the Re
 | Hidden · cut off | a card covered by a fixed bar, text that overflows and is cut |
 | Layout | a big difference in section order · alignment · overlap (a card over a background) · spacing |
 
-**Fix the differences, then compare again with the same command.** When no difference is left, change that row of the table to `done · compared YYYY-MM-DD`.
+**Fix the differences, then compare again with the same command.** If `compare` ended with ui-probe defects (exit 1), that is not a comparison that closes the row —
+evidence carries the result, so if the **latest line** is a defect code the row is "defects left after comparison" (fix and run the same command again → the new line is the latest). When no difference is left, change that row of the table to `done · compared YYYY-MM-DD`.
 A difference you leave on purpose is written `missing elements: <what> — <reason>`, and a screen you will not build `excluded: <reason>`.
 The canonical notation is `.claude/rules/ui-design.md` §0.
 
 - A difference that comes from data (names · numbers · dates) is not a difference. Look at structure · pictures · layout
 - A state a URL cannot reach (a sheet · a modal · mid-animation) is left as a screenshot taken after you produce that state:
   `compare --screen <id> --shot <screenshot.png>` — there is no composite, so open the two PNGs separately
-- If `compare` cannot judge (exit 2 — no node · playwright, connection failed), no evidence is left. That row has not been
-  compared: do not write "compared" in the table and report it as undecidable
+- If the browser (playwright · chromium) is missing, **the tool installs it by itself** (ui-probe does so once, into `.claude/.orangekit/tools`) — "no browser" is not a reason to
+  skip. If `compare` still cannot judge (exit 2), read the "auto-install" reason in the output, try the documented manual install (`npm i -D playwright && npx playwright install chromium`),
+  and run it again. If even that fails, no evidence is left — that row has not been compared: do not write "compared" in the table, report it as
+  "blocked", and leave the row open (do not close it)
+- **After comparing, a screen edit means compare again — the evidence must be later than the last edit.** The end-of-turn gate checks whether the last edit of a screen source (tsx · jsx · vue · svelte · css · scss) is later than the latest evidence line (the same holds for follow-up changes after the work was archived). If an edit does not change how the screen looks, report it as such
 - If differences remain after fixing the same screen 3 times, stop and write the remaining differences in the table and the report
 
 ## 4. Asset audit
@@ -78,7 +82,7 @@ bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" assets
 ```
 
 Among the assets the documents of screens marked implemented point at (`image` · `image-crop` · icons), it lists those that are nowhere in the app source,
-and those where the original sheet went in where a crop belongs. Fix the result — **copy the asset from the bundle into the app** and use it in that place
+and those where the original sheet went in where a crop belongs. Every run leaves an evidence line (`@assets` · exit code), and the end-of-turn gate checks that its **latest line is 0**. Fix the result — **copy the asset from the bundle into the app** and use it in that place
 (do not reference the input bundle path directly). Go back to 3 and compare the fixed screen again.
 If it cannot find the source directory, pass `--src <directory>`.
 
@@ -99,8 +103,11 @@ bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" status            # when closi
 bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" status --closing  # when closing the whole work — unfinished rows are defects too
 ```
 
-"Closed as done with no evidence" must be 0. The end-of-turn gate · the reviewer · `/completion-review` use the same verdict —
-a row where only a date was written in the table and `compare` was never run is counted as not compared.
+"Closed as done with no evidence" and "comparison defects left" must be 0, and `--closing` also looks at the asset-check evidence. The end-of-turn gate · the reviewer · `/completion-review` use the same
+verdict — a row where only a date was written in the table and `compare` was never run is counted as not compared.
+
+**When closing the whole work, go through one more independent pass** — hand the composite PNG paths (`.claude/.orangekit/conformance/<id>/compare-*.png`) to `orangekit-reviewer` (design lens).
+Fix Important and above and compare again with the same command (a row closes when its new latest line is 0).
 
 In the report write only what was actually done: screens compared / screens remaining, differences fixed, differences left and why, rows that were undecidable.
 
@@ -110,4 +117,5 @@ leave the remaining rows as they are and report "N screens not compared" — an 
 ## The evidence line
 
 `conformance.sh compare` leaves one line per comparison in `.claude/.orangekit/conformance.log`:
-`time|screen id|URL|preview|composite PNG|ui-probe exit code`. Do not write this file by hand — it is evidence only if it is the trace of a run.
+`time|screen id|URL|preview|composite PNG|ui-probe exit code` (`assets` leaves `time|@assets|…|exit code`). A row closes only when field 6 of the **latest line** for its screen id is `0` or `shot`.
+Do not write this file by hand — it is evidence only if it is the trace of a run.

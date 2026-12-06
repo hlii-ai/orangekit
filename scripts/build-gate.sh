@@ -4,13 +4,21 @@
 # Blocks an attempt to finish after editing source code without running the build/tests.
 #
 # There were two reasons v2's stop-guard never blocked even once:
-#   1. It emitted {"decision":"block","reason":...} — the Stop event does not support that field.
-#      The only supported fields are additionalContext / continue / systemMessage.
+#   1. It got the output format wrong — Stop **sends the model back** with `{"decision":"block","reason":...}` (official hooks docs §Stop,
+#      docs/platform-contract.md). v2 believed the field was "unsupported" and used continue/systemMessage — which ends the session or
+#      is visible only to the user.
 #   2. `tail -200 transcript | grep -qE "(build|test)"` — the word "test" appearing
 #      anywhere in the conversation was enough to pass.
 #
 # v3 (1) emits decision:block + reason, which **sends the model back** (up to 3.50.0 it was continue:false — that ended the session) and
 #     (2) parses the transcript JSONL and looks only at actual Bash tool calls.
+#
+# How a block continues **inside a chain** (3.52.0 · calm-weather rehearsal 2026-12-06): after a send-back, every stop is judged again, but
+#   (a) the verify and plan gates are independent — even when verification is stale (the last edit is after the last verification) the plan gate is **evaluated too**
+#   (b) a stop emits only one JSON object. If the verify reason is the same as the block just before it and would drop to a notice, but the plan reason can still
+#      block, the plan block is emitted (so the side that is blocked is never released, instead of verify → plan → verify …)
+#   (c) `closure-seen` (the state already announced) silences the plan gate only at **the first stop of a new prompt** (not stop_hook_active).
+#      Inside a chain, only `_block`'s rule (a notice when the same reason repeats · 3 per kind) judges
 
 # Read directly from fd 0 — reopening it by the `/dev/stdin` path cannot read a socket stdin on Linux (security-check.sh line 17 comment is the source of truth)
 INPUT=$(cat 2>/dev/null) || INPUT=''; ORANGEKIT_BLIND=0; [ -n "$INPUT" ] || { INPUT='{}'; ORANGEKIT_BLIND=1; }
@@ -36,6 +44,15 @@ orangekit_edge "build" "build-gate"   # automatic at Stop — records the traver
 # (per whole session when headless): after one "verification did not run" send-back, the plan · screen comparison verdicts would never run again.
 # A block is a send-back (`decision:block`), so the model works and stops again. We judge again then, but ⓐ if the reason text is **identical** to the
 # immediately preceding block (nothing changed) it is lowered to a notice, and ⓑ blocks of the same kind are issued at most 3 times per session. The platform also cuts off at 8 consecutive calls without a tool call.
+_would_degrade() {   # $1 kind  $2 reason — would `_block` lower this reason to a notice? (no side effects). Not so at the first stop of a new chain
+  local kind="$1" reason="$2" sid log last n key
+  [ "$STOP_ACTIVE" = "true" ] || return 1
+  sid=${SESSION_ID//[^A-Za-z0-9._-]/}; log="$(orangekit_state_dir)/stop-blocks.${sid:-nosession}"
+  key="$kind $(printf '%s' "$reason" | cksum | awk '{ print $1 }')"
+  last=$(tail -1 "$log" 2>/dev/null || true)
+  n=$(orangekit_num "$(grep -c "^$kind " "$log" 2>/dev/null || true)")
+  [ "$last" = "$key" ] || [ "$n" -ge 3 ]
+}
 _block() {   # $1 kind (verify · plan)  $2 reason
   local kind="$1" reason="$2" sid log last n key
   sid=${SESSION_ID//[^A-Za-z0-9._-]/}; log="$(orangekit_state_dir)/stop-blocks.${sid:-nosession}"
@@ -76,6 +93,9 @@ if [ -n "$_bh" ]; then
   fi
 fi
 
+# "A run is left in hookrun" and "the verdict was reached" are different — the heartbeat only says the hook started (2026-12-06: the gate was left as a run at every Stop
+# but fell out as "no changed source" through three whole sessions and never judged once). The reason a verdict was skipped and the fact it was reached are left by the same heartbeat convention (field 5).
+_gate_note() { orangekit_heartbeat 0 "$1"; }
 if [ -z "$CURRENT" ]; then
   CHANGED=""   # a clean tree: both branches below would give "" (the one empty line they see is dropped by the `$( )`)
 elif [ -f "$BASELINE" ]; then
@@ -91,11 +111,11 @@ fi
 
 # Source extensions only (config, docs and markdown excluded)
 # dart is the Flutter app axis — leave it out and a session that only edited .dart passes with no verification
-[ -z "$CHANGED" ] && exit 0   # = SRC_CHANGED empty below, without its three greps
+[ -z "$CHANGED" ] && { _gate_note "not judged: no changed files"; exit 0; }   # = SRC_CHANGED empty below, without its three greps
 SRC_CHANGED=$(grep <<<"$CHANGED" -E '\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|dart|rb|php|vue|svelte)$' \
   | grep -vE '\.(config|test|spec)\.' | grep -vE '^\s*$' || true)
 
-[ -z "$SRC_CHANGED" ] && exit 0
+[ -z "$SRC_CHANGED" ] && { _gate_note "not judged: no changed files with a source extension"; exit 0; }
 
 # ── 1-b. Keep only what **this session** changed ──────────────────────
 # The snapshot difference is "what changed in the working tree", not "what this session changed". When other sessions
@@ -310,7 +330,8 @@ $(cd "$ORANGEKIT_ROOT" 2>/dev/null && pwd -P)" awk '
     END { for (i = 1; i <= n; i++) if (hit[i]) print w[i] }' "$ORANGEKIT_TI"
 }
 SRC_CHANGED=$(_session_touched)
-[ -z "$SRC_CHANGED" ] && exit 0
+[ -z "$SRC_CHANGED" ] && { _gate_note "not judged: no source touched by this session"; exit 0; }
+_gate_note "judgement reached: this session changed source files"
 
 SRC_COUNT=$(orangekit_num "$(grep <<<"$SRC_CHANGED" -c . || printf '0')")
 [ "$SRC_COUNT" -eq 0 ] && exit 0
@@ -428,8 +449,8 @@ if [ "$BUILD_RAN" -eq 0 ]; then _verify_cmd_ran && BUILD_RAN=1; else _verify_cmd
 # The time is the index's Z line (ISO UTC for main and subagents alike). An edit = the source path of an Edit·Write, or a Bash write segment
 # (`sed -i` · `>`/`>>` · `tee` · `cp`/`mv` destination) that points at a changed file of this session. An edit and a verification inside the same assistant entry
 # (the same time) count as the verification being later. If an entry without a time is mixed in (an old cache) no order judgment is made — undecidable.
-_last_edit_ts() {
-  ORANGEKIT_SRC_LIST="$SRC_CHANGED" awk '
+_last_edit_ts() {   # $1 target file list (newline-separated) — if absent, every source this session changed
+  ORANGEKIT_SRC_LIST="${1:-$SRC_CHANGED}" awk '
     function endswith(s, t) { return length(s) >= length(t) && substr(s, length(s) - length(t) + 1) == t }
     function is_src(p,   i) { if (p ~ /^[A-Za-z]:\\/) gsub(/\\/, "/", p)
       for (i = 1; i <= n; i++) if (p == w[i] || endswith(p, "/" w[i])) return 1
@@ -466,6 +487,17 @@ fi
 # wherever it is written (a mapping row · `Excluded: FR-nnn — reason` · an abbreviation like `FR-101·102·104~110`). With no PRD or no mapping table nothing is judged.
 # Missing-table verdict — run4 (2026-12) had no FR mapping table in tasks.md, so the FR check never turned on (21 of 97 PRD FRs unmentioned), and one
 # deliverable built from the same bundle finished with screen elements missing because it had no "Screen map". A structure where the check runs only if the table exists is a hole: skip the table and you pass.
+# Is there a design bundle (or MASTER.md)? — **the same way as conformance.sh find_bundle** (if the two differ, one of them becomes a lie):
+# the standard place (dev/docs/design) first, otherwise a shallow sweep (depth 5) for manifest.json, and one with screens/ and assets/ beside it counts as a bundle.
+# A project whose supplied bundle sat somewhere else read as "no bundle" and the screen-map table check was switched off (review E · 2026-12).
+_has_design_bundle() {
+  { find "$ORANGEKIT_ROOT/dev/docs/design" -maxdepth 3 -type f \( -name manifest.json -o -name MASTER.md \) 2>/dev/null || true; } | grep -q . && return 0
+  local f
+  while IFS= read -r f; do
+    [ -d "$(dirname "$f")/screens" ] && [ -d "$(dirname "$f")/assets" ] && return 0
+  done < <({ find "$ORANGEKIT_ROOT" -maxdepth 5 \( -name node_modules -o -name .git -o -path "$ORANGEKIT_ROOT/.claude/.orangekit" \) -prune -o -name manifest.json -type f -print 2>/dev/null || true; } | head -50)
+  return 1
+}
 _missing_tables() {   # stdout: "FR" · "SCREEN" lines — tables that should exist but do not
   local tf
   tf=$({ ls "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; } | head -1); [ -n "$tf" ] || return 0
@@ -473,7 +505,7 @@ _missing_tables() {   # stdout: "FR" · "SCREEN" lines — tables that should ex
   if { find "$ORANGEKIT_ROOT/dev/docs/prd" "$ORANGEKIT_ROOT/docs/prd" -name '*.md' -type f 2>/dev/null || true; } | grep -q .; then
     grep -qE '^\| *\**FR[-_ ]?[0-9]+' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || printf 'FR\n'
   fi
-  if { find "$ORANGEKIT_ROOT/dev/docs/design" -maxdepth 3 -type f \( -name manifest.json -o -name MASTER.md \) 2>/dev/null || true; } | grep -q .; then
+  if _has_design_bundle; then
     grep -qE '^## *(Screen map|화면 대조)' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || printf 'SCREEN\n'
   fi
   return 0
@@ -511,8 +543,11 @@ _fr_unmapped() {   # stdout: one unresolved FR id per line, last line "BLANK <nu
       for (i = 2; i <= n; i++) { v = c[i]; gsub(/[[:space:]]/, "", v); if (v == "") { blank++; break } } }
     END { print blank + 0 }' {} 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
 }
-FR_BLOCK=""
-if [ "$BUILD_RAN" -eq 1 ]; then
+FR_BLOCK=""; PLAN_KEY=""
+# The plan gates (2-e · 2-f) are evaluated not only when verification ran but **also when it ran but is stale** — at the moment a repeated verify block drops to a notice
+# the plan gate must still be able to block (calm-weather rehearsal: plan block → verify block → verify repeats → the plan was never evaluated again and was released)
+PLAN_EVAL=0; { [ "$BUILD_RAN" -eq 1 ] || [ -n "${STALE_VERIFY:-}" ]; } && PLAN_EVAL=1
+if [ "$PLAN_EVAL" -eq 1 ]; then
   _mt=$(_missing_tables 2>/dev/null || true)
   if grep -q '^FR$' <<<"$_mt"; then
     FR_BLOCK='A PRD exists but `dev/active/*/tasks.md` has **no FR mapping table** — without the table nobody counts the missing requirements. Fill in a `| FR | Slice | Endpoint / screen | Test |` table with every FR of the PRD (what you will not do gets `Excluded: FR-nnn — reason`) and finish again.'
@@ -543,17 +578,30 @@ fi
 _plan_open() {   # stdout: "BOX n" · "SCREEN n" · "SLICE <title>" (a slice with unchecked boxes, at most 6)
   local tfiles
   tfiles=$({ ls "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; }); [ -n "$tfiles" ] || return 0
-  # "Compared" is counted by **evidence**, not by the row's text — the 2nd field of the `conformance.log` that `/design-conformance` (conformance.sh compare)
-  # leaves for each screen (the screen id) must equal that row's id (the first token of the first cell). Measured 2026-12: a run that never compared once
-  # ended with "screen map all done · /completion-review" ticked — writing a date is not a comparison.
-  local _ev; _ev=$(cut -d'|' -f2 "$(orangekit_state_dir)/conformance.log" 2>/dev/null | sort -u || true)
-  printf '%s\n' "$tfiles" | xargs -I{} cat {} 2>/dev/null | ORANGEKIT_CONF_IDS="$_ev" awk '
-    BEGIN { k = split(ENVIRON["ORANGEKIT_CONF_IDS"], e, "\n"); for (i = 1; i <= k; i++) if (e[i] != "") ev[e[i]] = 1 }
+  # "Compared" is counted by the **result of the evidence**, not by the row's text — in the `conformance.log` that `/design-conformance` (conformance.sh compare)
+  # leaves for each screen, the **latest line** whose 2nd field equals that row's id (the first token of the first cell) must have a 6th field (the ui-probe exit code)
+  # of `0` or `shot` to count as compared. If the latest line has any other code it is "compared with defects" — compared but not closed (fix and compare again).
+  # Measured 2026-12: a run that never compared once ended with "screen map all done · /completion-review" ticked — writing a date is not a comparison.
+  # While the evidence recorded only the run and not its result, a comparison that reported defects (exit 1) was still counted as "compared" (calm-weather rehearsal · static review A).
+  local _log _ev _as _noagent=0
+  _log="$(orangekit_state_dir)/conformance.log"
+  _ev=$(awk -F'|' '$2 != "" && $2 != "@assets" { c[$2] = $6 } END { for (k in c) print k "\t" ((c[k] == "0" || c[k] == "shot") ? "clean" : "defect") }' "$_log" 2>/dev/null || true)
+  # Asset-check evidence — the 6th field of the latest `@assets` line that `conformance.sh assets` leaves on every run (0 means pass)
+  _as=$(awk -F'|' '$2 == "@assets" { c = $6; f = 1 } END { if (!f) print "none"; else if (c == "0") print "ok"; else print "fail" }' "$_log" 2>/dev/null || true)
+  # Evidence of a review call — is there an `agent:…reviewer` line in skilluse.log? If the file itself is missing, nothing is judged (undecidable != block)
+  local _sl; _sl="$(orangekit_state_dir)/skilluse.log"
+  if [ -f "$_sl" ] && ! grep -qE '\|agent:[^|]*reviewer$' "$_sl" 2>/dev/null; then _noagent=1; fi
+  printf '%s\n' "$tfiles" | xargs -I{} cat {} 2>/dev/null | ORANGEKIT_CONF_EV="$_ev" ORANGEKIT_ASSET_STATE="$_as" ORANGEKIT_NO_REVIEWER_AGENT="$_noagent" awk '
+    BEGIN { k = split(ENVIRON["ORANGEKIT_CONF_EV"], e, "\n"); for (i = 1; i <= k; i++) if (e[i] != "") { split(e[i], kv, "\t"); ev[kv[1]] = kv[2] } }
     function flush_slice() {   # a finished slice (has checks, none unchecked) of Costly or higher with no dated review record is unreviewed
-      if (slice != "" && s_costly && s_box > 0 && s_open == 0 && !s_review) { norev++; if (nr < 6) { nr++; rv[nr] = slice } }
-      s_costly = 0; s_box = 0; s_open = 0; s_review = 0
+      if (slice != "" && s_costly && s_box > 0 && s_open == 0) {
+        if (!s_review) { norev++; if (nr < 6) { nr++; rv[nr] = slice } }
+        # the record names the plugin reviewer (orangekit-reviewer) but there is no trace that subagent was called — other reviewers (a person, codex, ...) are not judged
+        else if (s_rvplug && ENVIRON["ORANGEKIT_NO_REVIEWER_AGENT"] == "1") { noinv++; if (ni < 6) { ni++; iv[ni] = slice } }
+      }
+      s_costly = 0; s_box = 0; s_open = 0; s_review = 0; s_rvplug = 0
     }
-    /^## *(화면 대조|Screen map)/ { flush_slice(); slice = ""; sm = 1; hdr = 0; next }
+    /^## *(화면 대조|Screen map)/ { flush_slice(); slice = ""; sm = 1; hdr = 0; smtab = 1; next }
     /^## / { flush_slice(); slice = ""; sm = 0 }
     /^###+ / { flush_slice(); slice = $0; sub(/^#+ */, "", slice) }
     sm && /^\|/ {
@@ -562,40 +610,81 @@ _plan_open() {   # stdout: "BOX n" · "SCREEN n" · "SLICE <title>" (a slice wit
       n = split($0, c, "|"); st = c[n - 1]; gsub(/^[ \t*`]+|[ \t*`]+$/, "", st); st = tolower(st)
       if (st ~ /^(제외|excluded|n\/a)/) next
       if (st ~ /^(구현|완료|done|implemented)/) {
+        done++
         id = c[2]; gsub(/[`*]/, "", id); sub(/^[ \t]+/, "", id); split(id, tk, /[ \t]/); id = tk[1]
         if (st !~ /(대조|compared|verified)[^|]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ || !(id in ev)) nocmp++
+        else if (ev[id] == "defect") cmpdef++
         next }
       scr++
       next
     }
     slice != "" && /(되돌림 클래스|Reversibility class)[^:]*:/ { if ($0 ~ /(Costly|Irreversible)/ && $0 !~ /Reversible *\//) s_costly = 1 }
-    slice != "" && /(리뷰|Review)[^|]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ { s_review = 1 }
+    slice != "" && /(리뷰|Review)[^|]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ { s_review = 1; if ($0 ~ /orangekit-reviewer/) s_rvplug = 1 }
     /^[[:space:]]*- \[[ xX]\]/ {
       s_box++; k = gsub(/\[ \]/, "&")
       if (k > 0) { box += k; s_open += k; if (slice != "" && !(slice in seen) && ns < 6) { seen[slice] = 1; ns++; order[ns] = slice } }
     }
-    END { flush_slice(); printf "BOX %d\nSCREEN %d\nNOCMP %d\nNOREVIEW %d\n", box + 0, scr + 0, nocmp + 0, norev + 0
-          for (i = 1; i <= ns; i++) print "SLICE " order[i]; for (i = 1; i <= nr; i++) print "UNREVIEWED " rv[i] }'
+    END { flush_slice()
+          # every screen is closed (there are done rows and no unfinished ones) but the asset-check evidence is missing or has defects
+          noasset = (smtab && done > 0 && scr == 0 && ENVIRON["ORANGEKIT_ASSET_STATE"] != "ok") ? 1 : 0
+          printf "BOX %d\nSCREEN %d\nNOCMP %d\nNOREVIEW %d\nCMPDEF %d\nNOINVOKE %d\nASSET %d %s\n", box + 0, scr + 0, nocmp + 0, norev + 0, cmpdef + 0, noinv + 0, noasset, ENVIRON["ORANGEKIT_ASSET_STATE"]
+          for (i = 1; i <= ns; i++) print "SLICE " order[i]; for (i = 1; i <= nr; i++) print "UNREVIEWED " rv[i]; for (i = 1; i <= ni; i++) print "UNINVOKED " iv[i] }'
 }
-if [ "$BUILD_RAN" -eq 1 ] && [ -z "$FR_BLOCK" ]; then
+if [ "$PLAN_EVAL" -eq 1 ] && [ -z "$FR_BLOCK" ]; then
   _po=$(_plan_open 2>/dev/null || true)
   if [ -n "$_po" ]; then
-    _po_box=$(orangekit_num "$(awk <<<"$_po" '/^BOX /{ print $2 }')"); _po_scr=$(orangekit_num "$(awk <<<"$_po" '/^SCREEN /{ print $2 }')")
-    _po_cmp=$(orangekit_num "$(awk <<<"$_po" '/^NOCMP /{ print $2 }')"); _po_rev=$(orangekit_num "$(awk <<<"$_po" '/^NOREVIEW /{ print $2 }')")
+    _po_n() { orangekit_num "$(awk <<<"$_po" -v k="$1" '$1 == k { print $2 }')"; }
+    _po_box=$(_po_n BOX); _po_scr=$(_po_n SCREEN); _po_cmp=$(_po_n NOCMP); _po_rev=$(_po_n NOREVIEW)
+    _po_def=$(_po_n CMPDEF); _po_inv=$(_po_n NOINVOKE); _po_ast=$(_po_n ASSET)
     _po_msg=""; _po_kind=""
-    if [ "$_po_box" -gt 0 ] || [ "$_po_scr" -gt 0 ] || [ "$_po_cmp" -gt 0 ] || [ "$_po_rev" -gt 0 ]; then
+    if [ "$_po_box" -gt 0 ] || [ "$_po_scr" -gt 0 ] || [ "$_po_cmp" -gt 0 ] || [ "$_po_rev" -gt 0 ] || [ "$_po_def" -gt 0 ] || [ "$_po_inv" -gt 0 ] || [ "$_po_ast" -gt 0 ]; then
       _po_kind=open
-      _po_msg=$(printf 'The plan (`dev/active/*/tasks.md`) **still has unfinished items** — Unchecked items: %s · Unfinished screen map rows: %s · Screens marked done with no comparison evidence: %s · Costly-or-higher slices finished with no review record: %s.\n\n%s%s\n\nIf the work is done, reflect it in the documents now (the checks · the screen row status as `done · compared YYYY-MM-DD` / `excluded: reason` — `/design-conformance` makes a side-by-side image for each screen and leaves an evidence line — a row with only a date is not counted as a comparison · on each slice a `Review: <reviewer> YYYY-MM-DD` line). If work remains, continue. If you have to stop now, report what remains and why — stopping again in the same state is not blocked.\n\n(Writing it in the plan is not the same as doing it — the work runs through the last slice.)' \
-        "$_po_box" "$_po_scr" "$_po_cmp" "$_po_rev" "$(awk <<<"$_po" '/^SLICE /{ sub(/^SLICE /, ""); print "  - " $0 }')" "$(awk <<<"$_po" '/^UNREVIEWED /{ sub(/^UNREVIEWED /, ""); print "  - Unreviewed: " $0 }')")
+      # Make the next action concrete — if a screen has no clean comparison evidence, name `/design-conformance` (so it is not skipped on an environment excuse)
+      _po_next=""
+      if [ "$_po_scr" -gt 0 ] || [ "$_po_cmp" -gt 0 ] || [ "$_po_def" -gt 0 ]; then
+        _po_next=$(printf '\n\n**Next action — `/design-conformance`**: look at the remaining screens with `conformance.sh plan`, run `compare --screen <screen id> --url <URL>` for each screen, then open the composite PNG yourself and fix what it shows. Screens left with defects after comparison: %s — fix and compare again with the same command (a latest evidence line with defects does not close the screen). **A missing browser is not a reason to skip** — ui-probe installs one by itself. If even the install fails, report "blocked" with that reason and leave the row open (do not close it).' "$_po_def")
+      fi
+      [ "$_po_ast" -gt 0 ] && _po_next="$_po_next$(printf '\n\n**Asset check**: every screen is closed but the latest result of `conformance.sh assets` is missing (%s) or has defects — run it, fix, and pass it (the latest line with exit code 0).' "$(awk <<<"$_po" '$1 == "ASSET" { print $3 }')")"
+      [ "$_po_inv" -gt 0 ] && _po_next="$_po_next$(printf '\n\n**Reviewer call**: there is a review record but no trace that the reviewer was called — actually call the `orangekit-reviewer` subagent (the record must be the result of the call).')"
+      _po_msg=$(printf 'The plan (`dev/active/*/tasks.md`) **still has unfinished items** — Unchecked items: %s · Unfinished screen map rows: %s · Screens marked done with no comparison evidence: %s · Screens left with defects after comparison: %s · Costly-or-higher slices finished with no review record: %s · Slices with a review record but no trace of the reviewer being called: %s · Asset checks not passed: %s.\n\n%s%s%s%s\n\nIf the work is done, reflect it in the documents now (the checks · the screen row status as `done · compared YYYY-MM-DD` / `excluded: reason` — `/design-conformance` makes a side-by-side image for each screen and leaves an evidence line — a row with only a date is not counted as a comparison · on each slice a `Review: <reviewer> YYYY-MM-DD` line). If work remains, continue. If you have to stop now, report what remains and why — stopping again in the same state is not blocked.\n\n(Writing it in the plan is not the same as doing it — the work runs through the last slice.)' \
+        "$_po_box" "$_po_scr" "$_po_cmp" "$_po_def" "$_po_rev" "$_po_inv" "$_po_ast" \
+        "$(awk <<<"$_po" '/^SLICE /{ sub(/^SLICE /, ""); print "  - " $0 }')" "$(awk <<<"$_po" '/^UNREVIEWED /{ sub(/^UNREVIEWED /, ""); print "  - Unreviewed: " $0 }')" \
+        "$(awk <<<"$_po" '/^UNINVOKED /{ sub(/^UNINVOKED /, ""); print "  - No trace of the reviewer call: " $0 }')" "$_po_next")
     elif ! grep -q 'completion-review' "$(orangekit_state_dir)/skilluse.log" 2>/dev/null; then
       _po_kind=close
       _po_msg='Every item in the plan is done, but **the work was not closed** — it is still in `dev/active/` and there is no sign that `/completion-review` ran.\n\nCross-check the documents with `/completion-review` (the FR mapping · the screen map · the review records of Costly-or-higher slices). Do the cross-check without asking the user, and defer only the archive move if it needs confirmation. If there is a reason not to close, report it — stopping again in the same state is not blocked.'
       _po_msg=$(printf "$_po_msg")
     fi
     if [ -n "$_po_msg" ]; then
-      _po_key=$(printf '%s|%s' "$_po_kind" "$_po" | cksum | awk '{ print $1 }'); _po_mark="$(orangekit_state_dir)/closure-seen"
-      if [ "$(cat "$_po_mark" 2>/dev/null)" != "$_po_key" ] && { mkdir -p "$(orangekit_state_dir)" && printf '%s' "$_po_key" > "$_po_mark"; } 2>/dev/null; then
+      # The already-announced state (closure-seen) silences only **the first stop of a new prompt**. Inside a chain (stop_hook_active) `_block`
+      # judges — the same reason in a row is a notice, and a verify block in between blocks it again. The marker is written when it is actually **emitted** (_emit_plan below)
+      PLAN_KEY=$(printf '%s|%s' "$_po_kind" "$_po" | cksum | awk '{ print $1 }')
+      if [ "$STOP_ACTIVE" = "true" ] || [ "$(cat "$(orangekit_state_dir)/closure-seen" 2>/dev/null || true)" != "$PLAN_KEY" ]; then
         FR_BLOCK="$_po_msg"
+      fi
+    fi
+  fi
+fi
+
+# ── 2-g. The screen source was edited after the comparison — that comparison evidence is stale ──────────────
+# Evidence is about "the screen as it was then". 2026-12-06 full inspection, round 2: a job that went through 5 comparisons · the asset check · the reviewer · /completion-review · the archive had a requirement added
+# and the screen source edited, and ended with 0 re-comparisons — the job had been moved to dev/archive so there was no tasks.md for the plan gate to look at, and the latest line of conformance.log was a "0 defects" from **before** the edit.
+# So it is looked at whether or not tasks.md exists: (1) there is a design bundle (`_has_design_bundle`) (2) the log has a screen evidence line (not `@assets`), i.e. the project does comparisons, and
+# (3) the **last edit time** of a screen source this session changed (tsx · jsx · vue · svelte · css · scss — test and config files excluded) is later than the **newest time** of the screen evidence **at second precision**
+# (the index has `…:14.857Z`, the log `…:18Z` — compared as raw strings, the result flips inside the same second). If the edit time cannot be known (`?` · none) nothing is judged.
+# If another plan reason (FR table · unfinished items) already exists, that one comes first. Repeat control is `_block`'s rule as it is (a notice when the same reason repeats). closure-seen is not used —
+# a new prompt blocks again until it is re-compared. Limit: css · scss reach here only when the same session also changed a file with a source extension (step 1 above falls out if there is no source extension).
+if [ "$PLAN_EVAL" -eq 1 ] && [ -z "$FR_BLOCK" ] && [ -z "${_po_msg:-}" ]; then
+  _clog="$(orangekit_state_dir)/conformance.log"
+  _evt=$(awk -F'|' '$2 != "" && $2 != "@assets" && $1 > m { m = $1 } END { print m }' "$_clog" 2>/dev/null || true)
+  if [ -n "$_evt" ] && _has_design_bundle; then
+    _scr=$(grep <<<"$CHANGED" -E '\.(tsx|jsx|vue|svelte|css|scss)$' | grep -vE '\.(config|test|spec)\.' | grep -v '^$' || true)
+    if [ -n "$_scr" ]; then
+      _sedit=$(_last_edit_ts "$_scr" 2>/dev/null || true)
+      if [ -n "$_sedit" ] && [ "$_sedit" != "?" ] && [[ "${_sedit%%.*}" > "${_evt%Z}" ]]; then
+        _scr_n=$(orangekit_num "$(grep <<<"$_scr" -c . || true)")
+        FR_BLOCK=$(printf 'The **screen source changed** after the screen comparison — there is a screen source file edit after the last comparison evidence (%s) (last edit %s · %s files):\n\n%s\n\nThat comparison was of the screen as it was before the fix. **Compare again** the changed screens with `conformance.sh compare --screen <screen id> --url <URL>` (`/design-conformance`) — the evidence must be later than the last edit. If the edit does not change how the screen looks (logic · refactoring), report it as such.' \
+          "$_evt" "$_sedit" "$_scr_n" "$(head <<<"$_scr" -3 | sed 's/^/  - /')")
       fi
     fi
   fi
@@ -654,9 +743,13 @@ _ui_render_notice() {
   return 0
 }
 
-if [ "$BUILD_RAN" -eq 1 ] && [ -n "$FR_BLOCK" ]; then
+_emit_plan() {   # emit the plan block and leave the state announced this time in closure-seen (so the first stop of a new prompt stays silent in the same state)
   orangekit_edge "build-gate" "build"
+  [ -z "$PLAN_KEY" ] || { mkdir -p "$(orangekit_state_dir)" && printf '%s' "$PLAN_KEY" > "$(orangekit_state_dir)/closure-seen"; } 2>/dev/null || true
   _block plan "$FR_BLOCK"
+}
+if [ "$BUILD_RAN" -eq 1 ] && [ -n "$FR_BLOCK" ]; then
+  _emit_plan
   exit 0
 fi
 
@@ -686,10 +779,17 @@ MORE=""
 
 orangekit_edge "build-gate" "build"   # block → re-enter build
 if [ -n "${STALE_VERIFY:-}" ]; then
-  _block verify "$(printf '%s source files changed this session and verification ran, but **the last edit (%s) is after the last verification (%s)** — that edit has never been verified.\n\n%s%s\n\nRun again: %s\n\n(a file edited after the tests ran is an unverified file)' \
-    "$SRC_COUNT" "$EDIT_TS" "$STALE_VERIFY" "$FILES" "$MORE" "$HINT")"
+  _vmsg=$(printf '%s source files changed this session and verification ran, but **the last edit (%s) is after the last verification (%s)** — that edit has never been verified.\n\n%s%s\n\nRun again: %s\n\n(a file edited after the tests ran is an unverified file)' \
+    "$SRC_COUNT" "$EDIT_TS" "$STALE_VERIFY" "$FILES" "$MORE" "$HINT")
 else
-  _block verify "$(printf '%s source files changed this session but the build/tests were not run.\n\n%s%s\n\nRun: %s\n\n(written ≠ working — verification is part of the same action)' \
-    "$SRC_COUNT" "$FILES" "$MORE" "$HINT")"
+  _vmsg=$(printf '%s source files changed this session but the build/tests were not run.\n\n%s%s\n\nRun: %s\n\n(written ≠ working — verification is part of the same action)' \
+    "$SRC_COUNT" "$FILES" "$MORE" "$HINT")
+fi
+# If the verify reason is the same as the block just before it and would drop to a notice, but the plan reason can still block, emit the plan block — one JSON per stop.
+# (the hole where the plan gate was not even evaluated when verify repeated and released: calm-weather rehearsal 2026-12-06)
+if [ -n "$FR_BLOCK" ] && _would_degrade verify "$_vmsg" && ! _would_degrade plan "$FR_BLOCK"; then
+  _emit_plan
+else
+  _block verify "$_vmsg"
 fi
 exit 0

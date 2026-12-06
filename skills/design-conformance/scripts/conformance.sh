@@ -15,14 +15,18 @@
 #       Among the assets (image · image-crop · icons) the documents of screens marked implemented point at, those that are nowhere in the app source,
 #       and those where a whole sheet went in where a crop belongs. Exit 1 if any
 #   conformance.sh status  [--tasks <tasks.md>] [--closing]
-#       All rows / with comparison evidence / closed as done with no evidence / unfinished / excluded. Exit 1 if a row is closed with no evidence.
-#       --closing counts unfinished rows as defects too (when closing the work)
+#       All rows / with comparison evidence / comparison defects remaining / closed as done with no evidence / unfinished / excluded. Exit 1 if a row is closed with no evidence or has defects remaining.
+#       --closing counts unfinished rows as defects too (when closing the work). Also, if there are rows closed as done and no unfinished row, there must be **asset-check evidence**
+#       (the latest line of `assets` with exit code 0) — missing or 1 is a defect
 #   conformance.sh --self-test      proves that fixtures with planted defects fail for the intended reason
 #   conformance.sh -h | --help
 #
 # Evidence line — `<project>/.claude/.orangekit/conformance.log` (under ORANGEKIT_STATE_DIR if set), one line per comparison, 6 fields separated by `|`:
 #     ISO8601(UTC)|screen id|URL|preview path|composite (or screenshot) path|ui-probe exit code
 #   A line left with --shot has `shot` in field 3 and `shot` in field 6. When undecidable (no node · playwright, no composite PNG) **no line is left**.
+#   **Evidence carries the result, not the run**: a row counts as compared only when field 6 of the **latest** line for its screen id is `0` or `shot`. If the latest line has
+#   any other code (ui-probe reported defects: 1) it is "defects left after comparison" — it does not close (fix, compare again with the same command, and the new line becomes the latest).
+#   `assets` also leaves one line in the same file on every run: field 2 is `@assets`, field 6 the exit code (0 · 1; no line when undecidable). It is not counted as a screen.
 # Screen id matching rule — the **first token** of the table's first cell (backticks removed, e.g. `376:9168 Home` -> 376:9168) must equal field 2 of an evidence line character for character for that row to count as compared.
 # Row status (the same vocabulary as the end-of-turn gate): starts with `excluded|n/a` (or the Korean 제외) = excluded · starts with `done|implemented` (or the Korean 구현 · 완료) = closed · anything else (todo · missing elements · blank) = unfinished.
 #
@@ -113,7 +117,23 @@ rows() {
       printf "%s\t%s\t%s\t%s\t%s\n", id, name, route, cls, st
     }' "$TASKS"
 }
-has_evidence() { [ -f "$LOG" ] && awk -F'|' -v id="$1" '$2 == id { f = 1 } END { exit !f }' "$LOG"; }
+# What the **latest** evidence line of a screen id says: none (no line) · clean (field 6 is 0 · shot) · defect (any other code — ui-probe reported defects)
+ev_state() {
+  [ -f "$LOG" ] || { printf 'none'; return 0; }
+  awk -F'|' -v id="$1" '$2 == id { c = $6; f = 1 } END { if (!f) print "none"; else if (c == "0" || c == "shot") print "clean"; else print "defect" }' "$LOG"
+  return 0
+}
+has_evidence() { [ "$(ev_state "$1")" = clean ]; }
+asset_state() {   # the latest line of the asset-check evidence: none · 0 · 1 (anything else)
+  [ -f "$LOG" ] || { printf 'none'; return 0; }
+  awk -F'|' '$2 == "@assets" { c = $6; f = 1 } END { if (!f) print "none"; else if (c == "0") print "0"; else print "1" }' "$LOG"
+  return 0
+}
+log_assets() {   # $1 exit code — one line **only when the asset check reached a verdict** (none when undecidable)
+  local sd; sd=$(state_dir); mkdir -p "$sd" 2>/dev/null || return 0
+  printf '%s|@assets|%s|%s|-|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${BUNDLE:--}" "${TASKS:--}" "$1" >> "$LOG" 2>/dev/null || true
+  return 0
+}
 
 # screen id -> preview path / screen document path relative to the bundle (empty string if none)
 screen_field() {   # $1 id  $2 preview|file
@@ -147,20 +167,22 @@ cmd_plan() {
   need_table; find_bundle; load_manifest
   sec "Comparison plan — $(printf '%s' "$TASKS" | sed "s#^$ROOT/##")"
   [ -n "$BUNDLE" ] && printf "  bundle: %s\n" "$BUNDLE" || warn "could not find a design bundle — cannot give preview paths" "pass it with --bundle <directory>"
-  local id name route cls st prev left=0 seen=0
+  local id name route cls st prev left=0 seen=0 es cmpdef=0
   while IFS=$'\t' read -r id name route cls st; do
     [ -n "$id" ] || continue
     [ "$cls" = excluded ] && continue
-    if has_evidence "$id"; then seen=$((seen+1)); continue; fi
+    es=$(ev_state "$id")
+    if [ "$es" = clean ]; then seen=$((seen+1)); continue; fi
     left=$((left+1))
+    [ "$es" = defect ] && { cmpdef=$((cmpdef+1)); printf "  ${C_R}defects left after comparison${C_0} — %s: fix and compare again with the same command\n" "$id"; }
     prev=$(screen_field "$id" preview)
     if [ -n "$prev" ] && [ -f "$BUNDLE/$prev" ]; then printf "  %s  %s  %s  [%s]\n      preview: %s\n" "$id" "$name" "$route" "$st" "$BUNDLE/$prev"
     else printf "  %s  %s  %s  [%s]\n      ${C_Y}no preview${C_0} — the bundle has no screen document or PNG for this id (pass one with --preview)\n" "$id" "$name" "$route" "$st"; fi
   done <<< "$ROWS"
   sec "Summary"
-  printf "  with comparison evidence %s · rows remaining %s\n" "$seen" "$left"
+  printf "  with comparison evidence %s · rows remaining %s (of which defects left after comparison %s)\n" "$seen" "$left" "$cmpdef"
   [ "$left" -eq 0 ] && { ok "no row is left to compare"; return 0; }
-  bad "${left} screens not yet compared" "for each screen: bring the app up → conformance.sh compare --screen <id> --url <URL> → open the composite PNG yourself"
+  bad "${left} screens not yet compared or with defects left" "for each screen: bring the app up → conformance.sh compare --screen <id> --url <URL> → open the composite PNG yourself"
   return 0
 }
 
@@ -169,6 +191,7 @@ cmd_compare() {
   [ -n "$SCREEN" ] || { printf 'usage: conformance.sh compare --screen <screen id> (--url <URL> | --shot <PNG>) [--preview <PNG>]\n' >&2; exit 2; }
   { [ -n "$URL" ] || [ -n "$SHOT" ]; } || { printf 'compare: --url or --shot is required\n' >&2; exit 2; }
   case "$SCREEN" in *'|'*) printf 'compare: a screen id cannot contain |\n' >&2; exit 2 ;; esac
+  [ "$SCREEN" = "@assets" ] && { printf 'compare: @assets is the name of the asset-check evidence — it cannot be a screen id\n' >&2; exit 2; }
   find_tasks; find_bundle; load_manifest
   local prev="$PREVIEW" rel
   if [ -z "$prev" ]; then rel=$(screen_field "$SCREEN" preview); [ -n "$rel" ] && prev="$BUNDLE/$rel"; fi
@@ -198,11 +221,13 @@ cmd_compare() {
   set -- --url "$URL" --viewport "$VIEWPORT" --compare "$prev" --out "$out"
   [ -n "$READY" ] && set -- "$@" --ready "$READY"
   [ "$INSECURE" -eq 1 ] && set -- "$@" --insecure-origin-ok
-  bash "$probe" "$@" || rc=$?
+  # Pass the state directory so that ui-probe's self-install tools directory (<state dir>/tools) belongs to this project
+  ORANGEKIT_STATE_DIR="$sd" bash "$probe" "$@" || rc=$?
   local cmp; cmp=$(ls "$out"/compare-*.png 2>/dev/null | head -1)
   if [ "$rc" -eq 2 ] || [ -z "$cmp" ] || [ ! -s "$cmp" ]; then
     printf '\nundecidable: no composite PNG was made (ui-probe exit %s) — **no evidence line is left**.\n' "$rc" >&2
-    printf '  Check node · playwright and the URL connection. This row has not been compared — do not write "compared" in the table.\n' >&2
+    printf '  ui-probe installs the browser by itself — if even the install failed, see the "auto-install" reason above (run again after installing). Check the URL connection too.\n' >&2
+    printf '  This row has not been compared — do not write "compared" in the table. **A missing browser is not a reason to skip the comparison**: install it, or if that fails report it as blocked and leave the row open.\n' >&2
     exit 2
   fi
   printf '%s|%s|%s|%s|%s|%s\n' "$stamp" "$SCREEN" "$URL" "$prev" "$cmp" "$rc" >> "$LOG"
@@ -210,7 +235,7 @@ cmd_compare() {
   ok "1 evidence line → $(printf '%s' "$LOG" | sed "s#^$ROOT/##")"
   printf "  Now **open the composite PNG yourself** (implementation on the left · design on the right): %s\n" "$cmp"
   printf "  Look for: missing elements · wrong, placeholder or whole-sheet images · hidden or cut-off spots · layout order · other assets\n"
-  [ "$rc" -eq 1 ] && { bad "ui-probe reported runtime or image defects (output above)" "fix them and compare again with the same command"; return 0; }
+  [ "$rc" -eq 1 ] && { bad "ui-probe reported runtime or image defects (output above) — this line does not close the row (the latest line is a defect code)" "fix them and compare again with the same command — the new line must become the latest for the row to close"; return 0; }
   return 0
 }
 
@@ -256,7 +281,7 @@ cmd_assets() {
   done <<< "$ROWS"
   [ "$nodoc" -gt 0 ] && skip "${nodoc} rows with no screen document found — their assets were not judged" "the table's id must equal the Figma id of the bundle manifest · screen document"
   if [ ! -s "$tmp/req" ]; then
-    skip "no asset reference to judge (${nscreens} screens in the implemented state)"; rm -rf "$tmp"; return 0
+    skip "no asset reference to judge (${nscreens} screens in the implemented state)"; rm -rf "$tmp"; log_assets 0; return 0
   fi
   # Scan the whole source **once** to build the set of "mentioned file names" — rescanning per asset would cost assets x tree size
   cut -f3 "$tmp/req" | sed 's#.*/##' | sort -u > "$tmp/names"
@@ -307,39 +332,55 @@ cmd_assets() {
   fi
   [ "$unsure" -gt 0 ] && skip "${unsure} where crop and sheet share a name but the app's file differs in content from both — undecidable (it may have been converted or optimized)" "check it by eye in the side-by-side image"
   rm -rf "$tmp"
+  # Asset-check evidence — the end-of-turn gate looks at it. 1 if there are defects (missing · sheeted)
+  if [ "$missing" -gt 0 ] || [ "$sheeted" -gt 0 ]; then log_assets 1; else log_assets 0; fi
   return 0
 }
 
 # ── status ───────────────────────────────────────────────────────────
 cmd_status() {
   need_table
-  local id name route cls st total=0 ev=0 noev=0 open=0 excl=0 norec=0 low
-  : > /dev/null
-  local noev_list="" open_list=""
+  local id name route cls st total=0 ev=0 noev=0 open=0 excl=0 norec=0 cmpdef=0 closed=0 es
+  local noev_list="" open_list="" def_list=""
   while IFS=$'\t' read -r id name route cls st; do
     [ -n "$id" ] || continue
     total=$((total+1))
     case "$cls" in
       excluded) excl=$((excl+1)) ;;
       closed)
-        if has_evidence "$id"; then
+        closed=$((closed+1)); es=$(ev_state "$id")
+        if [ "$es" = clean ]; then
           ev=$((ev+1))
           printf '%s' "$st" | grep -qE '(대조|compared|verified)[^|]*[0-9]{4}-[0-9]{2}-[0-9]{2}' || norec=$((norec+1))
+        elif [ "$es" = defect ]; then cmpdef=$((cmpdef+1)); [ "$cmpdef" -le 12 ] && def_list="$def_list      $id $name"$'\n'
         else noev=$((noev+1)); [ "$noev" -le 12 ] && noev_list="$noev_list      $id $name"$'\n'; fi ;;
       *) open=$((open+1)); [ "$open" -le 12 ] && open_list="$open_list      $id $name  [$st]"$'\n' ;;
     esac
   done <<< "$ROWS"
   sec "Screen comparison status — $(printf '%s' "$TASKS" | sed "s#^$ROOT/##")"
-  printf "  rows %s · with comparison evidence %s · closed as done with no evidence %s · unfinished %s · excluded %s\n" "$total" "$ev" "$noev" "$open" "$excl"
+  printf "  rows %s · with comparison evidence %s · comparison defects left %s · closed as done with no evidence %s · unfinished %s · excluded %s\n" "$total" "$ev" "$cmpdef" "$noev" "$open" "$excl"
   if [ "$noev" -gt 0 ]; then
     bad "${noev} screens closed as \"done\" with no comparison evidence — drawn != the same as the design" "compare with conformance.sh compare and close only after looking at the composite PNG (with no evidence line it counts as not compared)"
     printf '%s' "$noev_list"; [ "$noev" -gt 12 ] && printf "      … and %s more\n" "$((noev - 12))"
-  else ok "all ${ev} screens closed as done have comparison evidence"; fi
+  fi
+  if [ "$cmpdef" -gt 0 ]; then
+    bad "${cmpdef} screens left with defects after comparison — fix and compare again with the same command" "the ui-probe exit code of the latest evidence line is not 0 (a defect report). Fix, run compare again, and the new line must become the latest for it to close"
+    printf '%s' "$def_list"; [ "$cmpdef" -gt 12 ] && printf "      … and %s more\n" "$((cmpdef - 12))"
+  fi
+  if [ "$noev" -eq 0 ] && [ "$cmpdef" -eq 0 ]; then ok "all ${ev} screens closed as done have defect-free latest comparison evidence"; fi
   [ "$norec" -gt 0 ] && warn "${norec} rows have evidence but no comparison date in the table" "write the status as \`done · compared YYYY-MM-DD\` — the end-of-turn gate looks at the table's record too"
   if [ "$open" -gt 0 ]; then
     if [ "$CLOSING" -eq 1 ]; then bad "${open} unfinished screens — the work cannot be closed" "implement and compare them, or write the decision as \`excluded: reason\`"
     else warn "${open} unfinished screens (normal while work is in progress · use --closing when closing)"; fi
     printf '%s' "$open_list"; [ "$open" -gt 12 ] && printf "      … and %s more\n" "$((open - 12))"
+  fi
+  # Asset-check evidence — needed at the moment every screen closes (rows closed as done and no unfinished row)
+  if [ "$CLOSING" -eq 1 ] && [ "$closed" -gt 0 ] && [ "$open" -eq 0 ]; then
+    case "$(asset_state)" in
+      0) ok "asset-check evidence present (latest line exit code 0)" ;;
+      1) bad "the latest asset-check result has defects — fix and run \`conformance.sh assets\` again" "fix the assets missing from the source · the sheet in a crop's place, then check again with the same command (the new line must become the latest)" ;;
+      *) bad "no asset-check evidence — run \`conformance.sh assets\`" "every screen is closed but nobody has looked at whether the design assets are used in the source. The check leaves an evidence line on every run" ;;
+    esac
   fi
   return 0
 }
@@ -408,6 +449,28 @@ EOS
   if [ "$rc" -eq 0 ] && [ "$(printf '%s' "$line" | cut -d'|' -f2,6)" = "1:30|0" ] && [ -s "$(printf '%s' "$line" | cut -d'|' -f5)" ]; then ok "compare --url: with a composite PNG, an evidence line (field 5 = an existing PNG · field 6 = exit code)"
   else bad "compare --url could not leave evidence (exit $rc)" "$line"; fi
 
+  # 6b. Evidence carries the result — if the latest line is a defect code (ui-probe exit 1) it is not "with comparison evidence". A later code-0 line for the same id releases it
+  cat > "$t/probe-defect.sh" <<'EOS'
+#!/bin/bash
+out=""; while [ $# -gt 0 ]; do [ "$1" = --out ] && out="$2"; shift; done
+printf 'png' > "$out/compare-mobile.png"; exit 1
+EOS
+  rc=0; out=$(CLAUDE_PROJECT_DIR="$t/p" ORANGEKIT_STATE_DIR="$t/p/.claude/.orangekit" ORANGEKIT_UI_PROBE="$t/probe-defect.sh" bash "$SELF" compare --screen 1:30 --url http://127.0.0.1:9/ --bundle "$B" 2>&1) || rc=$?
+  line=$(tail -1 "$t/p/.claude/.orangekit/conformance.log")
+  if [ "$(printf '%s' "$line" | cut -d'|' -f2,6)" = "1:30|1" ]; then ok "compare --url: a ui-probe defect report (exit 1) also leaves a line, with field 6 being 1"
+  else bad "the defect-code line was not left (exit $rc)" "$line"; fi
+  run status
+  if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q '1 screens left with defects after comparison' && printf '%s' "$out" | grep -q '      1:30 ' && printf '%s' "$out" | grep -q 'comparison defects left 1'; then
+    ok "status: a latest line with a defect code is counted separately as \"defects left after comparison\" and does not close (exit 1 · reason matches)"
+  else bad "a defect-code latest line closed the row (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+  run plan --bundle "$B"
+  if printf '%s' "$out" | grep -q 'defects left after comparison.*1:30'; then ok "plan: a row with defects left comes up again as a comparison target"
+  else bad "plan did not bring the defect-code row back" "$(printf '%s' "$out" | tail -6)"; fi
+  rc=0; out=$(CLAUDE_PROJECT_DIR="$t/p" ORANGEKIT_STATE_DIR="$t/p/.claude/.orangekit" ORANGEKIT_UI_PROBE="$t/probe-ok.sh" bash "$SELF" compare --screen 1:30 --url http://127.0.0.1:9/ --bundle "$B" 2>&1) || rc=$?
+  run status
+  if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -q 'screens left with defects after comparison'; then ok "status: it is released when a later code-0 line for the same id becomes the latest (fix and compare again)"
+  else bad "it stayed a defect even after comparing again (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+
   # 7. assets — two planted defects: (a) hero.png is used nowhere in the source (b) the sheet went in whole where a crop belongs (logo.png)
   printf 'import "./img/logo.png";\n' > "$t/p/src/Home.tsx"
   cp "$B/assets/images/logo.png" "$t/p/public/img/logo.png"          # an app with the sheet copied in
@@ -423,6 +486,39 @@ EOS
   run assets --bundle "$B"
   if [ "$rc" -eq 0 ]; then ok "assets: the fixed app passes (exit 0)"
   else bad "the fixed app did not pass (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+
+  # 7b. assets leaves an evidence line on every run — @assets · field 6 is the exit code. It is not counted as a screen
+  line=$(tail -1 "$t/p/.claude/.orangekit/conformance.log")
+  if [ "$(printf '%s' "$line" | cut -d'|' -f2,6)" = "@assets|0" ] && [ "$(printf '%s' "$line" | awk -F'|' '{print NF}')" = 6 ]; then ok "assets: a passing run leaves an evidence line (@assets · 6 fields · exit code 0)"
+  else bad "assets did not leave an evidence line" "$line"; fi
+  cp "$B/assets/images/logo.png" "$t/p/public/img/logo.png"; printf 'import "./img/logo.png";\n' > "$t/p/src/Home.tsx"
+  run assets --bundle "$B"
+  line=$(tail -1 "$t/p/.claude/.orangekit/conformance.log")
+  if [ "$rc" -eq 1 ] && [ "$(printf '%s' "$line" | cut -d'|' -f2,6)" = "@assets|1" ]; then ok "assets: a defective run leaves a line with field 6 being 1"
+  else bad "the evidence line of the defective run went wrong (exit $rc)" "$line"; fi
+  run status
+  if printf '%s' "$out" | grep -q 'rows 4 ' && ! printf '%s' "$out" | grep -q '@assets'; then ok "status: an @assets line is not counted as a screen row (rows stay 4)"
+  else bad "an @assets line got mixed into the screen rows" "$(printf '%s' "$out" | head -4)"; fi
+  # --closing: every screen closed but no asset-check evidence is a defect / a latest of 1 is a defect / 0 passes
+  cat > "$t/p/dev/active/x/tasks.md" <<'EOS'
+## Screen map
+| Screen id · name | Route | Status |
+| --- | --- | --- |
+| 1:20 Home | / | done · compared 2026-01-02 |
+| 1:30 Settings | /settings | done |
+EOS
+  grep -v '|@assets|' "$t/p/.claude/.orangekit/conformance.log" > "$t/log.tmp"; cp "$t/log.tmp" "$t/p/.claude/.orangekit/conformance.log"
+  run status --closing
+  if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'no asset-check evidence' && printf '%s' "$out" | grep -q 'conformance.sh assets'; then ok "status --closing: every screen closed but no asset-check evidence is a defect (exit 1 · reason matches)"
+  else bad "did not catch a closure with no asset evidence (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf '2026-01-03T00:00:00Z|@assets|-|-|-|1\n' >> "$t/p/.claude/.orangekit/conformance.log"
+  run status --closing
+  if [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'the latest asset-check result has defects'; then ok "status --closing: a latest asset-check line of 1 is a defect"
+  else bad "did not catch the asset-check defect (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf '2026-01-04T00:00:00Z|@assets|-|-|-|0\n' >> "$t/p/.claude/.orangekit/conformance.log"
+  run status --closing
+  if [ "$rc" -eq 0 ]; then ok "status --closing: a latest asset-check line of 0 passes (exit 0)"
+  else bad "blocked although the asset check passed (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
 
   # 8. No table → undecidable (not a block)
   printf '# tasks\n\n## Slices\n' > "$t/p/dev/active/x/tasks.md"

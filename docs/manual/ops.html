@@ -352,7 +352,7 @@
         <tr><td class="m">Stop</td><td><code>decision:"block"</code> + <code>reason</code></td><td><b>Sends the model back with the reason.</b> <code>continue:false</code> ends the turn and <code>systemMessage</code> is shown to the user only — through 3.50.0 that pair was used, so nothing was ever sent back</td></tr>
         <tr><td class="m">PreCompact · SessionEnd</td><td>cannot block</td><td><b>Plain stdout does not become context</b> → JSON required</td></tr>
         <tr><td class="m">SessionStart</td><td>cannot block</td><td>One of the <b>few events where plain stdout does become context</b></td></tr>
-        <tr><td class="m">PostToolUse</td><td>cannot block</td><td>Telemetry. <code>matcher: Skill</code> narrows it to skill invocations</td></tr>
+        <tr><td class="m">PostToolUse</td><td>cannot block</td><td>Telemetry. <code>matcher: Skill|Agent|Task</code> narrows it to skill and subagent invocations (subagents are logged as <code>agent:&lt;type&gt;</code>)</td></tr>
       </tbody>
     </table>
   </div>
@@ -565,12 +565,12 @@
         'Source <code>scripts/lib/common.sh</code> and start with <code>orangekit_begin</code>',
         'Get the root only from <code>orangekit_root()</code> — <b>never <code>BASH_SOURCE</code> or <code>dirname ../..</code></b>. Pass numbers through <code>orangekit_num()</code> — <b>never <code>|| echo 0</code></b>',
         'Emit only through <code>orangekit_emit_context</code> / <code>orangekit_emit_block</code> — <b>every event supports different fields and unsupported ones are silently ignored</b>',
-        '<code>Stop</code> does not support <code>decision</code>/<code>reason</code> → use <code>continue</code>+<code>systemMessage</code>. <code>PreCompact</code>/<code>SessionEnd</code> plain stdout never becomes context → JSON required',
+        'A <code>Stop</code> block is <code>decision:"block"</code>+<code>reason</code> (it sends the model back) — <code>continue:false</code> ends the turn and <code>systemMessage</code> is shown only to the user. <code>PreCompact</code>/<code>SessionEnd</code> plain stdout never becomes context → JSON required',
         'If you registered it in <code>hooks.json</code>, <b>add the node and edges to <code>workflow.graph.json</code></b>',
         '<b>Actually run it</b> — check the exit code and the expected output'
       ],
       cmds:['bash scripts/doctor.sh --default','bash scripts/doctor.sh --self-test','bash scripts/doctor.sh --consumer'],
-      why:'v2\'s build-gate never blocked once. It emitted <code>{"decision":"block"}</code>, but the Stop event does not support that field — and nothing errored. Unsupported fields are silently ignored.'
+      why:'v2\'s build-gate never blocked once. It misread the Stop contract (it believed <code>decision</code>/<code>reason</code> were unsupported and used <code>continue</code>/<code>systemMessage</code>), so it never sent the model back — and nothing errored. Unsupported fields are silently ignored.'
     },
     { id:'check', tab:'Write a check script',
       title:'A checking tool that is not a hook',
