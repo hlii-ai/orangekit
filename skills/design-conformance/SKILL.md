@@ -49,7 +49,7 @@ bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" compare --screen <screen id> -
 ```
 
 `<screen id>` is exactly the first token of the table's first cell (e.g. `376:9168`). The script composes the implementation screenshot and the preview into one
-image and leaves an evidence line. **Open the composite PNG yourself with the Read tool** — the script does not judge
+image, **really clicks the input fields with the mouse**, and leaves an evidence line. **Open the composite PNG yourself with the Read tool** — the script does not judge
 (a pixel diff only breeds false positives from data and font differences). Keep the screen document (`screens/**.md`) beside it and write down the differences:
 
 | What to look for | What it usually looks like |
@@ -59,6 +59,10 @@ image and leaves an evidence line. **Open the composite PNG yourself with the Re
 | Wrong picture | a placeholder · emoji · a different asset, a whole sheet where a crop belongs |
 | Hidden · cut off | a card covered by a fixed bar, text that overflows and is cut |
 | Layout | a big difference in section order · alignment · overlap (a card over a background) · spacing |
+| A function turned into a picture | the design's example picture sits where a camera screen · a map · an OS window should be — the more alike it looks, the more suspect it is |
+
+Then check that screen's **behavior** — for each row of PRD §3.1 Screen behavior (if there is none, the decision order in `${CLAUDE_PLUGIN_ROOT}/skills/prd-generator/references/behavior-contract.md`),
+see whether a journey test exists that presses the place the user presses, and write it if not. ui-probe presses only the input fields — buttons · pickers · device functions are proven by this test.
 
 **Fix the differences, then compare again with the same command.** If `compare` ended with ui-probe defects (exit 1), that is not a comparison that closes the row —
 evidence carries the result, so if the **latest line** is a defect code the row is "defects left after comparison" (fix and run the same command again → the new line is the latest). When no difference is left, change that row of the table to `done · compared YYYY-MM-DD`.
@@ -66,8 +70,10 @@ A difference you leave on purpose is written `missing elements: <what> — <reas
 The canonical notation is `.claude/rules/ui-design.md` §0.
 
 - A difference that comes from data (names · numbers · dates) is not a difference. Look at structure · pictures · layout
-- A state a URL cannot reach (a sheet · a modal · mid-animation) is left as a screenshot taken after you produce that state:
-  `compare --screen <id> --shot <screenshot.png>` — there is no composite, so open the two PNGs separately
+- A state a URL cannot reach (after login · a sheet · a modal) is measured by **going** to that state: `--state <storageState.json>` (login) · `--setup <go.mjs>`
+  (`export default async (page, { url }) => { … }` — press as a user would). For screens that call the camera or location, `--devices fake`
+- Only a screen the browser cannot open (a native app · mid-animation) is left as a screenshot: `compare --screen <id> --shot <screenshot.png> --acted <test file that presses that screen>`.
+  Open the two PNGs separately. The test must contain the screen id and a real pressing call. Without `--acted` it only looked at the shape, so it does not close, and one picture cannot serve two screens
 - If the browser (playwright · chromium) is missing, **the tool installs it by itself** (ui-probe does so once, into `.claude/.orangekit/tools`) — "no browser" is not a reason to
   skip. If `compare` still cannot judge (exit 2), read the "auto-install" reason in the output, try the documented manual install (`npm i -D playwright && npx playwright install chromium`),
   and run it again. If even that fails, no evidence is left — that row has not been compared: do not write "compared" in the table, report it as
@@ -82,7 +88,7 @@ bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" assets
 ```
 
 Among the assets the documents of screens marked implemented point at (`image` · `image-crop` · icons), it lists those that are nowhere in the app source,
-and those where the original sheet went in where a crop belongs. Every run leaves an evidence line (`@assets` · exit code), and the end-of-turn gate checks that its **latest line is 0**. Fix the result — **copy the asset from the bundle into the app** and use it in that place
+and those where the original sheet went in where a crop belongs. It also checks the tasks.md **"Live functions" table** — whether product code calls the API listed, whether the proof test exists, and whether an example picture is used on the screen. Every run leaves an evidence line (`@assets` · exit code), and the end-of-turn gate checks that its **latest line is 0**. Fix the result — **copy the asset from the bundle into the app** and use it in that place
 (do not reference the input bundle path directly). Go back to 3 and compare the fixed screen again.
 If it cannot find the source directory, pass `--src <directory>`.
 
@@ -92,7 +98,7 @@ Look at what the bundle cannot see — the elements and behavior the PRD and pla
 
 1. Pull that screen's elements out of the PRD and planning documents (displayed items · buttons · states: empty · error · loading · no permission)
 2. Find them one by one in the implemented screen — if absent, "missing element"; if present but in neither plan nor design, "extra element"
-3. When the plan and the design differ from each other, do not choose — write the two side by side and report it (the decision belongs to the user · the PO)
+3. When the plan and the design differ from each other, do not choose — write the two side by side and report it (the decision belongs to the user)
 
 Implement the missing elements, and leave what you decided not to implement in the table and the report with the reason.
 
@@ -117,5 +123,5 @@ leave the remaining rows as they are and report "N screens not compared" — an 
 ## The evidence line
 
 `conformance.sh compare` leaves one line per comparison in `.claude/.orangekit/conformance.log`:
-`time|screen id|URL|preview|composite PNG|ui-probe exit code` (`assets` leaves `time|@assets|…|exit code`). A row closes only when field 6 of the **latest line** for its screen id is `0` or `shot`.
+`time|screen id|URL|preview|composite PNG|ui-probe exit code` (`assets` leaves `time|@assets|…|exit code`). A row closes only when field 6 of the **latest line** for its screen id is `0`, or it is a screenshot line with a control test attached (field 3 `shot:<file>` · field 6 `shot`). `look` is a line that only looked at the shape.
 Do not write this file by hand — it is evidence only if it is the trace of a run.

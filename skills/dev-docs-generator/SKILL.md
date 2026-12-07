@@ -75,6 +75,10 @@ differed in an observed failure, so point at the files to read slice by slice. T
 the asset audit's evidence line (`conformance.sh assets` — latest line exit code 0) and one design-lens pass by the reviewer. "Check exclusions" may drop individual elements with a
 reason, but **it cannot drop the "whole comparison" because of the environment (no browser and the like)**.
 
+**If a design bundle exists, fill in the "Live functions" table too** — go through PRD §3.2 and the bundle's screen and image lists together, and for every device, OS or external function
+the design drew as a picture, write the API that will actually be called and the test that proves it (how to judge: `${CLAUDE_PLUGIN_ROOT}/skills/prd-generator/references/behavior-contract.md`). Shared input components
+(text · date · select · phone number …) are built once in W0 and screens use them — input fields built anew per screen that could not be pressed is an observed failure.
+
 For each slice, fill in **Read first** — pass the file paths that slice will create or edit to
 `bash "${CLAUDE_PLUGIN_ROOT}/scripts/security-check.sh" --owning <path…>` and the rule cards and skills that own them come out, using the
 **same judgement** as the prior-knowledge gate (do not write a copy of that judgement by hand). Read them when you start the slice,
@@ -112,6 +116,7 @@ After generating, check the items below, fix any that fail, and check once more.
 - Does each slice have `Read first` (if the `--owning` output is empty, "none") — was it computed with the `dev/docs/**` paths that slice will edit included?
 - Does each slice have `Reversibility class` and `Completion evidence` lines — does the test path in the completion evidence match a row of the plan.md test-strategy table?
 - If there are two or more slices, is the last slice "Integration verification · close" (full re-verification · FR cross-check · full screen-map comparison with `/design-conformance` · `/completion-review`)?
+- If a design bundle exists, is there a "Live functions" table — look again through the screen documents for pictures that read as capture · a map · an OS window · another app's screen, and check that no row is missing (if there are none, one "none" row)
 - If a design bundle or `MASTER.md` exists, does the "Screen map" table have as many rows as the bundle has screens, and is the W0 slice the first slice (`design-sync.sh --bundle … --tasks` reports "0 screens missing from the table"), and does each screen slice have the screen document and preview PNG in "Read first" and `/design-conformance` in "Completion evidence"?
 - Does plan.md have the rule-placement table and the test-strategy table (for work with business rules, is the placement table non-empty)?
 

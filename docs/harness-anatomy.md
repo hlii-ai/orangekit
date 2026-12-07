@@ -284,7 +284,7 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
 
 **What it does** (`scripts/build-gate.sh`)
 
-1. Infinite-loop prevention is done **where the block is emitted** (`_block`) — a reason identical to the block just before it drops to a notice, and blocks of the same kind are issued at most 3 times per chain.
+1. Infinite-loop prevention is done **where the block is emitted** (`_block`) — a reason identical to the block just before it drops to a notice, and blocks for **the same reason** are issued at most 3 times per chain (the reason carries the remaining count, so it differs once the work advances · each kind stops at 30 for plan and 6 for verification).
    Bailing out on `stop_hook_active` alone would allow one block per prompt (3.51.0).
 2. Compare `session-baseline.txt` with the current snapshot using `comm` to pick out only the files
    **changed this session**, then keep only source extensions (excluding `.config.`/`.test.`/`.spec.`).
@@ -321,7 +321,7 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
    Limit: css · scss reach it only when the same session also changed a file with a source extension.
 13. **A block continues inside a chain** (v3.52.0). Even when verification is stale (the last edit is after the last verification) the plan gates (8 to 11) are **evaluated too**. If the verify reason is the same as the
    block just before it and would drop to a notice but the plan reason can still block, the plan block is emitted (one JSON per stop). `closure-seen` (the state already announced) silences
-   the plan gate only at **the first stop of a new prompt**, and inside a chain `_block`'s rule (a notice when the same reason repeats · 3 per kind) judges — plan → verify →
+   the plan gate only at **the first stop of a new prompt**, and inside a chain `_block`'s rule (a notice when the same reason repeats or after the 3rd · a ceiling per kind) judges — plan → verify →
    plan (state unchanged) blocks again, plan → plan (state unchanged) is a notice, and a new prompt in an already-announced state is silent. In the calm-weather rehearsal the gate was released in the order plan block → verify block →
    verify repeats, and the screen comparison ended at 0 runs.
 

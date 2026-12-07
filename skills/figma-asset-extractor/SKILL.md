@@ -116,6 +116,7 @@ Figma names are often unusable as code names: `Component 11`, `Property 1=…`, 
   "tokens": { "color": { "#F27321": "brand/primary" }, "font": { "Poppins|700|30": "display/lg" }, "radius": { "5": "sm" } },
   "images": { "81f18cc0…": "hani-meadow-background" },
   "crops": { "cfbe1600cad-af27e4": "shoe-sneaker" },
+  "live": { "5d0e77ab…": "camera — food photo" },
   "pages": { "8:880": "auth" }
 }
 ```
@@ -124,6 +125,7 @@ Figma names are often unusable as code names: `Component 11`, `Property 1=…`, 
 - Adopt a candidate when it is one role; reject it with a reason when the shapes merely coincide, when it is another width of an adopted candidate,
   or when it is a mock of something the platform draws (OS status bar, a third-party sign-in sheet)
 - A crop key is `crops[].key` in `manifest.json` (it also appears in `check`'s `CROP-NAME` warning). Name it by the **visible object**, looking at the crop PNG or the sheet preview — a missing name does not block, but with hundreds of crops the implementation gets lost
+- **`live` is a live area** — a place the device · OS · an outside party fills at that moment, which the designer filled with a picture (a camera screen · a map · a system window · another app's screen). The key is an image hash or a crop key, the value is *what opens in this place*. Decide by looking at the screen preview and asking "would this picture have to differ per user · place · moment to make sense?" — the example photo in a shooting guide does not count. If there is none, write `{}` (the mark that you judged). A picture listed here becomes a defect if the implementation uses it. How to judge: `${CLAUDE_PLUGIN_ROOT}/skills/prd-generator/references/behavior-contract.md`
 - Name tokens by role too (`text/muted`, `surface/base`). Never give one name to two values
 
 ## 5. build → check loop
@@ -137,7 +139,7 @@ Repeat 4→5 until exit 0. Fix naming defects only through aliases; fix render a
 
 | Defect code | Fix in |
 | --- | --- |
-| `COMP-NAME` · `COMP-DUP` · `CAND-UNDECIDED` · `TOKEN-NAME` · `TOKEN-DUP` | `aliases.json` |
+| `COMP-NAME` · `COMP-DUP` · `CAND-UNDECIDED` · `TOKEN-NAME` · `TOKEN-DUP` · `LIVE-UNDECIDED` | `aliases.json` |
 | `SCREEN-PREVIEW` · `COMP-PREVIEW` · `IMG-MISSING` · `CROP-MISSING` | Collect again with `--resume` (see `raw/fetch-report.json`). `CROP-MISSING` means a render-target crop has no PNG — a crop that keeps only a rectangle is not a defect |
 
 If the sheet file is on disk, crops are **cut locally** (when Pillow is available — `fetch` and `build` do it automatically). So a bundle whose token expired or that was collected by MCP fallback gets its crops by just rerunning `build`. Without Pillow, `fetch`'s node render and the rectangle notation take over.

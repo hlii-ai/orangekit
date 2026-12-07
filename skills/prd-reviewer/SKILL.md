@@ -59,7 +59,7 @@ A section with a heading and an empty body **counts as absent** — a section th
 
 ```bash
 grep -nE '^#{1,3} ' <PRD>            # section list
-grep -cE '^\| *FR-[0-9]' <PRD>       # number of FR rows (0 means an A Critical)
+grep -cE '^\| *FR-([A-Z][A-Z0-9]*[-_])*[0-9]' <PRD>       # number of FR rows (0 means an A Critical)
 ```
 
 - [ ] Are problem definition · goals/non-goals · functional requirements · constraints · open questions all present?
@@ -79,6 +79,9 @@ decide pass or fail?"
 
 - [ ] Does each FR have acceptance criteria · a priority (MoSCoW)?
 - [ ] Are the failure and exception paths written down? (an FR with only the happy path is Important)
+- [ ] If there are screens, is there a **§3.1 Screen behavior** — go through the elements that look like controls in the design (an input frame · ▼ · an icon inside a frame · a shutter) one by one, and one with no row is Important. How to judge: `skills/prd-generator/references/behavior-contract.md`
+- [ ] Is there a sentence that **narrows or swaps** an input — "default" -> "fixed · the only one", capture -> file picker, biometric authentication -> a fake window? With no user decision it is Critical (that function disappears from the implementation)
+- [ ] For each job that needs a device, does **§3.2** say what is actually called · what happens on denial · how it is verified?
 - [ ] Are there numbers where numbers are needed? ("fast" → "p95 within 500ms")
 
 Raise vague wording **only when it has a real effect on the implementation** (Pitfall 3).
@@ -89,7 +92,7 @@ Is the same fact written differently in two places? **Most PRD defects come from
 
 ```bash
 grep -noE '[0-9][0-9,.]*(%|ms|s|USD|IDR|Rp|users|items)' <PRD> | sort -t: -k2 | uniq -f1 -D  # the same figure in conflict
-grep -nE 'FR-[0-9]+' <PRD> | sort -u                                          # FR references ↔ definitions
+grep -nE 'FR-([A-Z][A-Z0-9]*[-_])*[0-9]+' <PRD> | sort -u                        # FR references ↔ definitions
 ```
 
 - [ ] Are the numbers the same in every section · are the state transitions free of contradiction?
@@ -134,7 +137,7 @@ Does the PRD conflict with the principles declared in the project's `CLAUDE.md` 
 | Minor     | Quality and readability improvements                                       | Section order, format consistency, small typos                                                 |
 
 **Decisions-needed list** — among the Important findings, the "sentences on which implementations diverge" are gathered into a separate table at the end of the report (sentence · the two readings that diverge · recommendation).
-The implementer does not fill an item in this table by guessing — they write it in the decision record of `dev/active/<feature>/context.md` and get PO confirmation —
+The implementer does not fill an item in this table by guessing — they write it in the decision record of `dev/active/<feature>/context.md` and get user confirmation —
 building from the same PRD three times gave a different decision each time (reward duplication, the criterion for consecutive records), an observed failure.
 
 ### Step 4: Apply the PRD updates

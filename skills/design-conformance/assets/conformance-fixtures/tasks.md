@@ -8,6 +8,11 @@
 | `1:30` Settings | /settings | done |
 | 1:40 Legacy | — | excluded: discarded screen |
 
+## Live functions — required when there is a design bundle
+| Place | Example picture | What it really calls | Proof |
+| --- | --- | --- | --- |
+| none | - | - | - |
+
 ## Slices
 
 ### S1. Home

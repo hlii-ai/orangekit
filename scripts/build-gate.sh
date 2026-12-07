@@ -18,7 +18,7 @@
 #   (b) a stop emits only one JSON object. If the verify reason is the same as the block just before it and would drop to a notice, but the plan reason can still
 #      block, the plan block is emitted (so the side that is blocked is never released, instead of verify → plan → verify …)
 #   (c) `closure-seen` (the state already announced) silences the plan gate only at **the first stop of a new prompt** (not stop_hook_active).
-#      Inside a chain, only `_block`'s rule (a notice when the same reason repeats · 3 per kind) judges
+#      Inside a chain, only `_block`'s rule (a notice when the same reason repeats in a row or after its 3rd time · a cap per kind) judges
 
 # Read directly from fd 0 — reopening it by the `/dev/stdin` path cannot read a socket stdin on Linux (security-check.sh line 17 comment is the source of truth)
 INPUT=$(cat 2>/dev/null) || INPUT=''; ORANGEKIT_BLIND=0; [ -n "$INPUT" ] || { INPUT='{}'; ORANGEKIT_BLIND=1; }
@@ -43,26 +43,29 @@ orangekit_edge "build" "build-gate"   # automatic at Stop — records the traver
 # Infinite-loop prevention is done **where the block is emitted** (`_block`) — bailing out here on `stop_hook_active` alone would allow one block per prompt
 # (per whole session when headless): after one "verification did not run" send-back, the plan · screen comparison verdicts would never run again.
 # A block is a send-back (`decision:block`), so the model works and stops again. We judge again then, but ⓐ if the reason text is **identical** to the
-# immediately preceding block (nothing changed) it is lowered to a notice, and ⓑ blocks of the same kind are issued at most 3 times per session. The platform also cuts off at 8 consecutive calls without a tool call.
+# immediately preceding block (nothing changed) it is lowered to a notice, and ⓑ the **same reason** is issued at most 3 times per chain. The reason text carries
+# what is left and the times, so it changes as work moves on — counted per kind, a plan with 370 screens left was released after three blocks, and one false positive spent the whole share of its kind (a long build run, 2026-12).
+# Each kind still stops somewhere: plan 30 (the remaining count shrinks, so the reason changes) · verify 6 (its reason changes with the time, so a false positive could repeat for long). The platform also cuts off at 8 consecutive stops without a tool call.
+_kind_cap() { if [ "$1" = plan ]; then printf 30; else printf 6; fi; }
 _would_degrade() {   # $1 kind  $2 reason — would `_block` lower this reason to a notice? (no side effects). Not so at the first stop of a new chain
-  local kind="$1" reason="$2" sid log last n key
+  local kind="$1" reason="$2" sid log last n same key
   [ "$STOP_ACTIVE" = "true" ] || return 1
   sid=${SESSION_ID//[^A-Za-z0-9._-]/}; log="$(orangekit_state_dir)/stop-blocks.${sid:-nosession}"
   key="$kind $(printf '%s' "$reason" | cksum | awk '{ print $1 }')"
   last=$(tail -1 "$log" 2>/dev/null || true)
-  n=$(orangekit_num "$(grep -c "^$kind " "$log" 2>/dev/null || true)")
-  [ "$last" = "$key" ] || [ "$n" -ge 3 ]
+  n=$(orangekit_num "$(grep -c "^$kind " "$log" 2>/dev/null || true)"); same=$(orangekit_num "$(grep -cxF "$key" "$log" 2>/dev/null || true)")
+  [ "$last" = "$key" ] || [ "$same" -ge 3 ] || [ "$n" -ge "$(_kind_cap "$kind")" ]
 }
 _block() {   # $1 kind (verify · plan)  $2 reason
-  local kind="$1" reason="$2" sid log last n key
+  local kind="$1" reason="$2" sid log last n same key
   sid=${SESSION_ID//[^A-Za-z0-9._-]/}; log="$(orangekit_state_dir)/stop-blocks.${sid:-nosession}"
   key="$kind $(printf '%s' "$reason" | cksum | awk '{ print $1 }')"
   # The repeat record is only consulted at a stop **that follows a send-back** (`stop_hook_active`) — the first stop of a new prompt is a new chain, so the record is cleared.
   # (without telling chains apart, the gate goes silent when the next prompt ends in the same state)
   [ "$STOP_ACTIVE" = "true" ] || rm -f "$log" 2>/dev/null || true
   last=$(tail -1 "$log" 2>/dev/null || true)
-  n=$(orangekit_num "$(grep -c "^$kind " "$log" 2>/dev/null || true)")
-  if [ "$last" = "$key" ] || [ "$n" -ge 3 ]; then
+  n=$(orangekit_num "$(grep -c "^$kind " "$log" 2>/dev/null || true)"); same=$(orangekit_num "$(grep -cxF "$key" "$log" 2>/dev/null || true)")
+  if [ "$last" = "$key" ] || [ "$same" -ge 3 ] || [ "$n" -ge "$(_kind_cap "$kind")" ]; then
     orangekit_emit_notice "Stop" "$(printf '%s\n\n(Already sent back for the same reason — not blocking any more. What remains is as above)' "$reason")"
     return 0
   fi
@@ -373,6 +376,8 @@ fi
 # blocked almost every turn of a long session — consumer report 2026-10-23~28).
 # Both recognition functions report "did it run" together with **the time it last ran** (the index's Z lines) — 2-d below compares it with the last edit time.
 # An entry without a Z line (an old cache) leaves the time empty, and when it is empty no order judgment is made (undecidable = no block).
+# "Last" is the **latest time**, not the last line in the file: the index appends subagents after the main session, so picking by line order
+# hides the verification main just ran behind an older one of a subagent that finished earlier (every re-verification was blocked with the same stale time).
 _verification_ran() {   # awk exits 0 even when it finds nothing — an exit 1 inside a command substitution would fire the ERR trap and be logged in hookrun.log as an error
   local r; r=$(_verification_scan)
   [ -n "$r" ] || return 1
@@ -394,13 +399,13 @@ _verification_scan() {
     { n = split($0, seg, /;|&&|\|\|/)
       for (i = 1; i <= n; i++) {
         s = head(seg[i]); split(s, w, /[ \t]+/); t = w[1]; sub(/.*\//, "", t)
-        if (t ~ /^(pytest|jest|vitest|mocha|tsc|vue-tsc|ruff|mypy|pyright|eslint|biome|tox|nox|gradlew|gradle|mvnw|mvn|make|xcodebuild)$/) { found = 1; last = ts; next }
+        if (t ~ /^(pytest|jest|vitest|mocha|tsc|vue-tsc|ruff|mypy|pyright|eslint|biome|tox|nox|gradlew|gradle|mvnw|mvn|make|xcodebuild)$/) { found = 1; if (ts > last) last = ts; next }
         if (s ~ /(^|[ \t])(install|add|i)([ \t]|$)/) continue
         if (t ~ /^(pnpm|npm|yarn|bun|npx|bunx|uv|poetry|pipx|python|python3|py|deno)$/ \
-            && s ~ /[ \t][a-z:_-]*(build|test|typecheck|check|lint|pytest|unittest|jest|vitest|mocha|tsc|ruff|mypy|clippy)[a-z:_-]*([ \t"\047]|$)/) { found = 1; last = ts; next }
-        if (t ~ /^(cargo|go|dotnet|swift)$/ && s ~ /^[a-z0-9.\/-]+[ \t]+(build|test|check|clippy|vet)([ \t]|$)/) { found = 1; last = ts; next }
+            && s ~ /[ \t][a-z:_-]*(build|test|typecheck|check|lint|pytest|unittest|jest|vitest|mocha|tsc|ruff|mypy|clippy)[a-z:_-]*([ \t"\047]|$)/) { found = 1; if (ts > last) last = ts; next }
+        if (t ~ /^(cargo|go|dotnet|swift)$/ && s ~ /^[a-z0-9.\/-]+[ \t]+(build|test|check|clippy|vet)([ \t]|$)/) { found = 1; if (ts > last) last = ts; next }
         # App axis — flutter·dart count only when the subcommand is a verification (flutter pub get·flutter run are not)
-        if (t ~ /^(flutter|dart)$/ && s ~ /^[a-z0-9.\/-]+[ \t]+(analyze|test|build)([ \t]|$)/) { found = 1; last = ts; next }
+        if (t ~ /^(flutter|dart)$/ && s ~ /^[a-z0-9.\/-]+[ \t]+(analyze|test|build)([ \t]|$)/) { found = 1; if (ts > last) last = ts; next }
       } }
     END { if (found) print "1\t" last }' "$ORANGEKIT_TI"
 }
@@ -434,7 +439,7 @@ _verify_cmd_ran() {   # is there a V line that actually ran ${VERIFY_CMD}? — i
       t = s; sub(/^([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*/, "", t); sub(/^(time|env|nice|sudo|command) /, "", t)
       split(t, w, " "); c = w[1]; sub(/.*\//, "", c)
       if (c ~ /^(echo|printf|grep|cat)$/) next      # mentioning the string is not running it
-      found = 1; last = ts }
+      found = 1; if (ts > last) last = ts }
     END { if (found) print "1\t" last }' "$ORANGEKIT_TI")
   [ -n "$r" ] || return 1
   r=${r#*$'\t'}
@@ -503,16 +508,20 @@ _missing_tables() {   # stdout: "FR" · "SCREEN" lines — tables that should ex
   tf=$({ ls "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; } | head -1); [ -n "$tf" ] || return 0
   # Give ls several globs and one empty one makes ls fail, so the condition goes false — use find to ask "is there at least one"
   if { find "$ORANGEKIT_ROOT/dev/docs/prd" "$ORANGEKIT_ROOT/docs/prd" -name '*.md' -type f 2>/dev/null || true; } | grep -q .; then
-    grep -qE '^\| *\**FR[-_ ]?[0-9]+' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || printf 'FR\n'
+    grep -qE '^\| *\**FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || printf 'FR\n'
   fi
   if _has_design_bundle; then
     grep -qE '^## *(Screen map|화면 대조)' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || printf 'SCREEN\n'
   fi
   return 0
 }
+# An FR id is either `FR-101` or carries module prefixes (`FR-AUTH-001`) — a large modular PRD restarts the numbering per module. While prefixes were not read, a 506-row
+# mapping table was blocked as "no table"; dropping the prefix and comparing numbers alone would make FR-AUTH-001 and FR-PAY-001 the same id.
+_FR_ID_AWK='function fr_num(x) { sub(/^.*[^0-9]/, "", x); return x + 0 }
+    function fr_mod(x) { sub(/^FR[-_ ]?/, "", x); if (x !~ /^[A-Z]/) return ""; sub(/[0-9]+$/, "", x); gsub(/_/, "-", x); return x }'
 _fr_unmapped() {   # stdout: one unresolved FR id per line, last line "BLANK <number of rows with a blank cell>"
   local tfiles pfiles="" ref p
-  tfiles=$(grep -lE '^\| *\**FR[-_ ]?[0-9]+' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true)
+  tfiles=$(grep -lE '^\| *\**FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true)
   [ -n "$tfiles" ] || return 0
   ref=$({ grep -hoE '[A-Za-z0-9_./-]*(^|/)prd/[A-Za-z0-9_./-]*' "$ORANGEKIT_ROOT"/dev/active/*/plan.md "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; } | sed 's#^\./##' | sort -u)
   for p in $ref; do
@@ -524,22 +533,25 @@ _fr_unmapped() {   # stdout: one unresolved FR id per line, last line "BLANK <nu
   [ -n "$pfiles" ] || return 0
   local defined mentioned
   defined=$(printf '%s\n' "$pfiles" | xargs -I{} awk '
-    match($0, /^\|[[:space:]]*\**FR[-_ ]?[0-9]+\**[[:space:]]*\|/) || match($0, /^#{1,6}[[:space:]]+\**FR[-_ ]?[0-9]+/) {
-      s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); print "FR-" (s + 0) }' {} 2>/dev/null | sort -u)
+    '"$_FR_ID_AWK"'
+    match($0, /^\|[[:space:]]*\**FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+\**[[:space:]]*\|/) || match($0, /^#{1,6}[[:space:]]+\**FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+/) {
+      s = substr($0, RSTART, RLENGTH); match(s, /FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+/); s = substr(s, RSTART, RLENGTH); print "FR-" fr_mod(s) fr_num(s) }' {} 2>/dev/null | sort -u)
   [ -n "$defined" ] || return 0
   mentioned=$(grep <<<"$tfiles"$'\n'"$(ls "$ORANGEKIT_ROOT"/dev/archive/*/tasks.md 2>/dev/null || true)" -v '^$' | xargs -I{} awk '
+    '"$_FR_ID_AWK"'
+    # read one id, then its abbreviations (`·002` · `, 003` · `~010`) piece by piece — folded into one regex, mawk (the Debian default) fails to match
     { s = $0
-      while (match(s, /FR[-_ ]?[0-9]+(([[:space:]]*(·|,|~)[[:space:]]*(FR[-_ ]?)?[0-9]+)*)/)) {
-        tok = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-        k = split(tok, part, /[[:space:]]*(·|,)[[:space:]]*/); prev = ""
-        for (i = 1; i <= k; i++) {
-          m = split(part[i], rg, /[[:space:]]*~[[:space:]]*/)
-          a = rg[1]; gsub(/[^0-9]/, "", a); a = a + 0; print "FR-" a; prev = a
-          if (m == 2) { bb = rg[2]; gsub(/[^0-9]/, "", bb); bb = bb + 0; if (bb >= a && bb - a <= 500) for (j = a; j <= bb; j++) print "FR-" j }
+      while (match(s, /FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+/)) {
+        tok = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); mod = fr_mod(tok); a = fr_num(tok); print "FR-" mod a
+        while (match(s, /^[[:space:]]*(·|,|~)[[:space:]]*[0-9]+/) || match(s, /^[[:space:]]*~[[:space:]]*FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+/)) {
+          tok = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1); bb = fr_num(tok)
+          if (index(tok, "~") && bb >= a && bb - a <= 500) for (j = a + 1; j <= bb; j++) print "FR-" mod j
+          else print "FR-" mod bb
+          a = bb
         } } }' {} 2>/dev/null | sort -u)
   comm -23 <(printf '%s\n' "$defined") <(printf '%s\n' "$mentioned")
   printf 'BLANK %s\n' "$(printf '%s\n' "$tfiles" | xargs -I{} awk -F'|' '
-    /^\|[[:space:]]*\**FR[-_ ]?[0-9]+/ { sub(/^\|/, ""); sub(/\|[[:space:]]*$/, ""); n = split($0, c, "|")
+    /^\|[[:space:]]*\**FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+/ { sub(/^\|/, ""); sub(/\|[[:space:]]*$/, ""); n = split($0, c, "|")
       for (i = 2; i <= n; i++) { v = c[i]; gsub(/[[:space:]]/, "", v); if (v == "") { blank++; break } } }
     END { print blank + 0 }' {} 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
 }
@@ -580,12 +592,12 @@ _plan_open() {   # stdout: "BOX n" · "SCREEN n" · "SLICE <title>" (a slice wit
   tfiles=$({ ls "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; }); [ -n "$tfiles" ] || return 0
   # "Compared" is counted by the **result of the evidence**, not by the row's text — in the `conformance.log` that `/design-conformance` (conformance.sh compare)
   # leaves for each screen, the **latest line** whose 2nd field equals that row's id (the first token of the first cell) must have a 6th field (the ui-probe exit code)
-  # of `0` or `shot` to count as compared. If the latest line has any other code it is "compared with defects" — compared but not closed (fix and compare again).
+  # of `0`, or `shot` with an interaction test attached (3rd field `shot:<file>`), to count as compared — a screenshot-only line looked at the appearance alone and counts as no evidence (same verdict as ev_state in conformance.sh). If the latest line has any other code it is "compared with defects" — compared but not closed (fix and compare again).
   # Measured 2026-12: a run that never compared once ended with "screen map all done · /completion-review" ticked — writing a date is not a comparison.
   # While the evidence recorded only the run and not its result, a comparison that reported defects (exit 1) was still counted as "compared" (calm-weather rehearsal · static review A).
   local _log _ev _as _noagent=0
   _log="$(orangekit_state_dir)/conformance.log"
-  _ev=$(awk -F'|' '$2 != "" && $2 != "@assets" { c[$2] = $6 } END { for (k in c) print k "\t" ((c[k] == "0" || c[k] == "shot") ? "clean" : "defect") }' "$_log" 2>/dev/null || true)
+  _ev=$(awk -F'|' '$2 != "" && $2 != "@assets" { c[$2] = $6; u[$2] = $3 } END { for (k in c) { if (c[k] == "look" || (c[k] == "shot" && u[k] !~ /^shot:./)) continue; print k "\t" ((c[k] == "0" || c[k] == "shot") ? "clean" : "defect") } }' "$_log" 2>/dev/null || true)
   # Asset-check evidence — the 6th field of the latest `@assets` line that `conformance.sh assets` leaves on every run (0 means pass)
   _as=$(awk -F'|' '$2 == "@assets" { c = $6; f = 1 } END { if (!f) print "none"; else if (c == "0") print "ok"; else print "fail" }' "$_log" 2>/dev/null || true)
   # Evidence of a review call — is there an `agent:…reviewer` line in skilluse.log? If the file itself is missing, nothing is judged (undecidable != block)
@@ -630,6 +642,12 @@ _plan_open() {   # stdout: "BOX n" · "SCREEN n" · "SLICE <title>" (a slice wit
           printf "BOX %d\nSCREEN %d\nNOCMP %d\nNOREVIEW %d\nCMPDEF %d\nNOINVOKE %d\nASSET %d %s\n", box + 0, scr + 0, nocmp + 0, norev + 0, cmpdef + 0, noinv + 0, noasset, ENVIRON["ORANGEKIT_ASSET_STATE"]
           for (i = 1; i <= ns; i++) print "SLICE " order[i]; for (i = 1; i <= nr; i++) print "UNREVIEWED " rv[i]; for (i = 1; i <= ni; i++) print "UNINVOKED " iv[i] }'
 }
+# A table reason (2-e) already sent back in this chain steps aside so the unfinished plan is judged; with nothing unfinished it is restored below.
+_FR_HELD=""
+if [ -n "$FR_BLOCK" ] && [ "$STOP_ACTIVE" = "true" ] \
+   && grep -qxF "plan $(printf '%s' "$FR_BLOCK" | cksum | awk '{ print $1 }')" "$(orangekit_state_dir)/stop-blocks.$(s=${SESSION_ID//[^A-Za-z0-9._-]/}; printf '%s' "${s:-nosession}")" 2>/dev/null; then
+  _FR_HELD="$FR_BLOCK"; FR_BLOCK=""
+fi
 if [ "$PLAN_EVAL" -eq 1 ] && [ -z "$FR_BLOCK" ]; then
   _po=$(_plan_open 2>/dev/null || true)
   if [ -n "$_po" ]; then
@@ -642,9 +660,9 @@ if [ "$PLAN_EVAL" -eq 1 ] && [ -z "$FR_BLOCK" ]; then
       # Make the next action concrete — if a screen has no clean comparison evidence, name `/design-conformance` (so it is not skipped on an environment excuse)
       _po_next=""
       if [ "$_po_scr" -gt 0 ] || [ "$_po_cmp" -gt 0 ] || [ "$_po_def" -gt 0 ]; then
-        _po_next=$(printf '\n\n**Next action — `/design-conformance`**: look at the remaining screens with `conformance.sh plan`, run `compare --screen <screen id> --url <URL>` for each screen, then open the composite PNG yourself and fix what it shows. Screens left with defects after comparison: %s — fix and compare again with the same command (a latest evidence line with defects does not close the screen). **A missing browser is not a reason to skip** — ui-probe installs one by itself. If even the install fails, report "blocked" with that reason and leave the row open (do not close it).' "$_po_def")
+        _po_next=$(printf '\n\n**Next action — `/design-conformance`**: look at the remaining screens with `conformance.sh plan`, run `compare --screen <screen id> --url <URL>` for each screen, then open the composite PNG yourself and fix what it shows (the same command really presses the input fields — use `--state` · `--setup` for screens behind a login or sheets, `--devices fake` for camera · location. A screenshot-only line does not count, so screens closed earlier with `--shot` alone reopen: record them again with `--url` when a browser can open them, or with `--shot … --acted <the test that presses that screen>` for native screens). Screens left with defects after comparison: %s — fix and compare again with the same command (a latest evidence line with defects does not close the screen). **A missing browser is not a reason to skip** — ui-probe installs one by itself. If even the install fails, report "blocked" with that reason and leave the row open (do not close it).' "$_po_def")
       fi
-      [ "$_po_ast" -gt 0 ] && _po_next="$_po_next$(printf '\n\n**Asset check**: every screen is closed but the latest result of `conformance.sh assets` is missing (%s) or has defects — run it, fix, and pass it (the latest line with exit code 0).' "$(awk <<<"$_po" '$1 == "ASSET" { print $3 }')")"
+      [ "$_po_ast" -gt 0 ] && _po_next="$_po_next$(printf '\n\n**Asset check**: every screen is closed but the latest result of `conformance.sh assets` is missing (%s) or has defects — run it, fix, and pass it (the latest line with exit code 0). tasks.md also needs a "## Live functions" table (what really opens where the design drew a camera · map · OS dialog; if there are none, `| none | - | - | - |`).' "$(awk <<<"$_po" '$1 == "ASSET" { print $3 }')")"
       [ "$_po_inv" -gt 0 ] && _po_next="$_po_next$(printf '\n\n**Reviewer call**: there is a review record but no trace that the reviewer was called — actually call the `orangekit-reviewer` subagent (the record must be the result of the call).')"
       _po_msg=$(printf 'The plan (`dev/active/*/tasks.md`) **still has unfinished items** — Unchecked items: %s · Unfinished screen map rows: %s · Screens marked done with no comparison evidence: %s · Screens left with defects after comparison: %s · Costly-or-higher slices finished with no review record: %s · Slices with a review record but no trace of the reviewer being called: %s · Asset checks not passed: %s.\n\n%s%s%s%s\n\nIf the work is done, reflect it in the documents now (the checks · the screen row status as `done · compared YYYY-MM-DD` / `excluded: reason` — `/design-conformance` makes a side-by-side image for each screen and leaves an evidence line — a row with only a date is not counted as a comparison · on each slice a `Review: <reviewer> YYYY-MM-DD` line). If work remains, continue. If you have to stop now, report what remains and why — stopping again in the same state is not blocked.\n\n(Writing it in the plan is not the same as doing it — the work runs through the last slice.)' \
         "$_po_box" "$_po_scr" "$_po_cmp" "$_po_def" "$_po_rev" "$_po_inv" "$_po_ast" \
@@ -665,6 +683,8 @@ if [ "$PLAN_EVAL" -eq 1 ] && [ -z "$FR_BLOCK" ]; then
     fi
   fi
 fi
+
+[ -n "$FR_BLOCK" ] || FR_BLOCK="$_FR_HELD"
 
 # ── 2-g. The screen source was edited after the comparison — that comparison evidence is stale ──────────────
 # Evidence is about "the screen as it was then". 2026-12-06 full inspection, round 2: a job that went through 5 comparisons · the asset check · the reviewer · /completion-review · the archive had a requirement added

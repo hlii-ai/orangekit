@@ -364,6 +364,103 @@ async function inPageImageAudit() {
   return { checked: items.length, defects: defects.slice(0, 10), warnings: warnings.slice(0, 10), total: defects.length, warnTotal: warnings.length };
 }
 
+// -- control measurement -- really press, with the mouse, the places a user presses ------------
+// A screen can look right and its tests pass and still not be clickable: component tests have no layout, and the fill / label selection of browser tests never goes through the place that gets pressed
+// (measured 2026-12: in an app with some 1,700 passing tests, 14 of 24 inputs had spots that did nothing when clicked -- the input inside a 60px frame was 21px).
+// It looks at three things. It knows no product, language or field kind -- it uses only the shape "a frame that looks like one input field to the user".
+//   dead-frame      wherever you press inside the visible frame around an input, that input (or its picker) must open
+//   dead-lookalike  a frame with the same look (height · border · corner · background) as a working input field, containing a picture or icon and even a **cue that it can be pressed**, yet pressing does nothing.
+//                   cue = on the same row as an input field · a hand cursor · the name of an expand icon. With no cue it may be an info row, so it is a WARN (designs where cards and inputs share tokens are common)
+//   icon (WARN)     a trailing icon inside the frame is not a control -- it may be a status mark, so it does not block
+// It runs **after** the screenshot is taken. Buttons are not pressed (side effects such as delete · submit) -- what a button does is proven by a journey test.
+function inPageFields() {
+  const TEXTUAL = (e) => e.tagName !== 'INPUT' || !['hidden', 'radio', 'checkbox', 'file', 'range', 'submit', 'button', 'reset', 'image', 'color'].includes(e.type);
+  const OPER = 'button,a[href],select,textarea,input,summary,[role=button],[role=link],[role=combobox],[role=listbox],[role=tab],[role=switch],[role=checkbox],[role=radio],[tabindex]:not([tabindex="-1"])';
+  const shown = (e) => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width >= 8 && r.height >= 8 && s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0'; };
+  const label = (e) => (e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || e.placeholder || e.name || (e.innerText || '').trim() || e.tagName.toLowerCase()).replace(/\s+/g, ' ').slice(0, 50);
+  const boxed = (e) => { const s = getComputedStyle(e); return parseFloat(s.borderTopWidth) > 0 && s.borderTopStyle !== 'none' && parseFloat(s.borderBottomWidth) > 0; };
+  const filled = (e) => { const bg = getComputedStyle(e).backgroundColor; const up = e.parentElement && getComputedStyle(e.parentElement).backgroundColor; return bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent' && bg !== up; };
+  const sig = (e) => { const s = getComputedStyle(e); return [Math.round(e.getBoundingClientRect().height / 2), s.borderTopWidth, s.borderTopLeftRadius, s.backgroundColor].join('|'); };
+  const all = Array.from(document.querySelectorAll('input,textarea,select')).filter((e) => TEXTUAL(e) && shown(e) && !e.disabled);
+  const sigs = new Set(); const out = [];
+  all.forEach((e, i) => {
+    const eh = e.getBoundingClientRect().height; let frame = e;
+    if (!boxed(e)) for (let k = e.parentElement, d = 0; k && d < 4; k = k.parentElement, d++) {
+      if (k.getBoundingClientRect().height > Math.max(110, eh * 1.6) || ['FORM', 'BODY', 'MAIN', 'SECTION'].includes(k.tagName)) break;
+      if (Array.from(k.querySelectorAll('input,textarea,select')).filter((x) => TEXTUAL(x) && shown(x)).length > 1) break;
+      if (boxed(k) || filled(k)) { frame = k; break; }
+    }
+    sigs.add(sig(frame));
+    if (e.readOnly || e.getAttribute('aria-readonly') === 'true' || e.getAttribute('aria-disabled') === 'true') return;
+    e.setAttribute('data-probe-field', i); frame.setAttribute('data-probe-frame', i);
+    const fr = frame.getBoundingClientRect();
+    const icons = frame === e || e.tagName === 'SELECT' ? 0 :   // the arrow of a select is decoration -- pressing it opens the select
+      Array.from(frame.querySelectorAll('img,svg')).filter((g) => { const r = g.getBoundingClientRect(); const own = g.closest(OPER); return shown(g) && r.width <= 40 && r.height <= 40 && r.left > fr.left + fr.width * 0.6 && !(own && frame.contains(own)); }).length;
+    out.push({ i, name: label(e), inputH: Math.round(eh), frameH: Math.round(fr.height), icons });
+  });
+  // Lookalikes: the same frame as a working input field, but no control inside or outside it
+  const twins = [];
+  if (out.length) for (const e of Array.from(document.querySelectorAll('div,span,li,p'))) {
+    if (twins.length >= 10 || !boxed(e) || !shown(e) || !sigs.has(sig(e))) continue;
+    if (e.querySelector(OPER) || e.closest(OPER) || e.closest('label,[aria-disabled=true],[aria-readonly=true]') || !e.querySelector('img,svg')) continue;
+    const r = e.getBoundingClientRect();
+    const beside = Array.from(document.querySelectorAll('[data-probe-frame]')).some((f) => { const q = f.getBoundingClientRect(); return Math.abs(q.top - r.top) <= 3 && (q.left >= r.right - 1 || q.right <= r.left + 1) && Math.min(Math.abs(q.left - r.right), Math.abs(r.left - q.right)) <= 32; });
+    const named = Array.from(e.querySelectorAll('img,svg,use,i')).some((g) => /chevron|caret|dropdown|expand|arrow-?down|calendar|picker/i.test([g.getAttribute('src'), g.getAttribute('href'), g.getAttribute('class'), g.getAttribute('data-icon'), g.id].join(' ')));
+    e.setAttribute('data-probe-twin', twins.length); twins.push({ i: twins.length, name: label(e), cue: beside ? 'it is on the same row as an input field' : named ? 'it has an expand icon' : getComputedStyle(e).cursor === 'pointer' ? 'it has a hand cursor' : '' });
+  }
+  return { fields: out.slice(0, 30), twins, total: out.length };
+}
+async function auditInteraction(page, vpName) {
+  const res = { checked: 0, defects: [], warnings: [], stopped: null };
+  const covered = [];
+  const found = await page.evaluate(`(${inPageFields.toString()})()`);
+  const start = page.url();
+  const state = () => page.evaluate(() => ({ d: document.querySelectorAll('[role=dialog],[role=listbox],[role=menu],[role=grid],dialog[open],[popover]:popover-open').length }));
+  for (const f of found.fields) {
+    const frame = page.locator(`[data-probe-frame="${f.i}"]`).first(); const dead = []; let pressed = 0;
+    for (const [where, x, y] of [['left', 0.1, 0.5], ['label text spot', 0.3, 0.35], ['center', 0.5, 0.5], ['top', 0.5, 0.2], ['bottom', 0.5, 0.82], ['right', 0.93, 0.5]]) {
+      await page.evaluate(() => { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); });
+      await frame.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+      const b = await frame.boundingBox().catch(() => null); if (!b) break;
+      const px = b.x + b.width * x, py = b.y + b.height * y;
+      // If another control inside the frame (an eye · a clear button) or something outside it (a fixed bar) is at that point, it is not this input's share
+      const mine = await page.evaluate(([X, Y, i]) => { const t = document.elementFromPoint(X, Y); const fr = document.querySelector(`[data-probe-frame="${i}"]`); if (!t || !fr || !(fr === t || fr.contains(t))) return false;
+        const o = t.closest('button,a[href],select,textarea,input,[role=button],[role=link],[role=combobox]'); return !o || o.getAttribute('data-probe-field') === String(i) || !fr.contains(o); }, [px, py, f.i]);
+      if (!mine) continue;
+      pressed++; const before = await state(); await page.mouse.click(px, py); await page.waitForTimeout(60);
+      if (page.url() !== start) { res.stopped = `pressing "${f.name}" navigated away -- the remaining inputs were not measured`; return res; }
+      const hit = await page.evaluate((i) => { const a = document.activeElement; const fr = document.querySelector(`[data-probe-frame="${i}"]`); return !!a && a !== document.body && (a.getAttribute('data-probe-field') === String(i) || (fr && fr.contains(a) && a !== fr)); }, f.i);
+      const after = await state();
+      if (after.d > before.d) { await page.keyboard.press('Escape'); await page.waitForTimeout(80); if ((await state()).d > before.d) { res.checked++; res.stopped = `the picker opened by "${f.name}" does not close with Escape -- the remaining inputs were not measured`; return res; } }
+      else if (!hit) dead.push(where);
+    }
+    if (!pressed) { covered.push(f.name); continue; }   // if it could not be pressed even once it is not a pass but unmeasured (covered by a modal or banner)
+    res.checked++;
+    if (dead.length) res.defects.push({ kind: 'dead-frame', name: f.name, viewport: vpName, why: `the real input inside the ${f.frameH}px frame is ${f.inputH}px -- spots that do nothing when pressed: ${dead.join(' · ')}` });
+    if (f.icons) res.warnings.push({ kind: 'icon', name: f.name, viewport: vpName, why: `${f.icons} trailing icon(s) inside the frame are not controls -- an icon that has something to do when pressed (open a picker · show · clear) must be a button` });
+  }
+  for (const t of found.twins) {
+    const el = page.locator(`[data-probe-twin="${t.i}"]`).first(); await el.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+    const b = await el.boundingBox().catch(() => null); if (!b) continue;
+    // Background changes such as the blur validation of the previous input or a clock do not count as a response -- clear the focus first and compare with the amount of change over the same time before pressing
+    await page.evaluate(() => { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); });
+    await page.waitForTimeout(350);
+    await page.evaluate(() => { window.__probeM = 0; window.__probeO = new MutationObserver((l) => { window.__probeM += l.length; }); window.__probeO.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true }); });
+    await page.waitForTimeout(350);
+    const idle = await page.evaluate(() => { const n = window.__probeM; window.__probeM = 0; return n; });
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); await page.waitForTimeout(350);
+    if (page.url() !== start) { res.stopped = `pressing "${t.name}" navigated away`; return res; }
+    const moved = await page.evaluate((n0) => { const n = window.__probeM; window.__probeO.disconnect(); return n > n0 || (document.activeElement && document.activeElement !== document.body); }, idle);
+    res.checked++;
+    if (!moved) (t.cue ? res.defects : res.warnings).push({ kind: 'dead-lookalike', name: t.name, viewport: vpName, why: `same frame as a working input field but pressing it does nothing${t.cue ? ` (${t.cue})` : ''} -- if it is a place to choose, open a picker; if there is nothing to choose, make it stop looking like an input field` });
+  }
+  const left = [];
+  if (covered.length) left.push(`${covered.length} input(s) covered by something else and could not be pressed (${covered.slice(0, 4).join(' · ')}) -- measure again with the covering thing closed (--setup)`);
+  if (found.total > found.fields.length) left.push(`only the first ${found.fields.length} of ${found.total} inputs were measured`);
+  if (left.length) res.stopped = left.join(' · ');
+  return res;
+}
+
 // -- run -----------------------------------------------------------------
 const candidates = await loadCandidates();
 let from = candidates[0].from;
@@ -374,6 +471,14 @@ let browser;
 const launchArgs = [];
 if (CFG.insecureOriginOk) {
   try { const o = new URL(CFG.url); if (o.protocol === 'http:') launchArgs.push(`--unsafely-treat-insecure-origin-as-secure=${o.origin}`); } catch { /* file:// etc. */ }
+}
+// Fake devices (--devices fake) -- opens a screen that really calls the camera · microphone · location in an environment with no device. "The test environment has no camera" is not a reason to swap the function for a picture or a file picker.
+const FAKE_DEVICES = CFG.devices === 'fake';
+if (FAKE_DEVICES) launchArgs.push('--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream');
+let setup = null;
+if (CFG.setup) {
+  try { setup = (await import(pathToFileURL(path.resolve(CFG.setup)).href)).default; } catch (e) { bail(`cannot read the setup script: ${String(e.message).split('\n')[0]}`, CFG.setup); }
+  if (typeof setup !== 'function') bail('the setup script does not export a function', 'export default async (page, { url }) => { … }');
 }
 const launchErrs = [];
 for (const c of candidates) {
@@ -399,6 +504,8 @@ const result = {
   assets: { brokenImages: [], failedFonts: [], wrongImages: [], imageWarnings: [], imagesChecked: 0 },
   compare: null,
   layout: { occluded: [] },
+  // control (defect axis): input frames that do nothing when pressed · things that look like an input field but are dead. Measured once, on the first viewport
+  interaction: null,
   quality: null,
   recon: null,
   screenshots: [],
@@ -450,6 +557,8 @@ async function visit(vpName, opts = {}) {
     viewport: { width: vp.width, height: vp.height },
     isMobile: false, // deviceScaleFactor/touch emulation distorts the font measurements
     ...(opts.reducedMotion ? { reducedMotion: 'reduce' } : {}),
+    ...(CFG.state ? { storageState: CFG.state } : {}),
+    ...(FAKE_DEVICES ? { geolocation: { latitude: 37.5665, longitude: 126.978, accuracy: 10 }, permissions: ['geolocation'] } : {}),
   });
   const page = await ctx.newPage();
 
@@ -489,6 +598,12 @@ async function visit(vpName, opts = {}) {
   } catch (e) {
     await ctx.close();
     throw new Error(`connection failed — ${e.message.split("\n")[0]}`);
+  }
+
+  // setup -- go, as a user would, to a state a URL alone cannot reach (after login · a sheet · a modal). If it fails, that screen was not seen (undecidable)
+  if (setup) {
+    try { await setup(page, { url: CFG.url, viewport: vpName }); }
+    catch (e) { await ctx.close(); throw new Error(`setup script failed -- ${String(e.message).split('\n')[0]}`); }
   }
 
   // -- waiting discipline --
@@ -538,6 +653,10 @@ async function visit(vpName, opts = {}) {
       result.screenshots.push({ viewport: vpName, path: p });
       if (CFG.compare && !result.compare) await composite(p, vpName);
     }
+    if (!result.interaction) {
+      try { result.interaction = await auditInteraction(page, vpName); }
+      catch (e) { result.interaction = { checked: 0, defects: [], warnings: [], stopped: `could not finish the control measurement -- ${String(e.message).split('\n')[0]}` }; }
+    }
   }
 
   await ctx.close();
@@ -547,9 +666,11 @@ try {
   for (const v of CFG.viewports) {
     if (!VIEWPORTS[v]) continue;
     await visit(v);
+    if (setup) break;   // do not repeat the setup (sign-up · recording) per viewport -- only the first viewport is measured
   }
   // prefers-reduced-motion needs its own context — look at it once, on desktop.
-  if (CFG.quality) await visit('desktop', { reducedMotion: true });
+  // Skipped when there is a setup script -- so that a setup such as sign-up or recording is not triggered once more (never measured = null).
+  if (CFG.quality && !setup) await visit('desktop', { reducedMotion: true });
 } catch (e) {
   await browser.close();
   bail(e.message, null);

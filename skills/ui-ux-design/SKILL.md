@@ -244,6 +244,7 @@ Give `--ready` a selector that means rendering is complete — **visibility-base
 If you need to find a selector, widen the inventory with `--recon` (the default is 8 per kind, to save context).
 A console error, uncaught exception, failed request, **broken image, wrongly placed image or font that fails to load** means exit 1.
 A wrongly placed image loaded but is drawn wrong — an image whose aspect ratio is squashed, or a whole sheet put into a small icon slot.
+**An input that does nothing when clicked** is also exit 1 (for each input, six points of its frame are really clicked with the mouse). For after login · a sheet use `--state` · `--setup`, for screens that call the camera or location use `--devices fake`.
 An upscaled raster or an excessive crop is a WARN. If a design preview exists, `--compare <preview.png>` gives you a PNG that puts the implementation (left) and the design (right)
 side by side at the same width — **open that PNG yourself** — there is no pixel-diff verdict (differences in data and fonts are the source of false positives). Quality measurements and
 **elements hidden behind a fixed bar** are WARN and do not raise the exit code, but hidden elements must be 0 to finish.
@@ -266,6 +267,7 @@ The items `ui-probe` measures in Step 6 are marked *(measured)* — a person loo
 - [ ] Hover state must not shift the layout
 - [ ] cursor-pointer on interactive elements *(measured)*
 - [ ] SVG icons used (no emoji) · 0 broken or wrongly placed images *(measured)* · 0 fonts that fail to load *(measured)*
+- [ ] An input responds wherever in its visible frame it is clicked · 0 dead boxes that look like an input *(measured)*
 - [ ] 0 elements hidden behind a fixed bar (bottom nav · header) *(measured)*
 - [ ] If a bundle exists: colors outside the tokens < colors inside · token fonts declared · every screen in the screen map table *(measured · design-sync --bundle)*
 - [ ] Mobile-first responsive (min 16px body text) *(measured · body median)*

@@ -89,6 +89,11 @@ shown the feature works. Follow the value to **the screen where the user reads i
 log an entry → the list, the total and the home card show it. One product passed 21 browser journeys while a saved look never appeared
 on the screen it was for, because every journey asserted the save and none asserted the display (2026-12).
 
+**Press where the user presses.** Component tests have no layout, and `fill()` or a label lookup writes the value without touching the
+screen — both pass on a field nobody can tap. In at least one browser journey per screen, click the visible control (the middle of the
+field, the icon, the picker) and then type; open the camera, location or biometric prompt through a fake device instead of stubbing the
+feature away. One app passed 1,700 tests while half of its inputs ignored clicks (2026-12).
+
 For anything with a **range, limit or window** (history ranges, pagination, expiry, quotas, sync look-back), include one datum just
 outside and one just inside the boundary — an old record, the last item of a page, the instant before expiry. A list that only ever
 holds today's data cannot fail.

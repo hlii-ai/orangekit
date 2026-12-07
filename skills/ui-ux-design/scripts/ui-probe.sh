@@ -19,6 +19,10 @@
 #   --compare <PNG>     put the design preview PNG next to the implementation screenshot at the same width and make one compare-<viewport>.png
 #                       (based on the first viewport — if the design is mobile, --viewport mobile). There is no pixel-diff verdict: differences in data and font
 #                       rendering are the source of false positives, so the composite is **evidence the reviewer looks at with their eyes**. If the file is missing it is only reported as undecidable
+#   --state <JSON>      Playwright storageState file — opens in a logged-in state
+#   --setup <mjs>       `export default async (page, { url }) => { … }` — goes to a state a URL alone cannot reach (after login · a sheet · a modal) and measures there.
+#                       It presses and types as a user would. If it fails, the result is undecidable (exit 2). So the setup is not repeated, **only the first viewport** is measured
+#   --devices fake      attaches a fake camera · microphone · location — opens a screen that calls real device functions in an environment with no device (for an http host add --insecure-origin-ok too)
 #   --json              one unformatted blob of JSON
 #   --self-test         self-test with fixtures
 #   -h, --help
@@ -27,6 +31,9 @@
 #       **A wrongly placed image** is also a defect — it loads fine but is drawn wrong: a squashed image (aspect off from the original by more than 10%) ·
 #       a sheet or large original put whole into a small box (<=96px) (downscale 16x or more + piece-shaped). A stretched raster · a large original in a small box (over 4x) ·
 #       an excessive cover crop are WARN (SVG is out of scope). The basis for the thresholds is the comment on inPageImageAudit in ui-probe.browser.mjs.
+#       **An input field that does nothing when pressed** is also a defect — on the first viewport, six points of each input's visible frame are really pressed with the mouse (focus or a picker).
+#       A dead box that looks exactly like a working input field and even has a cue that it can be pressed (next to an input field · an expand icon · a cursor) is also a defect (without a cue it is a WARN), and a trailing icon inside the frame that is not a control is a WARN. Read-only ones are left out.
+#       Buttons are not pressed (side effects) — what a button does is proven by a journey test.
 #       An element hidden behind a fixed bar (bottom nav, header) is a WARN — some screens deliberately cover content with an overlay, so it does not become a block.
 #       The quality measurements (contrast · touch target · body size · cursor · motion) are **WARN and do not raise the exit code** —
 #       if a false positive such as text over an image spreads into a block, the user turns the guard off.
@@ -68,7 +75,7 @@ TOOLS_DIR="${ORANGEKIT_STATE_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}/.claude/.orangekit
 PROVISION_MSG=""
 
 URL=""; READY=""; VIEWPORTS="mobile,desktop"; OUT=""; IGNORE=""; RECON=0
-TIMEOUT=15; QUALITY=1; JSON_ONLY=0; MODE="run"; INSECURE_OK=0; COMPARE=""
+TIMEOUT=15; QUALITY=1; JSON_ONLY=0; MODE="run"; INSECURE_OK=0; COMPARE=""; STATE=""; SETUP=""; DEVICES=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -82,9 +89,12 @@ while [ $# -gt 0 ]; do
     --quality)  [ "${2:-}" = "off" ] && QUALITY=0; shift 2 || exit 2 ;;
     --insecure-origin-ok) INSECURE_OK=1; shift ;;
     --compare)  COMPARE="${2:-}"; shift 2 || exit 2 ;;
+    --state)    STATE="${2:-}"; shift 2 || exit 2 ;;
+    --setup)    SETUP="${2:-}"; shift 2 || exit 2 ;;
+    --devices)  DEVICES="${2:-}"; shift 2 || exit 2 ;;
     --json)     JSON_ONLY=1; shift ;;
     --self-test) MODE="selftest"; shift ;;
-    -h|--help)  sed -n '2,41p' "$0" | sed -E 's/^#[[:space:]]?//'; exit 0 ;;
+    -h|--help)  sed -n '2,/^set -uo/p' "$0" | sed '$d' | sed -E 's/^#[[:space:]]?//'; exit 0 ;;
     *) printf "unknown option: %s (see --help)\n" "$1" >&2; exit 2 ;;
   esac
 done
@@ -99,13 +109,14 @@ command -v node >/dev/null 2>&1 || {
 probe() {   # $1 url  $2 outdir("" means no screenshots)  → JSON into RESULT, returns 0/2
   local url="$1" outdir="$2" cfg
   cfg=$(node -e '
-    const [url,ready,vps,out,ignore,recon,timeout,quality,insecure,compare,toolsDir] = process.argv.slice(1);
+    const [url,ready,vps,out,ignore,recon,timeout,quality,insecure,compare,toolsDir,state,setup,devices] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       url, ready: ready || null, viewports: vps.split(",").map(s=>s.trim()).filter(Boolean),
       out: out || null, ignore: ignore || null, recon: recon === "1",
       timeout: Number(timeout), quality: quality === "1", insecureOriginOk: insecure === "1", compare: compare || null, toolsDir: toolsDir || null,
+      state: state || null, setup: setup || null, devices: devices || null,
     }));
-  ' "$url" "$READY" "$VIEWPORTS" "$outdir" "$IGNORE" "$RECON" "$TIMEOUT" "$QUALITY" "$INSECURE_OK" "$COMPARE" "$TOOLS_DIR")
+  ' "$url" "$READY" "$VIEWPORTS" "$outdir" "$IGNORE" "$RECON" "$TIMEOUT" "$QUALITY" "$INSECURE_OK" "$COMPARE" "$TOOLS_DIR" "$STATE" "$SETUP" "$DEVICES")
   RESULT=$(node "$RUNNER" "$cfg" 2>/dev/null)
   return $?
 }
@@ -143,7 +154,7 @@ provision() {
 probe_with_provision() {   # same arguments as probe → RESULT · returns 0/2
   local rc=0
   probe "$@" || rc=$?
-  if printf '%s' "$RESULT" | grep -qE '"undecidable":"(playwright|chromium)'; then
+  if <<<"$RESULT" grep -qE '"undecidable":"(playwright|chromium)'; then
     if provision; then probe "$@" || rc=$?
     else return 2   # the reason (PROVISION_MSG) is printed by report
     fi
@@ -209,6 +220,17 @@ report() {   # $1 JSON
   else warn "${oc} element(s) hidden behind a fixed bar (bottom nav, header) — leave bar-height padding at the end of the scroll area" \
     "$(printf '%s' "$j" | jq -r '.layout.occluded[:4][] | "[\(.viewport)] \(.name)  \(.hint)  ← \(.by)"')"; fi
 
+  sec "control (real mouse)"
+  local id iwn ick ist
+  id=$(num "$(printf '%s' "$j" | jq -r '.interaction.defects // [] | length')"); iwn=$(num "$(printf '%s' "$j" | jq -r '.interaction.warnings // [] | length')")
+  ick=$(num "$(printf '%s' "$j" | jq -r '.interaction.checked // 0')"); ist=$(printf '%s' "$j" | jq -r '.interaction.stopped // empty')
+  if [ "$id" -gt 0 ]; then bad "${id} input(s) that do nothing when pressed — the whole frame is the place to press (wrap the input in a <label> or make the input fill the frame)" \
+    "$(printf '%s' "$j" | jq -r '.interaction.defects[:8][] | "[\(.viewport)] \(.kind) \"\(.name)\"  \(.why)"')"
+  elif [ "$ick" -gt 0 ]; then ok "${ick} input(s) — they respond wherever in the visible frame they are pressed"
+  elif [ -n "$ist" ]; then skip "no input was pressed — this is not a pass"; else skip "no input to press"; fi
+  [ "$iwn" -gt 0 ] && warn "${iwn} icon(s) · box(es) that have nothing to do when pressed" "$(printf '%s' "$j" | jq -r '.interaction.warnings[:5][] | "\"\(.name)\"  \(.why)"')"
+  [ -n "$ist" ] && warn "the control measurement ran only partly — the rest is unmeasured, not a pass" "$ist"
+
   if [ "$QUALITY" -eq 1 ] && [ "$(printf '%s' "$j" | jq -r '.quality // "null"')" != "null" ]; then
     sec "quality measurements (WARN — does not raise the exit code)"
     local tt ttv; tt=$(num "$(printf '%s' "$j" | jq -r '.quality.touchTargets.checked // 0')")
@@ -239,7 +261,8 @@ report() {   # $1 JSON
         "$(printf '%s' "$j" | jq -r '.quality.contrast.violations[:3][] | "\(.name)  \(.ratio):1 (needs \(.need):1)  \(.hint)"')"; fi
     fi
     local rm; rm=$(num "$(printf '%s' "$j" | jq -r '.reducedMotion // 0')")
-    if [ "$rm" -eq 0 ]; then ok "prefers-reduced-motion — no animation running under reduced motion"
+    if [ "$(printf '%s' "$j" | jq -r '.reducedMotion')" = null ]; then skip "prefers-reduced-motion not measured (--setup in use)"
+    elif [ "$rm" -eq 0 ]; then ok "prefers-reduced-motion — no animation running under reduced motion"
     else warn "prefers-reduced-motion ignored — ${rm} animation(s) still run under the reduced-motion setting"; fi
   fi
 
@@ -273,6 +296,7 @@ run_self_test() {
   [ -f "$fx/clean.html" ] && ok "clean.html" || bad "clean.html missing" "$fx"
   [ -f "$fx/broken.html" ] && ok "broken.html" || bad "broken.html missing" "$fx"
   [ -f "$fx/images-clean.html" ] && ok "images-clean.html" || bad "images-clean.html missing" "$fx"
+ [ -f "$fx/fields-clean.html" ] && [ -f "$fx/fields-bad.html" ] && [ -f "$fx/fields-covered.html" ] && ok "fields-clean.html · fields-bad.html · fields-covered.html" || bad "fields-*.html missing" "$fx"
   [ -f "$fx/images-bad.html" ] && ok "images-bad.html" || bad "images-bad.html missing" "$fx"
   [ "$FAIL" -gt 0 ] && return 1
 
@@ -280,15 +304,16 @@ run_self_test() {
   # Point cwd at an empty directory with no node_modules so playwright resolution fails.
   local empty rc; empty=$(mktemp -d)
   # These checks download nothing — they run with the self-install switched off by ORANGEKIT_UI_PROBE_NO_INSTALL=1 (hermetic)
-  rc=0; (cd "$empty" && ORANGEKIT_UI_PROBE_NO_INSTALL=1 node "$RUNNER" '{"url":"about:blank","viewports":["desktop"],"timeout":5}' >/dev/null 2>&1) || rc=$?
-  if [ "$rc" -eq 2 ]; then ok "playwright missing → exit 2 (undecidable, not a block)"
+  # (Node 24 rarely dies with 139 during shutdown after process.exit(2) — the verdict is taken from the output already produced, and only 2 · 139 are accepted as the code)
+  local uo; rc=0; uo=$(cd "$empty" && ORANGEKIT_UI_PROBE_NO_INSTALL=1 node "$RUNNER" '{"url":"about:blank","viewports":["desktop"],"timeout":5}' 2>/dev/null) || rc=$?
+  if { [ "$rc" -eq 2 ] || [ "$rc" -eq 139 ]; } && <<<"$uo" grep -q '"undecidable":"playwright'; then ok "playwright missing → exit 2 (undecidable, not a block)"
   else bad "playwright is missing yet exit ${rc}" "folding undecidable into a defect makes a false positive"; fi
 
   sec "browser self-install (proving only the branches, downloading nothing)"
   local ro
   # (a) opt-out: it does not install, gives exit 2 + the reason, and no node_modules appears in the tools directory
   rc=0; ro=$(cd "$empty" && ORANGEKIT_STATE_DIR="$empty/state" ORANGEKIT_UI_PROBE_NO_INSTALL=1 bash "$SELF_ABS" --url about:blank --viewport desktop 2>&1) || rc=$?
-  if [ "$rc" -eq 2 ] && printf '%s' "$ro" | grep -q 'auto-install is off' && [ ! -d "$empty/state/tools/node_modules" ]; then
+  if [ "$rc" -eq 2 ] && <<<"$ro" grep -q 'auto-install is off' && [ ! -d "$empty/state/tools/node_modules" ]; then
     ok "ORANGEKIT_UI_PROBE_NO_INSTALL=1 → no install, exit 2 · reason 'auto-install is off'"
   else bad "the opt-out path went wrong (exit ${rc})" "$(printf '%s' "$ro" | tail -3)"; fi
   # (b) resolution order: when cwd has none, the tools directory's playwright is **found and used** (the launch-failure reason of a fake package is the proof)
@@ -297,21 +322,21 @@ run_self_test() {
   printf 'module.exports = { chromium: { launch: async () => { throw new Error("stub-launch-marker"); } } };\n' > "$empty/state/tools/node_modules/playwright/index.js"
   rc=0; ro=$(cd "$empty" && node "$RUNNER" "{\"url\":\"about:blank\",\"viewports\":[\"desktop\"],\"timeout\":5,\"toolsDir\":\"$empty/state/tools\"}" 2>/dev/null) || rc=$?
   # (Node 24 rarely dies with 139 during shutdown after process.exit(2) — the output is already out by then, so judge by the output and allow only 2 · 139 as the code)
-  if { [ "$rc" -eq 2 ] || [ "$rc" -eq 139 ]; } && printf '%s' "$ro" | grep -q 'tools:playwright: stub-launch-marker'; then
+  if { [ "$rc" -eq 2 ] || [ "$rc" -eq 139 ]; } && <<<"$ro" grep -q 'tools:playwright: stub-launch-marker'; then
     ok "resolution order cwd → tools: it finds the tools directory's playwright and tries to launch it"
   else bad "the tools directory is not in the resolution order (exit ${rc})" "$(printf '%s' "$ro" | head -c 300)"; fi
   rm -rf "${empty:?}/state"
   # (c) failure marker: a marker within 60 minutes is not retried and its reason is given (npm is not called)
   mkdir -p "$empty/state/tools"; printf 'fake install failure reason\n' > "$empty/state/tools/install-failed"
   rc=0; ro=$(cd "$empty" && ORANGEKIT_STATE_DIR="$empty/state" bash "$SELF_ABS" --url about:blank --viewport desktop 2>&1) || rc=$?
-  if [ "$rc" -eq 2 ] && printf '%s' "$ro" | grep -q 'fake install failure reason' && [ ! -d "$empty/state/tools/node_modules" ]; then
+  if [ "$rc" -eq 2 ] && <<<"$ro" grep -q 'fake install failure reason' && [ ! -d "$empty/state/tools/node_modules" ]; then
     ok "recent failure marker → no retry, exit 2 · the earlier reason is given as it is"
   else bad "the failure-marker path went wrong (exit ${rc})" "$(printf '%s' "$ro" | tail -3)"; fi
   # (d) the path that really attempts the install — with a fake npm that fails: it tries, gives the install command's last line as the reason, leaves the marker, and exits 2 (neither a silent pass nor a defect)
   rm -rf "${empty:?}/state"; mkdir -p "$empty/bin"
   printf '#!/bin/bash\necho "fake-npm-boom" >&2\nexit 1\n' > "$empty/bin/npm"; chmod +x "$empty/bin/npm"
   rc=0; ro=$(cd "$empty" && PATH="$empty/bin:$PATH" ORANGEKIT_STATE_DIR="$empty/state" bash "$SELF_ABS" --url about:blank --viewport desktop 2>&1) || rc=$?
-  if [ "$rc" -eq 2 ] && printf '%s' "$ro" | grep -q 'fake-npm-boom' && [ -s "$empty/state/tools/install-failed" ]; then
+  if [ "$rc" -eq 2 ] && <<<"$ro" grep -q 'fake-npm-boom' && [ -s "$empty/state/tools/install-failed" ]; then
     ok "a failed install attempt → exit 2 · the install command's last line is the reason · the failure marker is left"
   else bad "the install-failure path went wrong (exit ${rc})" "$(printf '%s' "$ro" | tail -3)"; fi
   rm -rf "${empty:?}"
@@ -321,7 +346,7 @@ run_self_test() {
   # "undecidable":null key, so grepping the key name alone always matches and skips the whole check.
   QUALITY=0; VIEWPORTS="desktop"; RECON=0; TIMEOUT=5
   probe "about:blank" "" || true
-  if ! printf '%s' "$RESULT" | grep -q '"undecidable":null'; then
+  if ! <<<"$RESULT" grep -q '"undecidable":null'; then
     sec "block proof"
     skip "clean/broken fixtures unverified — playwright cannot be resolved in this directory" \
       "run npm i -D playwright && npx playwright install chromium, then run again. This is unverified, not a silent pass."
@@ -334,7 +359,7 @@ run_self_test() {
   # ① The baseline false-positive check comes first — a clean fixture must produce no defect.
   sec "baseline (no false positives)"
   probe "file://$fx/clean.html" ""
-  local ce; ce=$(printf '%s' "$RESULT" | jq -r '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // []),(.assets.wrongImages // []),(.assets.imageWarnings // []),(.layout.occluded // [])]|map(length)|add')
+  local ce; ce=$(printf '%s' "$RESULT" | jq -r '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // []),(.assets.wrongImages // []),(.assets.imageWarnings // []),(.layout.occluded // []),(.interaction.defects // []),(.interaction.warnings // [])]|map(length)|add')
   if [ "$(num "$ce")" -eq 0 ]; then ok "clean.html → 0 defects · 0 broken assets · 0 occlusions (no false positives)"
   else bad "${ce} defect(s) in clean.html" "a check that blocks only misses and not false positives is soon ignored"; fi
 
@@ -386,6 +411,34 @@ run_self_test() {
   local crc=0; bash "$0" --url "file://$fx/images-clean.html" --viewport desktop --quality off --compare "$cdir/missing-file.png" --out "$cdir" >/dev/null 2>&1 || crc=$?
   [ "$crc" -eq 0 ] && ok "design preview missing → reported undecidable, not a defect (exit 0)" || bad "a missing preview gave exit ${crc}" "folding undecidable into a block is wrong"
   rm -rf "$cdir"
+
+  # (4) Control axis — 0 on a healthy field; a planted defect must match down to its kind and name
+  sec "control axis (no false positives → detection by defect name)"
+  VIEWPORTS=mobile; probe "file://$fx/fields-clean.html" ""
+  local fd fc; fd=$(printf '%s' "$RESULT" | jq -r '[(.interaction.defects // [])[]|"\(.kind):\(.name)"]|join(", ")'); fc=$(num "$(printf '%s' "$RESULT" | jq -r '.interaction.checked // 0')")
+  if [ -z "$fd" ] && [ "$fc" -ge 7 ] && [ "$(printf '%s' "$RESULT" | jq -r '.interaction.stopped')" = null ]; then ok "fields-clean.html → ${fc} input(s) measured, 0 defects (label wrapping · a filling input · an eye button · a picker · read-only · multi-line)"
+  else bad "fields-clean.html false positive (${fc} measured): $fd" "$(printf '%s' "$RESULT" | jq -c '.interaction')"; fi
+  probe "file://$fx/fields-bad.html" ""
+  fd=$(printf '%s' "$RESULT" | jq -r '[(.interaction.defects // [])[]|"\(.kind):\(.name)"]|sort|join(", ")')
+  [ "$fd" = "dead-frame:Birth date, dead-frame:Full name, dead-lookalike:+62" ] && ok "fields-bad.html → two thin inputs · one dead picker detected by name" || bad "control defect detection is off: $fd" "it must be two dead-frame (Full name · Birth date) + one dead-lookalike (+62)"
+  [ "$(printf '%s' "$RESULT" | jq -r '[(.interaction.warnings // [])[]|"\(.kind):\(.name)"]|join(",")')" = "icon:Birth date,dead-lookalike:Plan: Free" ] && ok "a dead icon inside a frame · an info row with no cue → WARN (not a defect)" || bad "the dead-icon WARN is off"
+  probe "file://$fx/fields-covered.html" ""
+  if [ "$(printf '%s' "$RESULT" | jq -r '.interaction.checked')" = 0 ] && printf '%s' "$RESULT" | jq -r '.interaction.stopped' | grep -q '1 input(s) covered by something else'; then ok "a covered input → counted as unmeasured, not as a pass"
+  else bad "an input that was never pressed was counted as a pass" "$(printf '%s' "$RESULT" | jq -c '.interaction')"; fi
+  local sdir src; sdir=$(mktemp -d); printf 'export default async (page) => { await page.getByRole("button", { name: "Open form" }).click(); };\n' > "$sdir/ok.mjs"; printf 'export default async () => { throw new Error("setup-boom"); };\n' > "$sdir/bad.mjs"
+  src=0; bash "$SELF_ABS" --url "file://$fx/fields-clean.html#closed" --viewport mobile --quality off --setup "$sdir/ok.mjs" --ready '#late' --out "$sdir" >/dev/null 2>&1 || src=$?
+  [ "$src" -eq 0 ] && ok "--setup → goes to the state that only appears after a press, and measures there" || bad "the --setup path gave exit ${src}"
+  src=0; bash "$SELF_ABS" --url "file://$fx/fields-clean.html" --viewport mobile --quality off --setup "$sdir/bad.mjs" --out "$sdir" >"$sdir/o" 2>&1 || src=$?
+  [ "$src" -eq 2 ] && grep -q 'setup-boom' "$sdir/o" && ok "setup failure → undecidable (exit 2) · with the reason" || bad "setup failure gave exit ${src}" "$(tail -2 "$sdir/o")"
+  printf 'export default async (page) => { await page.evaluate(async () => { const s = await navigator.mediaDevices.getUserMedia({ video: true }); if (!s.getVideoTracks().length) throw new Error("no track"); await new Promise((ok, no) => navigator.geolocation.getCurrentPosition(ok, (e) => no(new Error(e.message)))); }); };\n' > "$sdir/dev.mjs"
+  if command -v python3 >/dev/null 2>&1; then
+    local port=$((20000 + RANDOM % 20000)) pid; (cd "$fx" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) & pid=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do curl -fs "http://127.0.0.1:$port/fields-clean.html" >/dev/null 2>&1 && break; sleep 0.3; done
+    src=0; bash "$SELF_ABS" --url "http://127.0.0.1:$port/fields-clean.html" --viewport mobile --quality off --devices fake --setup "$sdir/dev.mjs" --out "$sdir" >"$sdir/o" 2>&1 || src=$?
+    [ "$src" -eq 0 ] && ok "--devices fake → receives a camera stream and a location through the real API" || bad "the device API gave exit ${src} under --devices fake" "$(tail -3 "$sdir/o")"
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  fi
+  rm -rf "$sdir"
   [ "${ORANGEKIT_FX_WHY:-}" = "1" ] && printf '%s' "$RESULT" | jq -r '.runtime | to_entries[] | "      \(.key): \(.value|map(.text // .url)|join(" | "))"'
 
   printf "\n────────────────────────────────────────────\n"
@@ -423,12 +476,12 @@ fi
 if [ "$JSON_ONLY" -eq 1 ]; then
   printf '%s\n' "$RESULT"
   [ -n "$PROVISION_MSG" ] && printf 'auto-install: %s\n' "$PROVISION_MSG" >&2
-  printf '%s' "$RESULT" | grep -q '"undecidable":null' || exit 2
+  <<<"$RESULT" grep -q '"undecidable":null' || exit 2
   # The exit code must be the same whether or not there is formatting — a script that uses --json
   # and takes a defect as a pass is not a gate.
   command -v jq >/dev/null 2>&1 || exit 0
   DEFECTS=$(num "$(printf '%s' "$RESULT" | jq -r \
-    '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // []),(.assets.wrongImages // [])]|map(length)|add')")
+    '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // []),(.assets.wrongImages // []),(.interaction.defects // [])]|map(length)|add')")
   [ "$DEFECTS" -gt 0 ] && exit 1
   exit 0
 fi

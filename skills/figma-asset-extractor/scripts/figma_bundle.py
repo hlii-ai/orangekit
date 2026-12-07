@@ -725,6 +725,10 @@ def cmd_build(a):
         shutil.rmtree(os.path.join(out, d), ignore_errors=True)
     os.makedirs(os.path.join(out, "components"), exist_ok=True)
 
+    live_al = al.get("live") or {}
+    def live_of(ref, cr):   # aliases.json live: {image hash or crop key: "what opens in this place"}
+        return (cr and live_al.get(cr["key"])) or live_al.get(ref)
+
     def describe(n):
         bits = []
         bb = n.get("absoluteBoundingBox") or {}
@@ -743,7 +747,10 @@ def cmd_build(a):
                 sheet = im.get("file") or "img:" + str(p.get("imageRef"))[:10]
                 ci = crop_ident(n, p)
                 cr = crop_by_key.get(ci[0]) if ci else None
-                if cr:   # a place that shows only part of a sheet — pointing at the whole sheet makes the builder squeeze all of it into the box
+                what = live_of(p.get("imageRef"), cr)
+                if what:   # an example picture of a place that the device · OS · an external party fills at that moment — pointing at it as an asset makes the builder paste the picture
+                    bits.append(f"**live area: {what}** — this is an example picture ({(cr and cr['file']) or sheet}). Do not use the picture; open the real function in this place")
+                elif cr:   # a place that shows only part of a sheet — pointing at the whole sheet makes the builder squeeze all of it into the box
                     nm_ = f" “{cr['name']}”" if cr["name"] else ""
                     if cr["file"]: bits.append(f"image-crop {cr['file']}{nm_} (individual piece — use it as it is · the source sheet {sheet} is for reference only, never draw it whole)")
                     else: bits.append(f"image {sheet} piece {rect_txt(cr['rect'])}{nm_} (do not draw the whole sheet — cut out only this piece)")
@@ -957,6 +964,9 @@ def cmd_build(a):
     manifest = {"schema": "figma-bundle/1", "source": {"file": doc.get("name"), "version": doc.get("version"), "lastModified": doc.get("lastModified"), **src},
                 "fidelity": "full" if src.get("via") == "rest" else "summary",
                 "pages": pages, "screens": screens, "components": [pub(c) for c in by_key.values()], "candidates": candidates,
+                "live": [{"ref": i["hash"], "file": i["file"], "what": live_al[i["hash"]]} for i in img_list if i["hash"] in live_al]
+                        + [{"ref": c["key"], "file": c["file"], "what": live_al[c["key"]]} for c in crop_list if c["key"] in live_al]
+                        + [{"ref": c["key"], "file": c["file"], "what": live_al[c["ref"]]} for c in crop_list if c["ref"] in live_al and c["key"] not in live_al and c["file"]],
                 "images": img_list, "crops": crop_list, "iconify": icon_names, "flows": flows, "diagrams": diagrams, "fetch": report}
     json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"), ensure_ascii=False, indent=1)
     json.dump({"coverage": TOKEN_COVERAGE, **tokens}, open(os.path.join(out, "tokens.json"), "w"), ensure_ascii=False, indent=1)
@@ -971,8 +981,9 @@ def cmd_build(a):
           "3. `screens/<page>/*.md` → screens. Instance lines become the matching component; assemble the remaining lines in place. Compare side by side with the preview PNG",
           "4. Images come from `assets/images/`; icons go through the Iconify library when there is an Iconify name, otherwise use the `assets/icons/` SVG"
           + (" — **where the design shows only part of a large image (a sheet), use the `image-crop assets/images/crops/…` piece file as it is. Do not draw the whole sheet squeezed into a small box.** For a line with no piece file, cut only that part out in CSS using the written `piece x=… y=… w=… h=…` (% of the original)" if crop_list else ""),
-          "5. The flowcharts in `flows/` are the reference for branching and order — if they differ from the prototype flow in a screen doc, follow the flowchart",
-          "6. If you can access Figma, call `get_design_context` again by id only for nodes whose details are unclear (the bundle is the primary source)", "",
+          "5. **This bundle is how it looks — behavior exists even when it is not written down.** Input frames · ▼ · icons inside a frame · a shutter do what such things normally do in the same kind of service. A `live area` line is an example picture: do not use it, open the real function (camera · map · OS window)",
+          "6. The flowcharts in `flows/` are the reference for branching and order — if they differ from the prototype flow in a screen doc, follow the flowchart",
+          "7. If you can access Figma, call `get_design_context` again by id only for nodes whose details are unclear (the bundle is the primary source)", "",
           f"## Scale", "", f"- Pages {len(pages)} · Screens {len(screens)} · Components {len(by_key)} (local {sum(c['local'] for c in by_key.values())}) · Adopted candidates {sum(1 for c in candidates if c['name'])} · Images {len(img_list)} · Iconify {len(icon_names)}"
           + (f" · Image crops {len(crop_list)} (files {sum(1 for c in crop_list if c['file'])} · rectangle only {sum(1 for c in crop_list if not c['file'])})" if crop_list else ""), ""]
     for kind, title in (("color", "Background and fill color"), ("text-color", "Text color"), ("font", "Typography (family|weight|size|line-height|letter-spacing)"), ("radius", "Corners"), ("spacing", "Spacing"), ("shadow", "Shadows")):
@@ -1029,6 +1040,10 @@ def cmd_check(a):
     for i in m["images"]:
         if not i["file"]: F("IMG-MISSING", f"img {i['hash'][:10]} ({i['uses']}times) file missing")
         elif not i["name"]: warns.append(f"IMG-NAME {i['hash'][:10]} {i['w']}x{i['h']} no name")
+    if "live" not in (json.load(open(os.path.join(out, "aliases.json"))) if os.path.exists(os.path.join(out, "aliases.json")) else {}):
+        F("LIVE-UNDECIDED", "live areas have not been judged — write the pictures that show a camera screen · a map · an OS window · another app's screen under live in aliases.json ({} if there are none)")
+    for l in m.get("live", []):
+        if not str(l["what"]).strip(): F("LIVE-UNDECIDED", f"{l['ref'][:10]} what opens in this place is empty")
     for c in m.get("crops", []):
         if c.get("renderNode") and not c.get("file"):
             F("CROP-MISSING", f"crop {c['key']} ({c['uses']} uses, sheet {c['ref'][:10]}, e.g. `{c['renderNode']}`) has no individual render — collect again with --resume")
@@ -1123,14 +1138,14 @@ def self_test():
         expect("flows resolve to screen links", "[Login](../../screens/sign-up/login-9-2.md)" in open(os.path.join(t, m["screens"][0]["file"])).read())
         # State with planted defects: no name · duplicate · undecided candidate · no preview · no image → must fail for each reason
         rc, outp = run(cmd_check, t)
-        for code in ("COMP-NAME", "CAND-UNDECIDED", "SCREEN-PREVIEW", "IMG-MISSING", "TOKEN-NAME", "COMP-PREVIEW", "CROP-MISSING"):
+        for code in ("COMP-NAME", "CAND-UNDECIDED", "SCREEN-PREVIEW", "IMG-MISSING", "TOKEN-NAME", "COMP-PREVIEW", "CROP-MISSING", "LIVE-UNDECIDED"):
             expect(f"check fails with {code}", rc == 1 and code in outp)
         # Fixed state: filling in aliases and assets must pass
         tk = json.load(open(os.path.join(t, "tokens.json")))
         names = {k: {x["value"]: f"{k}/{i}" for i, x in enumerate(tk[k]["tokens"])} for k in ("color", "text-color", "font", "radius", "spacing", "shadow", "stroke", "gradient")}
         json.dump({"components": {"1:10": {"name": "MissionCard", "purpose": "Mission card"}, "1:20": {"name": "WalkBadge", "purpose": "x"}, "1:21": {"name": "WalkBadgeLarge", "purpose": "x"}},
                    "candidates": {cand[0]["sig"]: {"name": "SocialLoginButton", "purpose": "Social login"}} | {c["sig"]: {"reject": "coincidence"} for c in m["candidates"] if c is not cand[0]},
-                   "tokens": names, "images": {"abc123": "google-logo"}}, open(os.path.join(t, "aliases.json"), "w"))
+                   "tokens": names, "images": {"abc123": "google-logo"}, "live": {}}, open(os.path.join(t, "aliases.json"), "w"))
         for d, ids in (("screens", ["9-1", "9-2", "9-3", "9-4"]), ("components", ["1-11", "1-12", "1-20", "1-21"]), ("images", ["abc123", "sheet99"])):
             os.makedirs(os.path.join(t, "assets", d), exist_ok=True)
             for i in ids: open(os.path.join(t, "assets", d, i + ".png"), "wb").write(b"\x89PNG")
@@ -1169,6 +1184,15 @@ def self_test():
             run(cmd_build, t0); m0 = json.load(open(os.path.join(t0, "manifest.json")))
             expect("source with no crops: crops is empty and the README has no crop section", m0["crops"] == [] and "image-crop" not in open(os.path.join(t0, "README.md")).read() and "Image crops" not in open(os.path.join(t0, "README.md")).read())
         expect("an adopted candidate is linked in the screen doc", "SocialLoginButton" in open(os.path.join(t, json.load(open(os.path.join(t, "manifest.json")))["screens"][0]["file"])).read())
+        # Live areas: the picture is not pointed at as an asset line (image …) and is exported through manifest.live — conformance.sh assets reads it
+        al = json.load(open(os.path.join(t, "aliases.json"))); al["live"] = {"abc123": "camera"}; json.dump(al, open(os.path.join(t, "aliases.json"), "w"))
+        run(cmd_build, t); rc, outp = run(cmd_check, t); ml = json.load(open(os.path.join(t, "manifest.json")))
+        dl = open(os.path.join(t, ml["screens"][3]["file"])).read()
+        expect("live area: the screen doc says it is an example picture and does not point at it as an asset line", rc == 0 and "**live area: camera**" in dl and not re.search(r"(^|[^-A-Za-z])image assets/images/abc123", dl), outp[-200:])
+        expect("live area: manifest.live keeps the file and what it is", [(x["file"], x["what"]) for x in ml["live"]] == [("assets/images/abc123.png", "camera")], json.dumps(ml["live"]))
+        al["live"] = {"sheet99": "map"}; json.dump(al, open(os.path.join(t, "aliases.json"), "w")); run(cmd_build, t)
+        ml = json.load(open(os.path.join(t, "manifest.json")))["live"]
+        expect("live area: naming the sheet makes its crop files example pictures too", any("/crops/" in x["file"] for x in ml) and any(x["file"].endswith("sheet99.png") for x in ml), json.dumps(ml))
         # A planted duplicate name must fail with COMP-DUP
         al = json.load(open(os.path.join(t, "aliases.json"))); al["components"]["1:21"]["name"] = "WalkBadge"; json.dump(al, open(os.path.join(t, "aliases.json"), "w"))
         run(cmd_build, t); rc, outp = run(cmd_check, t)

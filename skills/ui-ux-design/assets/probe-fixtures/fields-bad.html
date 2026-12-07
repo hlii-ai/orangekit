@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- Defect fixture for the ui-probe control axis — they look the same but cannot be clicked: two thin inputs (Full name · Birth date) · a dead picker that looks like an input (+62) · a dead calendar icon (WARN). -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>fields bad</title><link rel="icon" href="data:,">
+  <style>
+    body { margin: 0; padding: 16px; font: 16px system-ui, sans-serif; background: #faf8f5; color: #222; }
+    .f { position: relative; display: flex; align-items: flex-end; height: 60px; box-sizing: border-box; margin: 12px 0; padding: 0 16px 6px; border: 1px solid #777; border-radius: 14px; background: #fff; }
+    .f > span.l { position: absolute; left: 16px; top: 18px; pointer-events: none; }
+    .f input { border: 0; outline: 0; width: 100%; background: transparent; font: inherit; }
+    .ic { position: absolute; right: 16px; top: 18px; width: 24px; height: 24px; }
+  </style></head>
+<body>
+  <div class="f"><span class="l">Full name</span><input aria-label="Full name"></div>
+  <div class="f"><span class="l">Birth date</span><input aria-label="Birth date"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" fill="none" stroke="#e70"/></svg></div>
+  <div style="display:flex;gap:12px">
+    <div class="f" style="width:120px;align-items:center"><svg width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>+62</div>
+    <label class="f" style="flex:1"><span class="l">Phone</span><input aria-label="Phone" onblur="this.dataset.touched = Date.now()"></label>
+  </div>
+  <!-- An info row that uses the same frame — nothing hints that it can be clicked: a WARN, not a defect -->
+  <div class="f" style="align-items:center"><svg width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>Plan: Free</div>
+  <!-- The last input changes the DOM on blur — counting that change as a "response" of the dead picker would be a miss -->
+</body></html>

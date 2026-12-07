@@ -50,6 +50,8 @@ is verification. Of an earlier report's "N Critical findings", accept only those
 ### A. Correctness
 - Does the logic do what was intended. Edge cases (empty value, 0, null, concurrency)
 - **Does the value that was written appear on the screen that reads it** — if there is a save, a record or a settings change, follow the value to the screen where the user sees it (other screens included). If the tests check only that the save succeeded and not the display, flag it
+- **Does the screen work** — if the diff has a screen, check for each element that the code does what a user expects of it "in a shipped app of the same kind". A ▼, calendar or shutter with no handler, an input smaller than its frame, and a static image, file picker or fake "success/failure" window where a device function belongs are Important or above. If the tests only put values in with `fill` or a label, the place where users press has never been verified
+- **Was the input narrowed** — if a "default" in the plan or design became "the only one", or one function was swapped for another, with no user decision, flag it
 - For a feature with a range, limit or period, was it checked with data outside the boundary (an old record · the last item · just before expiry)
 - **Disabled checks** — if a rule or a screen was excluded from a lint, accessibility, contrast or render check, check that list and its reason. If the reason is only "that is the design", flag it (a design value that cannot be read is also a defect)
 - Type safety — `any`, unfounded assertions, strict violations
@@ -163,7 +165,7 @@ the status is `DONE` — because the other axes were judged.
 **Turn this on only when the brief gave composite image paths** (the `compare-*.png` that `ui-probe --compare` makes — implementation on the left, design preview on the right).
 With no path, report this axis as "cannot be judged". Do not compare against an image that does not exist by guessing.
 Even with no path, **verify any claim that a comparison was done**: if a screen map table exists, do not trust the text in the table (`done · compared <date>`) — count the evidence lines:
-is the row's id in field 2 (the screen id) of `.claude/.orangekit/conformance.log`, **and is field 6 of that id's latest line `0` (or `shot`)** (`conformance.sh status` of `/design-conformance` gives the same verdict — if the latest line is a defect code, defects were left after comparison)?
+is the row's id in field 2 (the screen id) of `.claude/.orangekit/conformance.log`, **and is field 6 of that id's latest line `0` (or field 3 is `shot:<control test>` with `shot`)** (`conformance.sh status` of `/design-conformance` gives the same verdict — if the latest line is a defect code, defects were left after comparison)?
 A screen row closed with no evidence line goes in Important as "closed without comparing", and a row whose latest line is a defect code as "comparison defects unresolved"; then open the composite PNG from the 5-field evidence line and run this axis.
 If every screen of the work is closed, also look at the asset-check evidence (the `@assets` line in the same log — latest field 6 `0`). If it is missing or `1`, that is Important.
 This axis looks at the **screen**, not the code — because a screen can be wrong even when every test passes
@@ -176,6 +178,7 @@ This axis looks at the **screen**, not the code — because a screen can be wron
 | Missing elements | A section, card or badge in the design is absent from the implementation |
 | Wrong, placeholder or sheet images | A whole sheet in an icon slot · a background at the wrong size · a grey box · a squashed picture |
 | Hidden or cut-off content | The last card covered by a fixed bar · an element cut off behind an image |
+| A function turned into a picture | A camera screen, map or OS window is **identical** to the design's example picture — a real function cannot be identical |
 | Elements the design does not have | A button, wording or decoration that exists only in the implementation |
 | Wrongly chosen icons | A glyph with a different meaning · an arrow of a different size or direction |
 

@@ -77,23 +77,31 @@
 <!-- The canonical status notation is the "Elements inside a screen" row of `.claude/rules/ui-design.md` §0 — the end-of-turn gate counts a "done" with no comparison record, and `todo`, as unfinished.
      The first token of the first cell is the screen id (the bundle manifest's / screen document's Figma id as it is) — the evidence line of `/design-conformance` attaches to the row by this id. -->
 
+## Live functions — required when a design bundle exists
+<!-- What do the device, OS and external functions the design showed as pictures (capture · a map · identity verification · sharing …) open as in the product? Fill it in by going through PRD §3.2 and the screen documents together.
+     `conformance.sh assets` cross-checks it: does product code call the API you wrote · does the proof file exist · is the example picture unused on screen. If none apply, one row `| none | - | - | - |`.
+     To drop one, write `excluded: <reason> (user decision YYYY-MM-DD)` in the third cell — a device missing from the verification environment is not a reason. -->
+| Place (screen id · what it does) | Example picture (bundle file, - if none) | What is actually called | Proof (test file) |
+| --- | --- | --- | --- |
+| {id} {what it does} | `{file}` | `{API}` | `{path}` |
+
 ## Slices
 <!-- Cut each slice vertically — through schema, API, UI, and tests, so it demonstrates behavior by itself.
      Cutting one layer horizontally (all the models, then all the APIs) leaves nothing to show in between. -->
 
 ### W0. Design system (only when a bundle or MASTER.md exists — the first slice)
 - Read first: `tokens.json` (or MASTER.md) · the bundle README · `.claude/rules/ui-design.md` §0
-- What works when it is done: tokens are generated into one theme place, the token fonts load as web fonts, and the icon · image pipeline uses the bundle assets
+- What works when it is done: tokens are generated into one theme place, the token fonts load as web fonts, and the icon · image pipeline uses the bundle assets. The input kinds that appear in the design (text · date · select · phone number …) exist as working shared components
 - Completion evidence: `design-sync.sh --bundle` token · font checks pass · `ui-probe` fonts that fail to load 0
-- [ ] tokens -> theme generation · [ ] font loading · [ ] icon · image paths
+- [ ] tokens -> theme generation · [ ] font loading · [ ] icon · image paths · [ ] shared input components (the whole frame is the pressable area · an icon inside the frame does its job)
 
 ### S1. {slice title}
 - Blocked by: none — can start immediately
-- Read first: {the rule cards and skills that own the files this slice will create or edit — the output of `security-check.sh --owning <path…>` · for a screen slice, this slice's screen document (`screens/…md`) and preview PNG path for each screen — a subagent reads only what is written here}
+- Read first: {the rule cards and skills that own the files this slice will create or edit — the output of `security-check.sh --owning <path…>` · for a screen slice, this slice's screen document (`screens/…md`) and preview PNG path for each screen, and that screen's row of PRD §3.1 Screen behavior — a subagent reads only what is written here}
 - Reversibility class: {Reversible / Costly / Irreversible — decided by path. For Costly or above, the completion evidence must carry a review record}
 - What works when it is done: {what becomes functional from the user's point of view}
 - Contract: {only when both sides are in play — which row of wire-contract.md §4 it uses}
-- Completion evidence: {the test file path per layer (a row of the plan.md test-strategy table) · for Costly or above `Review: orangekit-reviewer <date>` · the demo path · for a screen slice, `/design-conformance` — the comparison evidence line of this slice's screen + the screen map row `done · compared <date>` + `ui-probe` 0 defects · 0 occlusions}
+- Completion evidence: {the test file path per layer (a row of the plan.md test-strategy table) · for Costly or above `Review: orangekit-reviewer <date>` · the demo path · for a screen slice, `/design-conformance` — the comparison evidence line of this slice's screen + the screen map row `done · compared <date>` + `ui-probe` 0 defects (including the result of actually pressing the inputs) · 0 occlusions + the path of a journey test that checks the Screen behavior rows by **pressing the place the user presses**}
 - [ ] {task item — with a clear completion condition}
 
 ### S2. {slice title}
@@ -105,7 +113,7 @@
 - Blocked by: every slice before it
 - Reversibility class: Reversible (verification) — a fix that comes out of here follows the class of the slice it belongs to
 - What works when it is done: everything is checked again **after** the last fix, anything out of line has been fixed, and the work is closed
-- Completion evidence: the full test suite · a re-run log of the browser journeys (after the last fix) · `/design-conformance` over everything — `conformance.sh status --closing` 0 defects (the **latest** comparison evidence line of every row has exit code 0) · `conformance.sh assets` 0 defects (evidence line `@assets … 0`) · the composite PNG handed once to `orangekit-reviewer` (design lens), Important and above fixed, then compared again · a build that succeeds without the input bundle · the `/completion-review` result (the FR cross-check table · review records · document cross-check — Step 4.5 of that skill is canonical)
+- Completion evidence: the full test suite · a re-run log of the browser journeys (after the last fix) · `/design-conformance` over everything — `conformance.sh status --closing` 0 defects (the **latest** comparison evidence line of every row has exit code 0) · `conformance.sh assets` 0 defects (evidence line `@assets … 0` — including the cross-check of the "Live functions" table) · the composite PNG handed once to `orangekit-reviewer` (design lens), Important and above fixed, then compared again · a build that succeeds without the input bundle · the `/completion-review` result (the FR cross-check table · review records · document cross-check — Step 4.5 of that skill is canonical)
 - [ ] re-run the full verification (in an empty environment) · [ ] full screen-map comparison with `/design-conformance` — fix the screens that are out of line · [ ] build without the input bundle · [ ] show plan.md "Check exclusions" to the reviewer · [ ] `/completion-review` — fix the reported unimplemented and unreviewed items and run it again
 ```
 
