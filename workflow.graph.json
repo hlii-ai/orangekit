@@ -355,8 +355,11 @@
     {
       "id": "prd-reviewer",
       "kind": "skill",
+      "phase": [
+        "P2"
+      ],
       "path": "skills/prd-reviewer/SKILL.md",
-      "when": "after modifying dev/docs/prd/** — triggered by rules/doc-dependency.md"
+      "when": "P2 — right after writing a PRD (Draft → Reviewed) · after modifying dev/docs/prd/** (triggered by rules/doc-dependency.md)"
     },
     {
       "id": "test-driven-development",
@@ -813,6 +816,10 @@
     },
     {
       "from": "prd-generator",
+      "to": "prd-reviewer"
+    },
+    {
+      "from": "prd-reviewer",
       "to": "plan"
     },
     {

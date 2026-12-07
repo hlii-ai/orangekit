@@ -301,6 +301,8 @@ checked: 2026-08-24 · source: https://code.claude.com/docs/en/sub-agents
   **To block writing for certain, use `disallowedTools` alongside it.** Claim "a violation is impossible because
   the permission is absent" on an allowlist alone and that claim quietly becomes false
 - The main conversation's auto memory is not inherited by subagents
+- **The completion notice of a task a subagent launched can arrive at the main session.** Measured (2026-12-07 · Claude Code 2.1.296 · `claude -p`): a subagent given a review launched three tasks and ended its turn
+  with "I will combine them when they return"; it was marked complete, the three results arrived at the main session, and it never woke up again, so the combined result never came
 - Agents do not inherit `.claude/rules/` → write the norms they need directly into the prompt
 - **A subagent's transcript is not in the main transcript.** Measured (2026-12-03 · Claude Code 2.x):
   it is written separately to `<directory of the main transcript>/<session_id>/subagents/agent-<agentId>.jsonl` (with `agent-<id>.meta.json` beside it),

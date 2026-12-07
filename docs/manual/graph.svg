@@ -58,10 +58,10 @@
 <path d="M560,936 H545 Q535,936 535,926 V822 Q535,812 525,812 H510" fill="none" stroke="var(--g-edge)" stroke-width="1.5" marker-end="url(#ga)"/>
 <path d="M560,936 H510" fill="none" stroke="var(--g-edge)" stroke-width="1.5" marker-end="url(#ga)"/>
 <path d="M310,936 H295 Q285,936 285,926 V938 Q285,928 275,928 H260" fill="none" stroke="var(--g-edge)" stroke-width="1.5" marker-end="url(#ga)"/>
-<path d="M510,238 H542 Q552,238 552,248 V514 Q552,524 562,524 H560" fill="none" stroke="var(--g-edge)" stroke-width="1.5" marker-end="url(#ga)"/>
+<path d="M510,238 H542 Q552,238 552,248 V424 Q552,434 562,434 H560" fill="none" stroke="var(--g-edge)" stroke-width="1.5" marker-end="url(#ga)"/>
+<path d="M510,238 H555 Q565,238 565,248 V514 Q565,524 555,524 H560" fill="none" stroke="var(--g-edge)" stroke-width="1.5" marker-end="url(#ga)"/>
 <path d="M760,524 H779 Q789,524 789,514 V288 Q789,278 799,278 H810" fill="none" stroke="var(--g-edge)" stroke-width="1.5" marker-end="url(#ga)"/>
 <path d="M1010,238 H1016 Q1026,238 1026,228 V150 Q1026,140 1036,140 H1060" fill="none" stroke="var(--g-edge)" stroke-width="1.5" marker-end="url(#ga)"/>
-<path d="M510,238 H525 Q535,238 535,248 V424 Q535,434 545,434 H560" fill="none" stroke="var(--g-edge)" stroke-width="1.5" marker-end="url(#ga)" marker-start="url(#gas)"/>
 <path d="M1510,140 H1515 Q1524,140 1524,149 V631 Q1524,640 1515,640 H805 Q796,640 796,631 V261 Q796,252 805,252 H810" fill="none" stroke="var(--g-back)" stroke-width="1.5" stroke-dasharray="7 5" marker-end="url(#gb)"/>
 <path d="M1510,238 H1531 Q1540,238 1540,247 V631 Q1540,640 1531,640 H789 Q780,640 780,631 V261 Q780,252 789,252 H810" fill="none" stroke="var(--g-back)" stroke-width="1.5" stroke-dasharray="7 5" marker-end="url(#gb)"/>
 <path d="M1760,344 H1765 Q1774,344 1774,353 V631 Q1774,640 1765,640 H773 Q764,640 764,631 V261 Q764,252 773,252 H810" fill="none" stroke="var(--g-back)" stroke-width="1.5" stroke-dasharray="7 5" marker-end="url(#gb)"/>

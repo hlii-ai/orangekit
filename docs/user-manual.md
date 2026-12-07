@@ -263,7 +263,7 @@ The 5 hooks intervene in real time. **A block usually has a reason, but there ar
 | --- | --- | --- |
 | `session-brief` | session start | injects the operating contract · branch · number of uncommitted changes · hook liveness status |
 | `security-check` | **just before** a file write or a Bash run | **blocks (exit 2)** hardcoded secrets and destructive commands |
-| `build-gate` | when you try to end the conversation | **stops** you if you edited source and did not run a build or test |
+| `build-gate` | when you try to end the conversation | **stops** you if you edited source and did not run a build or test, or wrote a PRD and did not finish its review (`/prd-reviewer`) |
 | `handoff` | compaction · session end | saves a handoff note for the next session |
 | `track-skill` | after a skill is invoked | records the use (for instrumentation) |
 

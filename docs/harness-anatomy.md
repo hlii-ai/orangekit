@@ -11,7 +11,7 @@ the failure a device just looks complicated; with the failure, most of them are 
 > This document is not a copy but a **reading surface**, and where the values diverge the canonical source is right.
 > Copies are a source of drift — that is this repository's consistent position, and this document is no exception.
 
-**Cross-check against reality** — hooks 5 · T1 rule cards 10 · skills 30 · graph nodes 53 · edges 100
+**Cross-check against reality** — hooks 5 · T1 rule cards 10 · skills 30 · graph nodes 53 · edges 101
 (`doctor --fast` cross-checks this line against reality. Numbers written by hand are certain to go stale.)
 
 | Section | What it covers |
@@ -287,7 +287,8 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
 1. Infinite-loop prevention is done **where the block is emitted** (`_block`) — a reason identical to the block just before it drops to a notice, and blocks for **the same reason** are issued at most 3 times per chain (the reason carries the remaining count, so it differs once the work advances · each kind stops at 30 for plan and 6 for verification).
    Bailing out on `stop_hook_active` alone would allow one block per prompt (3.51.0).
 2. Compare `session-baseline.txt` with the current snapshot using `comm` to pick out only the files
-   **changed this session**, then keep only source extensions (excluding `.config.`/`.test.`/`.spec.`).
+   **changed this session**, then keep only source extensions (excluding `.config.`/`.test.`/`.spec.`) and PRD documents. A PRD is judged by the state it carries —
+   `Status: Draft` at the top, or a `[ ]` in §6 "Open items", is sent back. While only source counted, a design-only session was outside the gate altogether.
 3. **The decision is 3-state.** If `jq` is missing or the transcript cannot be read → announce
    "cannot be decided, not blocking" via `orangekit_emit_notice` and pass.
 4. Parse the transcript JSONL, extract **only the commands of the assistant's Bash tool calls**, and check
@@ -773,7 +774,7 @@ Not taking the person out of the self-improvement loop is deliberate design.
 
 ## 04 — Graph engineering — what a checklist cannot answer
 
-**Canonical**: `workflow.graph.json` (53 nodes · 100 edges) · `dev/docs/port-to-origin/phase-5-graph.md`
+**Canonical**: `workflow.graph.json` (53 nodes · 101 edges) · `dev/docs/port-to-origin/phase-5-graph.md`
 
 ### Why a graph
 

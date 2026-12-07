@@ -1,11 +1,11 @@
 ---
 name: prd-reviewer
-description: Diagnoses an existing PRD (single or modular) for spec that diverges from the code, ambiguous requirements, and internal contradictions, and produces a report naming where each fix belongs. Use right after a PRD edit, when the user says "review the PRD", or when looking for places a developer would misread. If no PRD exists yet use /prd-generator.
+description: Diagnoses an existing PRD (single or modular) for spec that diverges from the code, ambiguous requirements, and internal contradictions, and fixes them in place. Use right after a PRD edit, when the user says "review the PRD", or when looking for places a developer would misread. If no PRD exists yet use /prd-generator.
 ---
 
 # PRD Reviewer
 
-A skill that diagnoses the quality of an existing PRD document and derives improvements with the exact place each one belongs. It supports both single PRDs and modular PRDs (prd-overload + Phase Sub PRDs + Shared documents).
+Diagnoses an existing PRD and fixes it until it is ready to implement. It supports both single PRDs and modular PRDs (prd-overload + Phase Sub PRDs + Shared documents).
 
 ## Workflow
 
@@ -14,9 +14,8 @@ Copy this checklist into your reply and tick it off as you go.
 ```
 - [ ] Step 1 Decide target, type, and scope
 - [ ] Step 2 Diagnose per axis
-- [ ] Step 3 Report (by severity)
-- [ ] Step 4 Apply the approved improvements
-- [ ] Step 5 Re-verify, then report completion
+- [ ] Step 3 Fix where found
+- [ ] Step 4 Re-diagnose → change the status
 ```
 
 ### Step 1: Pick the PRD + detect its type + choose the diagnostic scope
@@ -47,7 +46,7 @@ Copy this checklist into your reply and tick it off as you go.
 
 ### Step 2: Diagnose PRD quality
 
-Read the target PRD and diagnose it. For every issue found on any axis, record its location in the PRD (section name + the content in question) — without a location the user cannot find where to apply the fix.
+Read the target PRD and diagnose it.
 
 **Reporting bar — falsifiability**: to raise something as an issue you must be able to write down *the point where that sentence makes
 the implementation diverge*. "It might be…" is a guess, not an issue. If you cannot write it, do not report it.
@@ -59,12 +58,12 @@ A section with a heading and an empty body **counts as absent** — a section th
 
 ```bash
 grep -nE '^#{1,3} ' <PRD>            # section list
-grep -cE '^\| *FR-([A-Z][A-Z0-9]*[-_])*[0-9]' <PRD>       # number of FR rows (0 means an A Critical)
+grep -cE '^\| *FR-([A-Z][A-Z0-9]*[-_])*[0-9]' <PRD>       # number of FR rows (0 means write the FR table first)
 ```
 
-- [ ] Are problem definition · goals/non-goals · functional requirements · constraints · open questions all present?
+- [ ] Are problem definition · goals/non-goals · functional requirements · constraints · open items all present?
 - [ ] Is **non-goals** non-empty? (a PRD that never closes its scope spreads without limit during implementation)
-- [ ] Is there an **input ledger** (§7 or `shared/input-ledger.md`) with 0 blank cells in the handling column? — a blank is an **undecided scope**, so it is Critical.
+- [ ] Is there an **input ledger** (§7 or `shared/input-ledger.md`) with 0 blank cells in the handling column? — a blank is an **undecided scope**.
   If a design bundle (`dev/docs/design/**`) exists, 0 of its screen ids may be absent from the ledger (a screen with neither an FR nor an exclusion reason disappears in implementation)
 
 ```bash
@@ -78,9 +77,9 @@ Is every single FR **verifiable through its acceptance criteria?** The test is o
 decide pass or fail?"
 
 - [ ] Does each FR have acceptance criteria · a priority (MoSCoW)?
-- [ ] Are the failure and exception paths written down? (an FR with only the happy path is Important)
-- [ ] If there are screens, is there a **§3.1 Screen behavior** — go through the elements that look like controls in the design (an input frame · ▼ · an icon inside a frame · a shutter) one by one, and one with no row is Important. How to judge: `skills/prd-generator/references/behavior-contract.md`
-- [ ] Is there a sentence that **narrows or swaps** an input — "default" -> "fixed · the only one", capture -> file picker, biometric authentication -> a fake window? With no user decision it is Critical (that function disappears from the implementation)
+- [ ] Are the failure and exception paths written down? (if there is only the happy path, fill it in)
+- [ ] If there are screens, is there a **§3.1 Screen behavior** — go through the elements that look like controls in the design (an input frame · ▼ · an icon inside a frame · a shutter) one by one, and fill in any with no row. How to judge: `skills/prd-generator/references/behavior-contract.md`
+- [ ] **Is the source an input?** — if a source or basis cell names a document an AI wrote (analysis notes · a decision log) or the build environment (a mock server · offline · no device), reopen the original input and compare. Sentences that narrow or swap an input usually come from there (that function disappears from the implementation)
 - [ ] For each job that needs a device, does **§3.2** say what is actually called · what happens on denial · how it is verified?
 - [ ] Are there numbers where numbers are needed? ("fast" → "p95 within 500ms")
 
@@ -112,7 +111,7 @@ The gap between what the PRD says and what the code does. **Write down only what
 
 - [ ] Does the Phase list in `prd-overload.md` match what is actually in `phases/`?
 - [ ] Are the declared dependencies between Phases free of cycles?
-- [ ] Does every item in `shared/` have **exactly one original**? (if several Phases restate the same definition, that is Critical)
+- [ ] Does every item in `shared/` have **exactly one original**? (if several Phases restate the same definition, keep one and turn the rest into references)
 
 ```bash
 ls phases/ ; grep -nE '^\| *Phase' prd-overload.md   # declared ↔ actual
@@ -126,40 +125,27 @@ Does the PRD conflict with the principles declared in the project's `CLAUDE.md` 
 - [ ] Do requirements whose reversibility class is Irreversible (migrations · auth · payments) describe a rollback?
 - [ ] Does the PRD demand an approach different from the one the project already uses? (and if so, is the rationale written down?)
 
-### Step 3: Produce the diagnostic report
+### Step 3: Fix it where you found it
 
-**Severity criteria:**
+**A finding is the state of the document, not a report.** A finding that exists only in the conversation disappears with the session, and the next work implements the unfixed PRD (2026-12: serious findings travelled only as messages and the session ended with none applied).
 
-| Severity  | Criterion                                                                  | Examples                                                                                       |
-| --------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Critical  | Directly affects the implementation direction; a contradiction or an error | Conflicting numbers, contradictory state transitions, mixed terminology, broken document links |
-| Important | Unclear enough to cause confusion during implementation                    | Ambiguous requirements, missing exception cases, missing FR↔Screen mapping                     |
-| Minor     | Quality and readability improvements                                       | Section order, format consistency, small typos                                                 |
+| Finding | What to do |
+| --- | --- |
+| The input (the ledger's source) gives one answer — narrowed · swapped · missing · numbers or terms that contradict · a broken reference | Fix the PRD text right away |
+| The input does not settle it | Put it in §6 as `- [ ] <sentence> — <the two readings> · recommendation`. Ask if the user is there; if not, choose **the side that changes the input least** and close it as `[x] … → <chosen value> (default)` |
 
-**Decisions-needed list** — among the Important findings, the "sentences on which implementations diverge" are gathered into a separate table at the end of the report (sentence · the two readings that diverge · recommendation).
-The implementer does not fill an item in this table by guessing — they write it in the decision record of `dev/active/<feature>/context.md` and get user confirmation —
-building from the same PRD three times gave a different decision each time (reward duplication, the criterion for consecutive records), an observed failure.
+- Start with what changes the direction of the implementation. Do not polish sentences
+- If it is large, **the main session hands it out by Phase file** — whoever takes one fixes that file directly and puts anything that belongs to another file in their own §6. They do not delegate again
+  (the result of a grandchild task arrives at the main session, not at the one who delegated it, so that one ends without ever combining the results)
+- If the user asked for a diagnosis only, do not edit; report with the same table
 
-### Step 4: Apply the PRD updates
+### Step 4: Change the status
 
-Apply only the improvements the user approved. After applying, **re-diagnose the axes you changed once (reverse verification)** and report any remaining Criticals in Step 5 as "N remaining" — fixing more requires fresh approval of the improvements, so do not loop automatically.
-
-### Step 5: Completion report
-
-```
-PRD diagnosis and update complete.
-
-PRD type: [single / modular]
-Findings: Critical [N] / Important [N] / Minor [N]
-Applied: [N] of [M]
-Document version: [before] → [after]
-Back-check: [passed / N remaining]
-
-File: [PRD file path, or the modular structure listing]
-```
+Re-diagnose the axes you fixed once. At 0 `[ ]` in §6, change the top of the document to `Status: Reviewed YYYY-MM-DD` and report a summary of what was fixed and what was settled by default.
+If something cannot be closed, leave it `Draft` and report what is left and why.
 
 ## Pitfalls
 
 - On axis F, do not stop at a literal reading of the principle — trace its structural effect on the implementation
 - When checking terminology consistency, do not stop at one grep — search abbreviations, synonyms, and compound-noun variants
-- Do not raise vague wording such as "appropriate" or "as needed" as Critical on its own — the test is whether it has a real effect on the implementation
+- Do not raise vague wording such as "appropriate" or "as needed" on its own — the test is whether it has a real effect on the implementation

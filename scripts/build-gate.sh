@@ -1,7 +1,7 @@
 #!/bin/bash
 # scripts/build-gate.sh — Stop
 #
-# Blocks an attempt to finish after editing source code without running the build/tests.
+# Blocks an attempt to finish while what this session made is not in a finished state — source up to verification, a plan up to closing, a PRD up to review.
 #
 # There were two reasons v2's stop-guard never blocked even once:
 #   1. It got the output format wrong — Stop **sends the model back** with `{"decision":"block","reason":...}` (official hooks docs §Stop,
@@ -72,6 +72,12 @@ _block() {   # $1 kind (verify · plan)  $2 reason
   { mkdir -p "$(orangekit_state_dir)" && printf '%s\n' "$key" >> "$log"; } 2>/dev/null || true
   orangekit_emit_block "Stop" "$reason"
 }
+FR_BLOCK=""; PLAN_KEY=""
+_emit_plan() {   # emit the plan block and leave the state announced this time in closure-seen (so the first stop of a new prompt stays silent in the same state)
+  orangekit_edge "build-gate" "build"
+  [ -z "$PLAN_KEY" ] || { mkdir -p "$(orangekit_state_dir)" && printf '%s' "$PLAN_KEY" > "$(orangekit_state_dir)/closure-seen"; } 2>/dev/null || true
+  _block plan "$FR_BLOCK"
+}
 
 # ── 1. Were any source files changed in this session? ─────────────────
 git rev-parse --git-dir >/dev/null 2>&1 || exit 0
@@ -92,7 +98,7 @@ _bh=$(cat "$(orangekit_state_dir)/session-base-head" 2>/dev/null || true)
 if [ -n "$_bh" ]; then
   _hd=$(git rev-parse --verify -q HEAD 2>/dev/null || true)
   if [ -n "$_hd" ] && [ "$_hd" != "$_bh" ] && git cat-file -e "$_bh^{commit}" 2>/dev/null; then
-    COMMITTED=$(git diff --name-only "$_bh" "$_hd" 2>/dev/null || true)
+    COMMITTED=$(git -c core.quotePath=false diff --name-only "$_bh" "$_hd" 2>/dev/null || true)
   fi
 fi
 
@@ -118,7 +124,12 @@ fi
 SRC_CHANGED=$(grep <<<"$CHANGED" -E '\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|dart|rb|php|vue|svelte)$' \
   | grep -vE '\.(config|test|spec)\.' | grep -vE '^\s*$' || true)
 
-[ -z "$SRC_CHANGED" ] && { _gate_note "not judged: no changed files with a source extension"; exit 0; }
+# PRD documents are judged too. While only source counted, a design-only session was outside the gate altogether — a PRD review raised
+# serious findings, none was applied, and this gate let it through as "no changed source" (2026-12).
+PRD_CHANGED=$(grep <<<"$CHANGED" -E '(^|/)docs/prd/.*\.md$' || true)
+WORK_CHANGED=$(printf '%s\n%s\n' "$SRC_CHANGED" "$PRD_CHANGED" | grep -v '^$' || true)
+
+[ -z "$WORK_CHANGED" ] && { _gate_note "not judged: no changed source or PRD files"; exit 0; }
 
 # ── 1-b. Keep only what **this session** changed ──────────────────────
 # The snapshot difference is "what changed in the working tree", not "what this session changed". When other sessions
@@ -167,7 +178,7 @@ _merge_subagents() {
 }
 _merge_subagents
 _session_touched() {   # the T lines of the index = the old pass: "E<TAB>file" · "B<TAB>cwd<TAB>command (newlines as \037)"
-  ORANGEKIT_SRC_LIST="$SRC_CHANGED" ORANGEKIT_ROOTS="$ORANGEKIT_ROOT
+  ORANGEKIT_SRC_LIST="$WORK_CHANGED" ORANGEKIT_ROOTS="$ORANGEKIT_ROOT
 $(cd "$ORANGEKIT_ROOT" 2>/dev/null && pwd -P)" awk '
     substr($0, 1, 2) != "T\t" { next }
     { $0 = substr($0, 3) }
@@ -332,9 +343,31 @@ $(cd "$ORANGEKIT_ROOT" 2>/dev/null && pwd -P)" awk '
              next }
     END { for (i = 1; i <= n; i++) if (hit[i]) print w[i] }' "$ORANGEKIT_TI"
 }
-SRC_CHANGED=$(_session_touched)
-[ -z "$SRC_CHANGED" ] && { _gate_note "not judged: no source touched by this session"; exit 0; }
-_gate_note "judgement reached: this session changed source files"
+WORK_CHANGED=$(_session_touched)
+[ -z "$WORK_CHANGED" ] && { _gate_note "not judged: no source or PRD touched by this session"; exit 0; }
+_gate_note "judgement reached: this session changed source or PRD files"
+PRD_CHANGED=$(grep <<<"$WORK_CHANGED" -E '(^|/)docs/prd/.*\.md$' || true)
+SRC_CHANGED=$(grep <<<"$WORK_CHANGED" -vE '(^|/)docs/prd/.*\.md$' || true)
+
+# ── 1-d. Is the PRD this session wrote ready to implement ─────────────
+# The document carries the state: `Status:` at the top of the template and the `[ ]` in §6 "Open items". `/prd-reviewer` closes them and changes it to `Reviewed`.
+# A document with neither a status line nor open items (glossary · ledger · another form) is not judged, and neither is a PRD this session did not touch.
+PRD_OPEN=$(while IFS= read -r f; do
+  [ -f "$f" ] && awk -v f="$f" '
+    !st && NR <= 15 && match($0, /(상태|Status)[*]*[[:space:]]*:[*]*[[:space:]]*/) { st = 1; v = tolower(substr($0, RSTART + RLENGTH)); draft = (v ~ /^draft/) }
+    /^#+ / { sec = ($0 ~ /(열린 (항목|질문)|Open (items|questions))/) }
+    sec && /^[[:space:]]*- \[ \]/ { n++ }
+    END { if (draft || n) printf "  - %s — %s · open items: %d\n", f, (draft ? "Draft" : (st ? "Reviewed" : "no status")), n }' "$f"
+done <<<"$PRD_CHANGED" 2>/dev/null || true)
+PRD_BLOCK=""; PRD_KEY=$(printf 'prd|%s' "$PRD_OPEN" | cksum | awk '{ print $1 }')
+# A state already announced stays silent at the first stop of a new prompt (same rule as closure-seen in the plan gate)
+[ "$STOP_ACTIVE" = "true" ] || [ "$(cat "$(orangekit_state_dir)/closure-seen" 2>/dev/null || true)" != "$PRD_KEY" ] || PRD_OPEN=""
+[ -z "$PRD_OPEN" ] || PRD_BLOCK=$(printf 'The PRD this session wrote **has not finished review** — if it ends here, the next work implements this draft.\n\n%s\n\nUse `/prd-reviewer` to fix the text and close the open items, then change the status to `Reviewed YYYY-MM-DD`. If findings you already received exist only in the conversation, put them into the document now. **No subagent is running — do not wait for more results.** If you need an answer from the user, report what you are asking and stop (stopping again in the same state is not blocked).' "$PRD_OPEN")
+if [ -z "$SRC_CHANGED" ]; then
+  [ -n "$PRD_BLOCK" ] || exit 0
+  FR_BLOCK="$PRD_BLOCK"; PLAN_KEY="$PRD_KEY"; _emit_plan
+  exit 0
+fi
 
 SRC_COUNT=$(orangekit_num "$(grep <<<"$SRC_CHANGED" -c . || printf '0')")
 [ "$SRC_COUNT" -eq 0 ] && exit 0
@@ -555,7 +588,6 @@ _fr_unmapped() {   # stdout: one unresolved FR id per line, last line "BLANK <nu
       for (i = 2; i <= n; i++) { v = c[i]; gsub(/[[:space:]]/, "", v); if (v == "") { blank++; break } } }
     END { print blank + 0 }' {} 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
 }
-FR_BLOCK=""; PLAN_KEY=""
 # The plan gates (2-e · 2-f) are evaluated not only when verification ran but **also when it ran but is stale** — at the moment a repeated verify block drops to a notice
 # the plan gate must still be able to block (calm-weather rehearsal: plan block → verify block → verify repeats → the plan was never evaluated again and was released)
 PLAN_EVAL=0; { [ "$BUILD_RAN" -eq 1 ] || [ -n "${STALE_VERIFY:-}" ]; } && PLAN_EVAL=1
@@ -575,6 +607,9 @@ if [ "$PLAN_EVAL" -eq 1 ]; then
       "$_fr_n" "$_fr_blank" "$(printf '%s\n' "$_fr_ids" | head -12 | tr '\n' ' ')" "$([ "$_fr_n" -gt 12 ] && printf '… and %s more' "$((_fr_n - 12))")")
   fi
 fi
+
+# If the PRD is a draft, the tables and the plan on top of it are unsettled too — name the earlier cause first
+if [ "$PLAN_EVAL" -eq 1 ] && [ -n "$PRD_BLOCK" ]; then FR_BLOCK="$PRD_BLOCK"; PLAN_KEY="$PRD_KEY"; fi
 
 # ── 2-f. Trying to finish with items left in the plan — the unfinished-close gate ───
 # Two runs from the same input (2026-12) ended as "done" with the last slices of their own tasks.md left over (doc sync · every screen map row done · /completion-review):
@@ -763,11 +798,6 @@ _ui_render_notice() {
   return 0
 }
 
-_emit_plan() {   # emit the plan block and leave the state announced this time in closure-seen (so the first stop of a new prompt stays silent in the same state)
-  orangekit_edge "build-gate" "build"
-  [ -z "$PLAN_KEY" ] || { mkdir -p "$(orangekit_state_dir)" && printf '%s' "$PLAN_KEY" > "$(orangekit_state_dir)/closure-seen"; } 2>/dev/null || true
-  _block plan "$FR_BLOCK"
-}
 if [ "$BUILD_RAN" -eq 1 ] && [ -n "$FR_BLOCK" ]; then
   _emit_plan
   exit 0

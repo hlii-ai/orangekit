@@ -2,7 +2,7 @@
 
 AI Native Dev Harness for Claude Code — reversibility-axis workflow, self-testing hooks, graph instrumentation.
 
-![version](https://img.shields.io/badge/version-1.22.0-blue)
+![version](https://img.shields.io/badge/version-1.23.0-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
 ## What it is
@@ -127,7 +127,7 @@ A Phase number marks order, not obligation — when the 4 entry conditions hold,
 |----|--------|------|
 | `session-brief` | SessionStart | Injects the operating contract + **auto-installs missing T1 cards** + HEAD · uncommitted changes · open tasks + **hook liveness status** |
 | `security-check` | PreToolUse | Blocks hardcoded secrets and destructive commands (exit 2) — across the whole Edit · Write · Bash path |
-| `build-gate` | Stop | Blocks when a source edit (subagents included) was not followed by a build or test run · there was no verification after the last edit · an FR the PRD defines is missing from tasks.md · no FR mapping table or screen map table · a finish that leaves items in the plan (unchecked items · uncompared screens · unreviewed slices · unclosed work) is sent back once |
+| `build-gate` | Stop | Blocks when a PRD this session wrote has not finished review (Draft · open items) · a source edit (subagents included) was not followed by a build or test run · there was no verification after the last edit · an FR the PRD defines is missing from tasks.md · no FR mapping table or screen map table · a finish that leaves items in the plan (unchecked items · uncompared screens · unreviewed slices · unclosed work) is sent back once |
 | `handoff` | PreCompact · SessionEnd | Preserves task state on compaction and on exit |
 | `track-skill` | PostToolUse | Instruments skill invocations — so that nothing is culled without measurement |
 
@@ -200,7 +200,7 @@ What it checks:
 ## Graph declaration
 
 `workflow.graph.json` declares the nodes (agents · skills · hooks), the edges (transition conditions)
-and the **error edges** in machine-readable form. Currently 53 nodes · 100 edges.
+and the **error edges** in machine-readable form. Currently 53 nodes · 101 edges.
 
 `doctor --graph` verifies:
 - whether every edge's target actually exists

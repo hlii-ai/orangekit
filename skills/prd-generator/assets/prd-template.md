@@ -24,7 +24,7 @@
 ### 3.1 Screen behavior
 
 <!-- Required if there are screens. One row for every control and live area (a repeated element gets one shared row); decoration is not listed. How to judge: references/behavior-contract.md of prd-generator -->
-| Screen | Element | What it is | What happens on press · typing (including cancel · invalid value · unavailable state) | Source (input place / usual / Assumption: basis) |
+| Screen | Element | What it is | What happens on press · typing (including cancel · invalid value · unavailable state) | Source (input place / usual / Assumption: basis / Conflict: A ↔ B → chosen) |
 | --- | --- | --- | --- | --- |
 | {screen} | {element} | {control / live area / data} | {what happens} | {source} |
 
@@ -47,9 +47,10 @@
 | --- | --- | --- |
 | {e.g. schema change} | {Irreversible/Costly/Reversible} | {the path that decides it} |
 
-## 6. Open questions
+## 6. Open items
 
-- {a decision to resolve before implementation, owner: user/AI}
+<!-- What must be closed before implementation — decisions left while writing and findings from the review both live here. Close one with [x] and the chosen value. At 0 [ ], change the status at the top to `Reviewed YYYY-MM-DD` -->
+- [ ] {what diverges — the two readings · recommendation}
 
 ## 7. Input ledger
 

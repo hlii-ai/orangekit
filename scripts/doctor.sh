@@ -3477,6 +3477,35 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
       else bad "build-gate: could not read socket stdin input" "the stdin Claude Code provides is a socket — if it cannot be read, every verdict passes on empty input"; fi
       git -C "$up" checkout -q -- src/Card.tsx 2>/dev/null || true
     fi
+    # ⓑ-2 A design-only session — with no source edit, the status of the PRD this session wrote is still judged (2026-12: review findings with none applied passed as "no changed source")
+    #      A document with no status line · a PRD this session did not touch · running subagents are not judged. Non-ASCII file names and names with spaces are read too
+    local gprd="$up/dev/docs/prd/결제 시스템.md" gP gbg; mkdir -p "$up/dev/docs/prd"
+    for gcase in "draft PRD written, then finished|block|Draft|[]" "draft while a subagent is running|pass||[{\"type\":\"subagent\"}]" "reviewed with an open item left|block|open items: 1|[]" \
+                 "reviewed · 0 open items|pass||[]" "no status line|pass||[]" "open item in a Phase with no status|block|open items: 1|[]" "acceptance criterion under an OpenAPI heading|pass||[]" "draft already announced, new prompt|pass||[]" "someone else’s draft (read only)|pass||[]"; do
+      IFS='|' read -r glabel gwant gneed gbg <<< "$gcase"
+      rm -f "$up/.claude/.orangekit/closure-seen"; gP="{\"type\":\"tool_use\",\"name\":\"Write\",\"input\":{\"file_path\":\"$gprd\"}}"
+      case "$glabel" in
+        "reviewed with"*) printf '# PRD\n\n- Date: 2026-12-07 · Status: Reviewed 2026-12-07\n\n## 3. Features\n- [ ] acceptance criterion\n\n## 6. Open items\n- [ ] a\n- [x] b\n' > "$gprd" ;;
+        "reviewed ·"*) printf '# PRD\n\n- Date: 2026-12-07 · Status: Reviewed 2026-12-07\n\n## 3. Features\n- [ ] acceptance criterion\n\n## 6. Open items\n- [x] a\n' > "$gprd" ;;
+        "open item in"*) printf '# Phase 1\n\n## 6. Open items\n- [ ] a\n' > "$gprd" ;;
+        acceptance*) printf '# PRD\n\n- Status: Reviewed 2026-12-07\n\n## 4. OpenAPI contract\n- [ ] acceptance criterion\n' > "$gprd" ;;
+        "draft already"*) printf '# PRD\n\n- Status: Draft\n' > "$gprd"; gline 1 "$gP" > "$vt"
+          printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g14"}' "$vt" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" >/dev/null 2>&1 || true ;;
+        "no status"*) printf '# Glossary\n' > "$gprd" ;;
+        *) printf '# PRD\n\n- Date: 2026-12-07 · Status: Draft · Mode: single\n' > "$gprd"; case "$glabel" in someone*) gP=$(gB "cat $gprd") ;; esac ;;
+      esac
+      gline 1 "$gP" > "$vt"
+      gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g14","background_tasks":%s}' "$vt" "$gbg" \
+             | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if <<<"$gout" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
+        if [ "$gwant" = block ] && <<<"$gout" grep -q -- "$gneed"; then ok "build-gate: PRD status — $glabel → blocked (reason matches)"
+        else bad "build-gate: PRD status — $glabel → blocked (false positive or wrong reason)" "expected: $gwant '$gneed'"; fi
+      else
+        [ "$gwant" = pass ] && ok "build-gate: PRD status — $glabel → passed" \
+          || bad "build-gate: PRD status — $glabel → passed (missed)" "a design-only session ends leaving an unreviewed PRD"
+      fi
+    done
+    rm -rf "$up/dev"
     # ⓒ FR scope gate — put a PRD and tasks.md in the working tree
     mkdir -p "$up/dev/active/feat" "$up/dev/docs/prd"
     printf '# PRD\n\n| ID | Requirement |\n| --- | --- |\n| FR-1 | a |\n| FR-2 | b |\n| FR-3 | c |\n| FR-201~284 | a group in the overview — not a definition |\n\n## FR-4\n' > "$up/dev/docs/prd/prd-x.md"
