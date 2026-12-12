@@ -36,7 +36,7 @@ for (const f of files) {
   if (/\.(tsx|jsx|vue|svelte)$/.test(f))              { console.log(`UNSUP\t${f}\tJSX/SFC is not a stripping target`); continue; }
   // a format this toolchain does not parse — `check_fence_imports` already excepts data files,
   // but only the classifier was out of step, so `firestore.rules` was caught as a syntax error (C1 measured).
-  if (/\.(rules|ya?ml|toml|sql|env|ini|cfg|txt|md|graphql|prisma|html?|css|scss|sass|less|svg)$/.test(f)) {
+  if (/\.(rules|ya?ml|toml|sql|env|ini|cfg|txt|md|graphql|prisma|html?|css|scss|sass|less|svg|example|sample)$/.test(f)) {
     console.log(`UNSUP\t${f}\ta format this toolchain does not parse`); continue;
   }
   if (/\.json$/.test(f)) {
@@ -205,8 +205,60 @@ TSC
   local tout
   if tout=$("$tsc" -p "$OUT/tsconfig.json" 2>&1); then
     ok "typecheck passed ($tsc)"
+    recipe_tests "$OUT"
   else
     bad "typecheck failed" "$(printf '%s' "$tout" | grep -E 'error TS' | head -3 | tr '\n' ';')"
+  fi
+  return 0
+}
+
+# ── Running the recipe scenario tests ──
+# A test that the pack's `resources/common-*.md` (the catalog recipes) claims with `<!-- file: ...test.ts(x) -->` is not proven to "run" by type checking alone —
+# the recipe tests shipped without ever being run, and PhoneField's country-code mis-truncation (9123456789 became 23456789 under +91) stayed in.
+# Run only those files with vitest + jsdom. If the tools (vitest · jsdom) are missing or the install fails, **report it explicitly as unchecked** (it is not a pass).
+# jsdom is a dependency of this test run only, not of the pack's pkgs (major version pinned).
+recipe_tests() {
+  local OUT="$1" files f n
+  files=$(awk -F'\t' '$5=="file" && $3 ~ /^common-.*\.md$/ && $2 ~ /\.test\.tsx?$/ {print $2}' "$OUT/.units.tsv" | sort -u)
+  [ -n "$files" ] || return 0
+  n=$(printf '%s\n' "$files" | grep -c .)
+  if [ ! -x "$OUT/node_modules/.bin/vitest" ]; then
+    skip "Recipe scenario tests, ${n} files — no vitest, not run (unchecked)" "pack.json pkgs has no vitest, or the install was skipped"; return 0
+  fi
+  if [ ! -d "$OUT/node_modules/jsdom" ]; then
+    (cd "$OUT" && npm i -D --silent --no-audit --no-fund --ignore-scripts jsdom@26) >"$OUT/.jsdom.log" 2>&1 \
+      || { skip "Recipe scenario tests, ${n} files — jsdom install failed, not run (unchecked)" "$(tail -2 "$OUT/.jsdom.log" | tr '\n' ' ') — normal when offline"; return 0; }
+  fi
+  cat > "$OUT/.recipe-setup.mjs" <<'RSU'
+import '@testing-library/jest-dom/vitest';
+import { cleanup } from '@testing-library/react';
+import { afterEach } from 'vitest';
+afterEach(() => cleanup());
+// jsdom does not implement showModal · close of <dialog>
+if (typeof HTMLDialogElement !== 'undefined') {
+  if (!HTMLDialogElement.prototype.showModal) HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  if (!HTMLDialogElement.prototype.close) HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event('close')); };
+}
+RSU
+  local inc=""
+  for f in $files; do inc="$inc'$f',"; done
+  cat > "$OUT/.recipe-vitest.config.mjs" <<RVC
+import { defineConfig } from 'vitest/config';
+import { fileURLToPath } from 'node:url';
+const here = (p) => fileURLToPath(new URL(p, import.meta.url));
+export default defineConfig({
+  root: here('./'),
+  resolve: { alias: [{ find: /^@\\//, replacement: here('./src/') }] },
+  esbuild: { jsx: 'automatic' },
+  test: { environment: 'jsdom', setupFiles: [here('./.recipe-setup.mjs')], include: [${inc}] },
+});
+RVC
+  local tlog="$OUT/.recipe-tests.log" tl
+  if (cd "$OUT" && node_modules/.bin/vitest run --config .recipe-vitest.config.mjs) >"$tlog" 2>&1; then
+    tl=$(grep -E '^[[:space:]]*Tests[[:space:]]' "$tlog" | head -1 | sed 's/^[[:space:]]*//')
+    ok "Recipe scenario tests passed — ${n} files (${tl:-vitest})"
+  else
+    bad "Recipe scenario tests failed — of ${n} files" "$(grep -E 'FAIL|AssertionError|Error:|expected' "$tlog" | head -4 | tr '\n' ';')"
   fi
   return 0
 }

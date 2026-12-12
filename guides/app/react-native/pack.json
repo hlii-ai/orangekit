@@ -2,7 +2,7 @@
   "axis": "app",
   "name": "react-native",
   "displayName": "Expo SDK 57 + React Native 0.86 (Expo Router)",
-  "packVersion": "3.35.0",
+  "packVersion": "3.55.0",
   "verified": "2026-10-15",
   "extractedFrom": "Newly created — the first pack on the app axis. Versions were confirmed from expo@57.0.29's bundledNativeModules.json and expo-template-default@sdk-57",
 
@@ -46,6 +46,8 @@
     { "file": "webview.md",                 "nav": "Showing web content in a WebView · validating message origins · restricting navigation · the scope of injected scripts" },
     { "file": "config-and-testing.md",      "nav": "The only module that reads environment values (EXPO_PUBLIC_*) · tsconfig path aliases · jest-expo + Testing Library screen tests · mocking native modules" },
     { "file": "release-and-updates.md",     "nav": "EAS Build profiles · what can and cannot ship over OTA (EAS Update) · runtimeVersion · the forced-update decision" },
+    { "file": "common-fields.md",        "nav": "Shared input component recipes — phone number (country picker) · email · name · birthdate · address · picker · password · PIN/OTP group + scenario test skeletons (catalog guides/catalog)" },
+    { "file": "common-ui.md",            "nav": "Shared interface component recipes — back header · exit confirmation · sheet close · tab bar · notification · states · login · permission · camera · location + test skeletons" },
     { "file": "api-client.md",              "nav": "http · ApiError (code → screen·retry·queue decisions) · one refresh on 401 · cursor lists · query hooks (useTasksQuery and others) · queue send sendOutboxOp" },
     { "file": "complete-example.md",        "nav": "End-to-end example through the task detail·create screens — entry · load · 404 (missing/someone else's) · status transition (online PATCH · offline queue) · VALIDATION_FAILED field errors" }
   ],
@@ -59,5 +61,11 @@
   "seamSlots": [],
   "seamSlotsNote": "From 3.35.0 the pack owns api-client · auth-and-session (variant) · complete-example — because there is one wire contract, http-standard@1. When the shape (appShell) is rn-webview·rn-native-screens the generation step creates one more file, shell-bridge.md — the web ↔ native message schema is a function of the web screen axis and the shape, so it cannot live in the pack. For cross-platform it is not created",
 
-  "knownGaps": []
+  "knownGaps": [
+    {
+      "what": "The scenario tests of the shared recipes (common-fields.md · common-ui.md) have not been run",
+      "where": "resources/common-fields.md · resources/common-ui.md",
+      "detail": "pack-smoke's recipe test run (recipe_tests) covers vitest + jsdom only, so jest-expo tests do not run. The component code is type-checked with tsc (restored file claims), but the test skeletons are labelled with a `// path` comment, so they got neither type checking nor execution — unverified. The web pack (react-vite) runs the same skeletons (phone.1 proves that a number starting with the same digits as the country code is kept as typed)"
+    }
+  ]
 }

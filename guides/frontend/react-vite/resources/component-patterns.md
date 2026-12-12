@@ -111,8 +111,12 @@ measuring: ① a callback/object passed to a `memo`'d child, ② list items numb
 Keep adding props as options accumulate and the component absorbs the demands of every call site.
 Open a slot and the component owns **only layout and tokens**, while the call site decides the content.
 
+<!-- file: src/components/common/Field.tsx -->
 ```tsx
-// components/common/Field.tsx — owns the placement of label·error·hint and the accessibility wiring
+// src/components/common/Field.tsx — owns the placement of label·error·hint and the accessibility wiring
+import type { ReactNode } from 'react';
+import { cn } from '@/lib/cn';
+
 type FieldProps = {
   label: string;
   htmlFor: string;

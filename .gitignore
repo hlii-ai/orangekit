@@ -29,3 +29,7 @@ Thumbs.db
 dev/handoff/
 dev/active/
 dev/archive/
+
+# Python bytecode (generated when figma_bundle.py runs)
+__pycache__/
+*.pyc

@@ -157,18 +157,21 @@ checked: 2026-08-24 · source: https://code.claude.com/docs/en/memory
 
 ## 5. Output format per hook event
 
-checked: 2026-08-24 · source: https://code.claude.com/docs/en/hooks
+checked: 2026-12-11 · source: https://code.claude.com/docs/en/hooks
 
-**Only three events turn plain stdout into context** —
-`SessionStart` · `UserPromptSubmit` · `UserPromptExpansion`.
+**Four events turn plain stdout into context** —
+`SessionStart` · `UserPromptSubmit` · `UserPromptExpansion` · `PostModelSwitch`.
+`PreCompact`'s plain stdout is not context but a **summary instruction** (10,000-character cap).
+No event that accepts `additionalContext` includes `PreCompact` · `PostCompact` · `SessionEnd` — the August check emitted JSON to these two and it reached nowhere (corrected 2026-12-11).
 
 | event | can block | output |
 | --- | --- | --- |
 | `SessionStart` | no | **plain stdout becomes context** |
 | `PreToolUse` | yes (exit 2) | `hookSpecificOutput.additionalContext` |
 | `Stop` / `SubagentStop` | yes | **Block = `decision:"block"` + `reason`** (or stderr with exit 2) — the model receives the reason and keeps working. `continue:false` is not a block but an **end** (§5.4) |
-| `PreCompact` | yes (exit 2) | **plain stdout does not enter the context** → JSON required |
-| `SessionEnd` | no | plain stdout is a debug log line |
+| `PreCompact` | yes (exit 2 · `decision:"block"`) | **plain stdout = a summary instruction** (10,000 characters). `systemMessage` · `continue` are discarded |
+| `PostCompact` | no | receives `compact_summary` as input. The output is not used |
+| `SessionEnd` | no | **the output is discarded** — leave what must remain in a file. Default budget 1.5 s, and **a plugin hook's `timeout` cannot raise the budget** (only a settings-file hook timeout · `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`) |
 | `PostToolUse` | — | JSON |
 
 Unsupported fields are **silently ignored.** So "it printed" is not "it was delivered".

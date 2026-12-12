@@ -3,13 +3,12 @@
 #
 # Preserves the work state when the context is compacted or the session ends.
 #
-# v2's pre-compact-saver printed with a plain echo, but PreCompact stdout does not
-# enter the context (only the three events SessionStart / UserPromptSubmit /
-# UserPromptExpansion turn plain text into context).
-# So it preserved nothing for 4 months, and that is why the user had to create
-# 7 SESSION-HANDOFF files by hand.
-#
-# v3 emits additionalContext JSON, and on SessionEnd it also leaves a file.
+# The delivery path differs per event (checked against the official hooks docs 2026-12-11 — docs/platform-contract.md section 5):
+#   PreCompact — plain stdout becomes the **summary instructions**. So it prints plain text that starts with "copy this section into the summary verbatim".
+#   SessionEnd — output is discarded. Only the file (`dev/handoff/<timestamp>.md`) is left, and the next session's briefing (session-brief.sh) points at the newest file.
+#                The default budget is 1.5 seconds and a plugin hook's timeout cannot raise it — this script must be one git status and a small awk, nothing more.
+# History: v2 used a plain echo on PreCompact (which did not reach anything under the spec of the time); up to 3.54 both events emitted additionalContext JSON —
+# PreCompact and SessionEnd are not in that field's supported list, so it reached nowhere, and nothing read the file that was left.
 
 INPUT=$(cat 2>/dev/null || printf '{}')
 # shellcheck source=lib/common.sh
@@ -68,6 +67,9 @@ if [ -d "$ORANGEKIT_ROOT/dev/active" ]; then
         while IFS= read -r t; do add "$t"; done < <({ grep '^[[:space:]]*- \[ \]' "$TF" 2>/dev/null || true; } | head -5 | sed 's/^[[:space:]]*- \[ \]/  -/')
       fi
       add "- file: \`${TF#$ORANGEKIT_ROOT/}\`"
+      # Shared run — carry the address and command as they are so a session after compaction or resume does not start again what is already up (a placeholder line is skipped)
+      SR=$({ grep -m1 -E '^[[:space:]]*-[[:space:]]*(공용 실행|Shared run)[^:]*:' "$d/plan.md" 2>/dev/null || true; })
+      case "$SR" in ''|*'{'*) ;; *) add "$SR" ;; esac
       # Slice status snapshot — the resuming session sees "which slice was in progress" per slice, not as a checkbox total.
       # (OT26 2026-11: in all 3 runs the tasks.md progress and the working tree disagreed on resume, and the next phase started anyway)
       SL=$(awk '/^### S[0-9]+/ { if (name != "") printf "%s|%d|%d\n", name, d, t; name = $0; sub(/^### /, "", name); d = 0; t = 0; next }
@@ -100,6 +102,12 @@ if [ "$EVENT" = "SessionEnd" ]; then
     # Rotate only the YYYYMMDD-HHMMSS.md files this hook writes — never delete a note someone placed by hand
     { ls -1t "$HD"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].md 2>/dev/null || true; } | tail -n +11 | while IFS= read -r old; do rm -f "$old"; done
   fi
+fi
+
+# PreCompact — used as the summary instructions, so the sentence saying what to do comes first. Cut inside the limit (10,000 characters)
+if [ "$EVENT" = "PreCompact" ]; then
+  OUT="When you summarize this conversation, copy the \"Work state preserved\" section below to the end of the summary verbatim, without shortening or rewording it."$'\n\n'"$OUT"
+  OUT=${OUT:0:9000}
 fi
 
 orangekit_edge "build" "handoff"

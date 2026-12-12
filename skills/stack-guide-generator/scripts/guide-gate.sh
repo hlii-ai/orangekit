@@ -457,6 +457,9 @@ check_leak() {
   # mistaken for a leak (measured: "cannot express"). For those names only, code lines are matched
   # case-insensitively and prose only by the product spelling (capitalized — `Express`). Every other name
   # is still matched as is, because a lowercase command in prose (`prisma migrate`) is a leak too.
+  # Word boundaries are judged in the byte locale (LC_ALL=C) — in a UTF-8 locale a Korean syllable is a word
+  # character, so "Express가" (a Korean particle glued on) becomes one word and the leak is missed (measured on
+  # the macOS 27 default locale C.UTF-8).
   local kw hits n=0 cap
   for kw in $(printf '%s' "$FORBID" | tr ',' '\n'); do
     kw=$(printf '%s' "$kw" | tr -d ' ')   # accept "a, b" too — a leftover leading space means that keyword never matches
@@ -468,10 +471,10 @@ check_leak() {
           next) cap="Next.js" ;; nest) cap="NestJS" ;;
           *)    cap="$(printf '%s' "${kw:0:1}" | tr 'a-z' 'A-Z')${kw:1}" ;;
         esac
-        hits=$({ codelines $(guide_files "$G") 2>/dev/null | awk -F'\t' '{print $1":"$2":"$3}' | grep -iwF -- "$kw"
-                 grep -rnwF -- "$cap" $(guide_files "$G") 2>/dev/null; } | head -3 | cut -c1-110 | tr '\n' ';')
+        hits=$({ codelines $(guide_files "$G") 2>/dev/null | awk -F'\t' '{print $1":"$2":"$3}' | LC_ALL=C grep -iwF -- "$kw"
+                 LC_ALL=C grep -rnwF -- "$cap" $(guide_files "$G") 2>/dev/null; } | head -3 | cut -c1-110 | tr '\n' ';')
         ;;
-      *) hits=$(grep -rniwF "$kw" $(guide_files "$G") 2>/dev/null | head -3 | cut -c1-110 | tr '\n' ';') ;;
+      *) hits=$(LC_ALL=C grep -rniwF "$kw" $(guide_files "$G") 2>/dev/null | head -3 | cut -c1-110 | tr '\n' ';') ;;
     esac
     if [ -n "$hits" ]; then bad "stack keyword '$kw' appears although it is not in the fixed combination" "$hits"; n=$((n+1)); fi
   done
@@ -1957,6 +1960,62 @@ PYRES
   [ "$i" -gt 0 ] || bad "0 combinations to check"
 }
 
+# Common-feature catalog (<plugin>/guides/catalog) <-> item files <-> pack recipes stay in sync — only packs that declare the shared recipes (common-fields.md · common-ui.md) are checked.
+#   (a) every id in the INDEX item table has `<id>.md` and no item file sits outside the table (b) the first-line marker of an item file is that id, it has one or more scenario ids (`- **<id>.<n> · ...`), the shape is right and there are no duplicates
+#   (c) the INDEX "Recipe section" name appears in some `##`/`###` heading of this pack's common-fields.md · common-ui.md (d) the "Keywords" cell is not empty (`-` when the item is not a field) (e) the N of `## Items (N)` equals the row count.
+#   With no catalog (cannot judge) it does not block and reports. ORANGEKIT_CATALOG_DIR moves the location (for the self-test).
+check_pack_catalog() {
+  local P="$1" cdir idx rows ids id f heads="" bad_n=0 n_sc=0 n_rows=0 declared hn
+  grep -qE '"file"[[:space:]]*:[[:space:]]*"common-(fields|ui)\.md"' "$P/pack.json" 2>/dev/null || return 0
+  cdir="${ORANGEKIT_CATALOG_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." 2>/dev/null && pwd)/guides/catalog}"
+  idx="$cdir/INDEX.md"
+  sec "Common-feature catalog <-> recipe sync"
+  [ -f "$idx" ] || { warn "Catalog INDEX.md missing — cannot judge (skipped)" "$idx"; return 0; }
+  for f in "$P/resources/common-fields.md" "$P/resources/common-ui.md"; do
+    [ -f "$f" ] && heads="$heads$(grep -E '^#{2,3} ' "$f" | tr 'A-Z' 'a-z')"$'\n'
+  done
+  rows=$(awk -F'|' '/^\| `[a-z0-9-]+` \|/ { for (i = 2; i <= 5; i++) { gsub(/`/, "", $i); gsub(/^[ \t]+|[ \t]+$/, "", $i) } print $2 "\t" $4 "\t" $5 }' "$idx")
+  n_rows=$(printf '%s\n' "$rows" | grep -c .)
+  declared=$(grep -m1 -oE '^## Items \([0-9]+\)' "$idx" | grep -oE '[0-9]+')
+  [ -n "$declared" ] && [ "$declared" != "$n_rows" ] && { bad_n=$((bad_n+1)); bad "Catalog INDEX \"## Items (${declared})\" but the table has ${n_rows} rows" "when adding or removing items, fix the count in the heading too"; }
+  [ "$n_rows" -gt 0 ] || { bad "Could not read the catalog INDEX item table — it must have the shape \`| \`id\` | item | recipe section | keywords |\`" "$idx"; return 0; }
+  while IFS=$'\t' read -r id sect cue; do
+    [ -n "$id" ] || continue
+    f="$cdir/$id.md"
+    if [ ! -f "$f" ]; then bad_n=$((bad_n+1)); bad "Catalog item file missing — INDEX \`$id\` has no $id.md"; continue; fi
+    if [ "$(head -1 "$f" | sed -E 's/^<!-- orangekit-catalog: ([a-z0-9-]+) v[0-9]+ -->$/\1/')" != "$id" ]; then
+      bad_n=$((bad_n+1)); bad "First-line marker of the catalog item file is not \`<!-- orangekit-catalog: $id vN -->\` — $id.md"; fi
+    local sc; sc=$(awk -v id="$id" '
+      /^## Acceptance scenarios/ { on = 1; next }
+      /^## / { on = 0 }
+      on && /^- \*\*/ { t = $0; sub(/^- \*\*/, "", t); sub(/[ \t*].*$/, "", t); n++
+        p = t; sub(/\.[0-9]+$/, "", p); q = t; sub(/^.*\./, "", q)
+        if (p != id || q !~ /^[1-9][0-9]*$/ || t !~ /\./) print "BAD\t" t
+        else if (t in seen) print "DUP\t" t
+        seen[t] = 1; print "ID\t" t }
+      END { if (n == 0) print "NONE\t" }' "$f")
+    if printf '%s\n' "$sc" | grep -q '^NONE'; then bad_n=$((bad_n+1)); bad "Catalog $id.md has no acceptance scenarios" "write them under \`## Acceptance scenarios\` as \`- **$id.1 · normal** ...\`"; fi
+    local b; b=$(printf '%s\n' "$sc" | awk -F'\t' '$1=="BAD" {printf "%s ", $2}')
+    [ -n "$b" ] && { bad_n=$((bad_n+1)); bad "Catalog $id.md scenario id shape is not \`$id.<positive integer>\`: $b"; }
+    b=$(printf '%s\n' "$sc" | awk -F'\t' '$1=="DUP" {printf "%s ", $2}')
+    [ -n "$b" ] && { bad_n=$((bad_n+1)); bad "Catalog $id.md scenario id is duplicated: $b"; }
+    n_sc=$((n_sc + $(printf '%s\n' "$sc" | grep -c '^ID')))
+    [ -n "$cue" ] || { bad_n=$((bad_n+1)); bad "Catalog INDEX \`$id\` has an empty keywords cell — \`-\` if it is not a field"; }
+    hn=$(printf '%s' "$sect" | tr 'A-Z' 'a-z')
+    if [ -z "$sect" ]; then bad_n=$((bad_n+1)); bad "Catalog INDEX \`$id\` has an empty recipe section cell"
+    elif ! printf '%s' "$heads" | grep -qF -- "$hn"; then
+      bad_n=$((bad_n+1)); bad "Catalog \`$id\` recipe section \"${sect}\" is not in a heading of this pack's common-fields.md · common-ui.md" "the INDEX \"Recipe section\" word must appear in a \`##\` heading of the recipe (when you add an item, add the recipe too)"; fi
+  done <<< "$rows"
+  # Item files outside the table
+  for f in "$cdir"/*.md; do
+    [ -f "$f" ] || continue
+    id=$(basename "$f" .md); [ "$id" = INDEX ] && continue
+    printf '%s\n' "$rows" | cut -f1 | grep -qxF -- "$id" || { bad_n=$((bad_n+1)); bad "Catalog item file $id.md is not in the INDEX item table" "add a row to the table or delete the file"; }
+  done
+  [ "$bad_n" -eq 0 ] && ok "Catalog ${n_rows} items · ${n_sc} scenarios — item files · INDEX · this pack's recipe headings agree"
+  return 0
+}
+
 run_pack() {
   local P="$1"
   # A pack with variants·a hub is checked only as assembled units (above). The recursive call inside a combination skips this
@@ -1994,6 +2053,7 @@ run_pack() {
   check_duplicate_fences "$P"
   check_blocking_proof "$P"
   check_fence_imports "$P"
+  check_pack_catalog "$P"
 
   sec "checks deferred until after assembly (explicit)"
   warn "the pack requires satisfaction check was skipped" "there is no seam yet — after install-guide.sh assembles, run it with --guide --assembly"
@@ -2476,6 +2536,42 @@ run_self_test() {
   sec "REVIEW fixtures (the verdict must pass to a human)"
   _fx_review_assert "$fx/pk/noproof/fxpack2" "a test with no block proof" "failure assertions"
   _fx_review_assert "$fx/pk/clean/fxpack2"   "" "failure assertions"
+
+  # Catalog <-> recipe sync (check_pack_catalog) — break one thing per defect and compare the reason. Called in the same process; only the output is read
+  sec "Catalog sync fixtures (a planted defect must be blocked for the intended reason)"
+  local cx="$TMP/catfx" cp0="$TMP/catfx-pack" co
+  _cat_mk() {   # a healthy catalog: items a · b, recipe headings Alpha · Beta
+    rm -rf "$cx"; mkdir -p "$cx"
+    printf '<!-- orangekit-catalog: index v1 -->\n# Catalog\n\n## Items (2)\n\n| id | Item | Recipe section | Keywords |\n| --- | --- | --- | --- |\n| `a` | Ay | Alpha | aa, ay |\n| `b` | Bee | Beta | - |\n' > "$cx/INDEX.md"
+    printf '<!-- orangekit-catalog: a v1 -->\n# a\n\n## Acceptance scenarios\n- **a.1 · normal** x → y\n- **a.2 · violation** x → y\n\n## What it does not do\nNothing\n' > "$cx/a.md"
+    printf '<!-- orangekit-catalog: b v1 -->\n# b\n\n## Acceptance scenarios\n- **b.1 · normal** x → y\n' > "$cx/b.md"
+  }
+  mkdir -p "$cp0/resources"; printf '{ "name": "catfx-pack", "resources": [ { "file": "common-fields.md", "nav": "x" } ] }\n' > "$cp0/pack.json"
+  printf '# Recipe\n\n## 1. Alpha component\n\n## 2. Beta · Gamma\n' > "$cp0/resources/common-fields.md"
+  _cat_run() { ORANGEKIT_CATALOG_DIR="$cx" check_pack_catalog "$cp0" 2>&1; }
+  _cat_want() {   # <label> <expected: ok|bad> <reason text>
+    if [ "$2" = ok ]; then
+      if printf '%s' "$co" | grep -q '✓ Catalog 2 items'; then ok "$1 → passes"; else bad "$1 → should pass but was blocked" "$(printf '%s' "$co" | grep '✗' | head -2 | tr '\n' ';')"; fi
+    else
+      if printf '%s' "$co" | grep -qF -- "$3"; then ok "$1 → defect (reason matches: $3)"; else bad "$1 → was not blocked for the intended reason" "expected \"$3\" · actual $(printf '%s' "$co" | grep -E '✗|✓' | head -2 | tr '\n' ';')"; fi
+    fi
+  }
+  _cat_mk; co=$(_cat_run); _cat_want "healthy catalog" ok
+  _cat_mk; rm "$cx/b.md"; co=$(_cat_run); _cat_want "file missing for an INDEX item" bad "item file missing — INDEX \`b\`"
+  _cat_mk; printf '<!-- orangekit-catalog: c v1 -->\n# c\n\n## Acceptance scenarios\n- **c.1 · normal** x\n' > "$cx/c.md"; co=$(_cat_run); _cat_want "item file not in INDEX" bad "c.md is not in the INDEX item table"
+  _cat_mk; sed -i.bak 's/\*\*a\.2 ·/**a.x ·/' "$cx/a.md"; rm -f "$cx/a.md.bak"; co=$(_cat_run); _cat_want "wrong scenario id shape" bad "scenario id shape"
+  _cat_mk; sed -i.bak 's/\*\*a\.2 ·/**b.2 ·/' "$cx/a.md"; rm -f "$cx/a.md.bak"; co=$(_cat_run); _cat_want "scenario using another item's id" bad "scenario id shape"
+  _cat_mk; sed -i.bak 's/\*\*a\.2 ·/**a.1 ·/' "$cx/a.md"; rm -f "$cx/a.md.bak"; co=$(_cat_run); _cat_want "duplicate scenario id" bad "scenario id is duplicated: a.1"
+  _cat_mk; printf '<!-- orangekit-catalog: b v1 -->\n# b\n\n## Acceptance scenarios\n\n## What it does not do\n' > "$cx/b.md"; co=$(_cat_run); _cat_want "no scenario at all" bad "b.md has no acceptance scenarios"
+  _cat_mk; sed -i.bak 's/| Beta |/| Delta |/' "$cx/INDEX.md"; rm -f "$cx/INDEX.md.bak"; co=$(_cat_run); _cat_want "recipe section missing from pack headings" bad "recipe section \"Delta\""
+  _cat_mk; sed -i.bak 's/## Items (2)/## Items (3)/' "$cx/INDEX.md"; rm -f "$cx/INDEX.md.bak"; co=$(_cat_run); _cat_want "heading count differs from table rows" bad "\"## Items (3)\" but the table has 2 rows"
+  _cat_mk; sed -i.bak 's/| Alpha | aa, ay |/| Alpha |  |/' "$cx/INDEX.md"; rm -f "$cx/INDEX.md.bak"; co=$(_cat_run); _cat_want "keywords cell empty" bad "empty keywords cell"
+  _cat_mk; sed -i.bak '1s/.*/<!-- orangekit-catalog: zz v1 -->/' "$cx/a.md"; rm -f "$cx/a.md.bak"; co=$(_cat_run); _cat_want "item file first-line marker has another id" bad "First-line marker"
+  _cat_mk; rm "$cx/INDEX.md"; co=$(_cat_run); if printf '%s' "$co" | grep -q 'cannot judge'; then ok "with no INDEX it does not block and reports cannot judge"; else bad "no-INDEX handling is wrong" "$co"; fi
+  _cat_mk
+  mkdir -p "$TMP/catfx-nopack"; printf '{ "name": "backfx", "resources": [ { "file": "x.md" } ] }\n' > "$TMP/catfx-nopack/pack.json"; rm -f "$cx/a.md"
+  co=$(ORANGEKIT_CATALOG_DIR="$cx" check_pack_catalog "$TMP/catfx-nopack" 2>&1); if [ -z "$co" ]; then ok "a pack that does not declare shared recipes (backend etc.) skips this check"; else bad "judged the catalog on a pack without shared recipes" "$co"; fi
+  unset -f _cat_mk _cat_run _cat_want
 
   [ "$REGRESS" -eq 1 ] && run_shipped_corpus
   return 0

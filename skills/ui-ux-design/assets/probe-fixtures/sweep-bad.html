@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- Defect fixture for the ui-probe interaction sweep - I1 (phone input with no limit · no alert) · I2 (disabled submit with no reason) · I3 (code cells that do not clear when filled). All three must be caught. -->
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>sweep bad</title><link rel="icon" href="data:,">
+  <style>body{margin:0;padding:16px;font:16px system-ui,sans-serif;background:#fff;color:#222} input{height:48px;font-size:16px;border:1px solid #555;box-sizing:border-box} .cells input{width:44px;text-align:center;margin-right:6px} button{height:48px;padding:0 20px;font-size:16px}</style></head>
+<body>
+  <form onsubmit="return false">
+    <label for="pa">Phone A</label><br><input id="pa" type="tel" aria-label="Phone A"><br><br>
+    <div class="cells"><input aria-label="Code 1" maxlength="1" inputmode="numeric"><input aria-label="Code 2" maxlength="1" inputmode="numeric"><input aria-label="Code 3" maxlength="1" inputmode="numeric"><input aria-label="Code 4" maxlength="1" inputmode="numeric"></div><br>
+    <button type="submit" disabled>Send</button>
+  </form>
+  <script>
+    var c = document.querySelectorAll('.cells input');
+    c.forEach(function (el, i) { el.addEventListener('input', function () { if (el.value && c[i + 1]) c[i + 1].focus(); }); });
+  </script>
+</body></html>

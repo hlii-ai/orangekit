@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Silent error</title>
+<style>body{font:16px sans-serif;padding:16px}input,button{font-size:16px;min-height:44px}input[aria-invalid=true]{border:2px solid red}</style>
+<h1>Enter code</h1>
+<form id="f"><label>Code <input id="code" name="code" maxlength="4"></label><button id="next" type="submit">Next</button></form>
+<script>
+// Defect: a wrong code only gets aria-invalid and a red border - no text says what is wrong
+document.getElementById('f').addEventListener('submit',e=>{e.preventDefault();const c=document.getElementById('code');if(c.value!=='1234')c.setAttribute('aria-invalid','true');});
+</script>

@@ -311,7 +311,7 @@
         "P1"
       ],
       "path": "skills/prompt-enhancer/SKILL.md",
-      "when": "P1 — the request is one sentence and the intent is ambiguous"
+      "when": "P1 — the request is one sentence; what to build is settled but the implementation context is empty"
     },
     {
       "id": "prd-generator",
@@ -460,8 +460,11 @@
     {
       "id": "ui-ux-design",
       "kind": "skill",
+      "phase": [
+        "P4"
+      ],
       "path": "skills/ui-ux-design/SKILL.md",
-      "when": "entered from build as render proof (Step 6) after a UI file change, or fired by description on a design-system or screen-design request",
+      "when": "entered from build as render proof (Step 6) after a UI file change, or fired by description on a design-system or screen-design request. Step 6 also covers the target platform runtime (ui-probe --platform) and a PRD flow-level usage test (usage-test.sh — covers the PRD's FRs · input fields)",
       "produces": "design system (dev/docs/design/<project>/MASTER.md)"
     },
     {
@@ -928,7 +931,7 @@
     {
       "from": "build",
       "to": "ui-ux-design",
-      "cond": "render proof after a UI file change — bring it up with /run, then ui-probe"
+      "cond": "render proof after a UI file change — bring it up with /run, then ui-probe (target platform runtime) · flow-level usage-test (PRD coverage · the evidence is bound to the flow file hash)"
     },
     {
       "from": "build",

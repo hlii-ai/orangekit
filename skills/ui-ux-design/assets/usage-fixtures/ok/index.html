@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Start</title>
+<style>body{font:16px sans-serif;padding:16px}input,button{font-size:16px;min-height:44px}</style>
+<h1>Enter code</h1>
+<form id="f"><label>Code <input id="code" name="code" maxlength="4" inputmode="numeric" autocomplete="one-time-code" aria-describedby="err"></label>
+<p id="err" role="alert"></p>
+<button id="next" type="submit">Next</button></form>
+<button id="send" type="button">Save</button>
+<script>
+document.getElementById('f').addEventListener('submit',e=>{e.preventDefault();const v=document.getElementById('code').value;
+ if(v!=='1234'){document.getElementById('err').textContent='That code is not right. Please enter it again.';document.getElementById('code').setAttribute('aria-invalid','true');return;}
+ location.href='detail.html';});
+const s=document.getElementById('send');s.addEventListener('click',()=>{s.disabled=true;fetch('/api/save',{method:'POST'}).catch(()=>{});});
+</script>

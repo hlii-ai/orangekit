@@ -11,7 +11,7 @@ paths:
   - "alembic/**"
   - "**/*.sql"
 ---
-<!-- orangekit-rule-version: 3.48.0 -->
+<!-- orangekit-rule-version: 3.55.0 -->
 
 # Data Modeling Card
 
@@ -36,6 +36,7 @@ The only thing that may be absent is `updated_*` on the append-only tables below
 | `created_by` · `updated_by` | actor ID, NOT NULL — fill **both** on INSERT (creation = the first modification) | same | **every table** (append-only tables carry `created_by` only, → `change-history.md` Level 1) |
 
 Append-only tables (ledger entries · events · idempotency keys · audit logs) carry `created_at` · `created_by` only and are never modified or deleted.
+Tables of operator-filled content (notices · banners · products · events) carry a provenance column (`is_demo` and the like) — it separates demo rows from production data and shows as "Demo" in the admin screen (`backend-design.md` "Boot · seed").
 
 **Include them even when the actor is simple** — "the actor is only the owning user" or "only the admin token" is not a reason to omit them;
 it is the case where **that user's or admin's ID goes in**. Batches · webhooks · system jobs use a fixed system actor ID (for example a seeded `system` user).

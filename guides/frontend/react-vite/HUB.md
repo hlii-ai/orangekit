@@ -271,5 +271,7 @@ TaskCard.displayName = 'TaskCard';
 | Loading skeletons · empty states · error boundaries · user messages per error code | `resources/loading-error-states.md` |
 | TypeScript configuration · domain types and narrowing responses · env variable types · testing components/hooks · HTTP mocking | `resources/types-and-testing.md` |
 | HTTP client · envelope parsing · 401 refresh · query keys · query/mutation hooks · cache invalidation · HTTP boundary lint | `resources/data-fetching.md` |
+| Phone number · email · name · birthdate · address · picker · password · PIN/OTP input components (catalog `guides/catalog/` items as components + tests) | `resources/common-fields.md` |
+| Back header · exit confirmation · modal close · tab bar · notification · login · camera · location shared components | `resources/common-ui.md` |
 | One feature end to end — cursor list · create (field errors) · status transition · detail 404 · tests | `resources/complete-example.md` |
 | Login/logout · token storage · session restore · login (and callback) screens · single-flight refresh | `resources/auth-and-session.md` |

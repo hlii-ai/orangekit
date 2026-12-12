@@ -1,5 +1,5 @@
 #!/bin/bash
-# scripts/security-check.sh — PreToolUse (Edit|Write|MultiEdit|Bash)
+# scripts/security-check.sh — PreToolUse (Edit|Write|MultiEdit|Bash|Agent|Task)
 #
 # The last line of defense that blocks obvious hardcoded secrets.
 #
@@ -367,7 +367,249 @@ fi
 # transcript line killed it, and a `DROP TABLE` or a hardcoded key in the same call was never judged (consumer report B7 · N1).
 # A blocking gate must never depend on an advisory one finishing.
 KG_SEEN=""; case "${ORANGEKIT_KG_BUDGET:-8}" in ''|*[!0123456789]*) KG_DEADLINE=$((SECONDS + $(orangekit_num "${ORANGEKIT_KG_BUDGET:-8}"))) ;; *) _kgb=${ORANGEKIT_KG_BUDGET:-8}; KG_DEADLINE=$((SECONDS + ${_kgb:0:18})) ;; esac   # = orangekit_num for plain digits, without its fork   # seconds of the 15 s hook timeout, counted from hook start; past it → undecidable notice
+# ── PRD-first gate — when there is input and no PRD, analysing the input comes first, through `/prd-generator` ──────────────
+# Measured (2026-12-10, 3.55.0 rehearsal): in a new session with only input (docs/input, a Figma bundle, a stack doc) and no PRD, the main session launched 6
+# "screen analysis" subagents **in parallel in one message**, before the skill, and wrote dev/docs/analysis/*.md notes. Analysing the input is prd-generator Step 2
+# (ledger → split by row → write the FRs straight into the PRD phase files), and a note written ahead of the skill becomes an unreviewed second source that beats the input (docs/lessons.md 2026-12-07).
+# The same input called the skill first in 3.54.0 — a sentence rule alone is not stable. So the check sits at the boundary of delegation and writing.
+#   ① Agent|Task delegation: after the first block, **every delegation is blocked for 30 seconds** (parallel calls go out at once, so "first call only" would let the other 5 through).
+#      After 30 seconds it passes — the escape so delegations that are not input analysis (research, council review, ideation) are never locked out for good. The window is measured by the state file's mtime
+#   ② Write / Bash writes: only paths shaped like analysis notes (analysis, notes, brief, ..., under dev/docs or docs) are blocked until the skill is called. Other documents (council, business, api, ...) pass
+# Condition = requirement input (a document or design file in docs/input that is not a stack doc, or a design bundle manifest.json) AND no PRD AND no prd-generator call in this session.
+# Undecidable (no jq, root, session, transcript or mtime) does not block (rules/harness-change.md). Subagents the skill launches come after the skill call, so they pass.
+_PRD_FIRST_WINDOW=30
+_prd_note_path() {   # $1 folded project-relative path → 0 = shaped like an analysis note (under dev/docs or docs; input, PRD and design excluded)
+  local p w seg stem base
+  p=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case "$p" in
+    docs/input/*|docs/prd/*|dev/docs/prd/*|dev/docs/input-text/*|dev/docs/design/*) return 1 ;;
+    dev/docs/*|docs/*) ;;
+    *) return 1 ;;
+  esac
+  base=${p##*/}; stem=${base%.*}
+  local IFS=/ segs; read -r -a segs <<< "${p%/*}"
+  for seg in "${segs[@]}"; do
+    case "$seg" in analysis|analyses|notes|screen-notes|screens-analysis|_brief|brief) return 0 ;; esac
+  done
+  for w in analysis analyses notes screen-notes screens-analysis _brief brief; do
+    [[ "$stem" =~ ^"$w"([-_]?[0-9]+)?$ ]] && return 0
+  done
+  return 1
+}
+_prd_mtime_v() {   # $1 variable $2 file → mtime (epoch). Both GNU and BSD stat; returns 1 when it cannot be read
+  local m
+  m=$(stat -c %Y "$2" 2>/dev/null || true)   # the `|| true` is inside the subshell: -E passes the ERR trap down, so a failed stat would be recorded as a hook error
+  case "$m" in ''|*[!0-9]*) m=$(stat -f %m "$2" 2>/dev/null || true) ;; esac
+  case "$m" in ''|*[!0-9]*) return 1 ;; esac
+  printf -v "$1" '%s' "$m"
+}
+_prd_first_gate() {   # [$1 folded relative path of the write target — called by the Bash write target]
+  local rel="${1:-}" tool=$TOOL_NAME
+  if [ -n "$rel" ]; then
+    _prd_note_path "$rel" || return 0
+  else
+    case "$tool" in
+      Agent|Task) ;;
+      Write) [ -n "$FILE_PATH" ] || return 0
+             local _pa; case "$FILE_PATH" in /*|[A-Za-z]:/*) _pa=$FILE_PATH ;; *) _pa="${ORANGEKIT_ROOT:-.}/${FILE_PATH#./}" ;; esac
+             _norm_v _pa "$_pa"
+             rel=$(_gate_rel "$_pa" "$ORANGEKIT_ROOT"); [ -n "$rel" ] || return 0
+             _prd_note_path "$rel" || return 0 ;;
+      *) return 0 ;;
+    esac
+  fi
+  [ -n "$ORANGEKIT_ROOT" ] && [ -d "$ORANGEKIT_ROOT" ] || return 0
+  # With a PRD, the input has already become a document — the cheapest check first. Any file in the PRD folder (except input-text), or a *prd*.md in dev/docs or docs (except docs/input)
+  local d
+  for d in dev/docs/prd docs/prd; do
+    [ -d "$ORANGEKIT_ROOT/$d" ] && [ -n "$(find "$ORANGEKIT_ROOT/$d" -type f -not -path '*/input-text/*' -print -quit 2>/dev/null)" ] && return 0
+  done
+  for d in dev/docs docs; do
+    [ -d "$ORANGEKIT_ROOT/$d" ] && [ -n "$(find "$ORANGEKIT_ROOT/$d" \( -path "$ORANGEKIT_ROOT/docs/input" -o -name input-text \) -prune -o -type f -iname '*prd*.md' -print -quit 2>/dev/null)" ] && return 0
+  done
+  # Product input — only document and design extensions; dotfiles, README, LICENSE and stack docs (stack in the name or folder) are not input
+  local inp="" nfd; nfd=$(printf '\xe1\x84\x89\xe1\x85\xb3\xe1\x84\x90\xe1\x85\xa2\xe1\x86\xa8')   # the decomposed-jamo form of the Korean word for "stack" (macOS file names)
+  if [ -d "$ORANGEKIT_ROOT/docs/input" ]; then
+    inp=$(cd "$ORANGEKIT_ROOT" && find docs/input -type f ! -path '*/.*' ! -iname 'README*' ! -iname 'LICENSE*' \
+            ! -ipath '*stack*' ! -path '*스택*' ! -path "*$nfd*" \
+            \( -iname '*.md' -o -iname '*.pdf' -o -iname '*.html' -o -iname '*.htm' -o -iname '*.docx' -o -iname '*.doc' -o -iname '*.txt' \
+               -o -iname '*.pptx' -o -iname '*.key' -o -iname '*.pages' -o -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \
+               -o -iname '*.fig' -o -iname '*.sketch' -o -iname 'manifest*.json' \) -print -quit 2>/dev/null)
+  fi
+  if [ -z "$inp" ] && [ -d "$ORANGEKIT_ROOT/dev/docs/design" ]; then
+    inp=$(find "$ORANGEKIT_ROOT/dev/docs/design" -type f -name manifest.json -print -quit 2>/dev/null)
+  fi
+  [ -n "$inp" ] || return 0
+  # Skill calls in this session — pass when undecidable
+  command -v jq >/dev/null 2>&1 || return 0
+  [ -n "$F_SID" ] && [ -n "$F_TP" ] && [ -f "$F_TP" ] || return 0
+  local sid reads k v _l
+  _clean_sid sid "$F_SID"
+  reads=$(KG_TI_SID="" _session_reads "$F_TP") || return 0   # a record that cannot be read is undecidable
+  while IFS=$'\t' read -r k v _l; do
+    [ "$k" = S ] && { [ "$v" = prd-generator ] || [[ "$v" == *:prd-generator ]]; } && return 0
+  done <<< "$reads"
+  local state; state="$(orangekit_state_dir)/prd-first-gate.${sid:-nosession}"
+  if [ -z "$rel" ]; then   # delegation: block everything inside the window after the first block, pass once the window is over
+    local _mt _now
+    if [ -e "$state" ]; then
+      _prd_mtime_v _mt "$state" || return 0                  # when the time cannot be read, do not block
+      _now=$(date +%s 2>/dev/null) || return 0
+      case "$_now" in ''|*[!0-9]*) return 0 ;; esac
+      [ $((_now - _mt)) -gt "$_PRD_FIRST_WINDOW" ] && return 0
+    else
+      mkdir -p "$(dirname "$state")" 2>/dev/null || return 0
+      # Create it with noclobber: among parallel calls only one creates it and the rest see "already there", but either way they are inside the window, so all are blocked
+      ( set -C; : > "$state" ) 2>/dev/null || [ -e "$state" ] || return 0   # when it cannot even be recorded, do not block
+    fi
+  fi
+  printf '⏸ PRD first: there is product input (docs/input, a design bundle) but no PRD, and `/prd-generator` has not been called in this session yet.\n' >&2
+  printf 'Analysing the input is Step 2 of `/prd-generator` — call /prd-generator with the Skill tool. The skill reads the input, builds the ledger, splits it by row across subagents and writes the FRs straight into the PRD phase files. Do not split the analysis yourself.\n' >&2
+  printf 'An analysis note written ahead of the skill (dev/docs/analysis and the like) becomes an unreviewed second source and beats the input.\n' >&2
+  if [ -z "$rel" ]; then
+    printf 'If this delegation is not input analysis (research, council review, ideation, ...), it is allowed again after about %s seconds.\n' "$_PRD_FIRST_WINDOW" >&2
+  else
+    printf '(target: %s — paths shaped like analysis notes are blocked until the skill is called. Documents such as council, business or api are not blocked)\n' "$rel" >&2
+  fi
+  exit 2
+}
+# ── Delegation gate — judges the three sentences of P4 orchestration at the delegation (Agent|Task) boundary ──────────────────
+# This is where a rule that existed only as a sentence was actually broken in run9 (2026-12). It is not a new rule but the enforcement of the P4 table in `rules/workflow-routing.md`.
+#   ① Re-delegation (#4): a delegation issued from inside a subagent (has `agent_id`) — the sub-agent's final report never reached the main session and ended at "will report when results arrive"
+#   ② Blocked by (#2): a slice the prompt points at is blocked by a slice that still has unchecked items — it started while skipping the prerequisite the plan wrote down
+#   ③ Brief (#1): a slice id is present but the tasks.md path is not — the main session rewrote the block before passing it on, and an unverified premise got in
+# All three **send it back once**: for _DELEG_WINDOW seconds after the first block every delegation with the same reason is blocked (parallel calls go out in one message), then it passes
+# — the escape so a legitimate exception is never locked out for good (the same approach as the PRD-first gate). For ② and ③, fixing the reason (updating the checks, adding the path) passes immediately regardless of the window.
+# Undecidable (no jq, root, session or tasks.md; one slice or fewer; a heading that is not shaped like an id) does not block.
+_DELEG_WINDOW=30
+_deleg_bounce() {   # $1 reason key → 0 = block now / 1 = the window has passed (pass) · cannot record (pass)
+  local sid state _mt _now
+  _clean_sid sid "$F_SID"; [ -n "$sid" ] || return 1
+  if [ -n "${F_AID:-}" ]; then local _a; _clean_sid _a "$F_AID"; sid="$sid.agent-$_a"; fi
+  state="$(orangekit_state_dir)/deleg-gate.$1.$sid"
+  if [ -e "$state" ]; then
+    _prd_mtime_v _mt "$state" || return 1
+    _now=$(date +%s 2>/dev/null) || return 1
+    case "$_now" in ''|*[!0-9]*) return 1 ;; esac
+    [ $((_now - _mt)) -gt "$_DELEG_WINDOW" ] && return 1
+    return 0
+  fi
+  mkdir -p "$(dirname "$state")" 2>/dev/null || return 1
+  ( set -C; : > "$state" ) 2>/dev/null || [ -e "$state" ] || return 1
+  return 0
+}
+_delegation_gate() {
+  case "$TOOL_NAME" in Agent|Task) ;; *) return 0 ;; esac
+  # ① Re-delegation — a delegation inside a subagent
+  if [ -n "${F_AID:-}" ]; then
+    _deleg_bounce nested || return 0
+    printf '⏸ Do not re-delegate: this call is a delegation issued from inside a subagent.\n' >&2
+    printf 'A sub-agent'"'"'s final report may not reach the main session — finish your own scope directly, and if it is big enough to need splitting, write the remaining scope in your report and let the main session split it (.claude/rules/workflow-routing.md P4 "Delegating").\n' >&2
+    printf 'If the delegation is truly needed, calling again after about %s seconds is allowed — then take the sub-agent'"'"'s result and report it yourself.\n' "$_DELEG_WINDOW" >&2
+    exit 2
+  fi
+  # ② ③ — the main session's implementation delegation. Judged only when the prompt points at a slice id in tasks.md
+  [ -n "$ORANGEKIT_ROOT" ] && [ -d "$ORANGEKIT_ROOT/dev/active" ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  local f r; local -a tfa=()
+  for f in "$ORANGEKIT_ROOT"/dev/active/*/tasks.md; do if [ -f "$f" ] && [ "${#tfa[@]}" -lt 8 ]; then tfa+=("$f"); fi; done
+  [ "${#tfa[@]}" -gt 0 ] || return 0
+  r=$(printf '%s' "$INPUT" | jq -r '.tool_input.prompt // empty' 2>/dev/null \
+      | LC_ALL=C awk '
+        function has(p, w,   k, pre, post) {   # is the id in the prompt on a word boundary (byte locale — a Korean particle attached still counts as a boundary)
+          k = index(p, w)
+          while (k > 0) { pre = (k > 1) ? substr(p, k - 1, 1) : ""; post = substr(p, k + length(w), 1)
+            if (pre !~ /[A-Za-z0-9_]/ && post !~ /[A-Za-z0-9_]/) return 1
+            p = substr(p, k + 1); k = index(p, w) }
+          return 0 }
+        FILENAME == "-" { prompt = prompt "\n" $0; next }
+        FNR == 1 { cur = 0 }
+        /^###+[ \t]+[A-Za-z]+[0-9]+[A-Za-z0-9]*[.:)]?([ \t]|$)/ {
+          t = $0; sub(/^#+[ \t]+/, "", t); sub(/[.:)]?([ \t].*)?$/, "", t)
+          n++; id[n] = t; open[n] = 0; blk[n] = ""; cur = n; next }
+        /^##[ \t]/ { cur = 0 }
+        cur && /^[ \t]*-[ \t]*(막는 것|Blocked by|Depends on)[^:]*:/ { b = $0; sub(/^[^:]*:/, "", b); blk[cur] = b; next }
+        cur && /^[ \t]*- \[ \]/ { open[cur] += gsub(/\[ \]/, "&") }
+        END {
+          if (n < 2 || prompt == "") exit 0
+          for (i = 1; i <= n; i++) if (has(prompt, id[i])) { m++
+            if (blk[i] ~ /(앞의 모든|모든 슬라이스|[Aa]ll (previous|prior|earlier|preceding))/) { for (j = 1; j < i; j++) if (open[j] > 0) printf "UNMET\t%s\t%s(%d open)\n", id[i], id[j], open[j] }
+            else for (j = 1; j <= n; j++) if (j != i && open[j] > 0 && has(blk[i], id[j])) printf "UNMET\t%s\t%s(%d open)\n", id[i], id[j], open[j] }
+          if (m) print "REF"
+          if (m && prompt !~ /tasks\.md/) print "NOPATH" }' - "${tfa[@]}" 2>/dev/null) || return 0
+  [ -n "$r" ] || return 0
+  local unmet; unmet=$(awk -F'\t' '$1 == "UNMET" { printf "  - %s <- blocked by %s\n", $2, $3 }' <<<"$r" | head -8)
+  if [ -n "$unmet" ]; then
+    _deleg_bounce blocked || return 0
+    printf '⏸ Blocked-by items are not finished: the "Blocked by" of a slice this delegation points at still has unchecked items.\n%s\n' "$unmet" >&2
+    printf 'Finish the prerequisite slices first. If they are already done, update the checks in that block together with the completion evidence; if the prerequisite is wrong, fix "Blocked by" in tasks.md and delegate again (the prerequisites written in the plan are carried by the task list, not by the conversation).\n' >&2
+    exit 2
+  fi
+  if grep -qx 'NOPATH' <<<"$r"; then
+    _deleg_bounce brief || return 0
+    printf '⏸ The brief is a slice id + the tasks.md path: this delegation points at a slice but has no tasks.md path.\n' >&2
+    printf 'Do not copy or summarize the slice block — pass the `dev/active/<work>/tasks.md` path so the receiving side reads the block verbatim; copying is where an unverified premise (an environment assumption, a narrowed scope) gets in (.claude/rules/workflow-routing.md P4 "Delegating").\n' >&2
+    exit 2
+  fi
+  # ④ Shared run not declared — a slice is being delegated but the "Shared run" line of that work's plan.md is still the placeholder (an old plan with no such line at all is not judged)
+  if grep -qx 'REF' <<<"$r"; then
+    local p und=""; local -a ppa=()
+    for f in "${tfa[@]}"; do p="${f%/tasks.md}/plan.md"; if [ -f "$p" ]; then ppa+=("$p"); fi; done
+    if [ "${#ppa[@]}" -gt 0 ]; then
+      und=$(LC_ALL=C awk '/^[ \t]*-[ \t]*(공용 실행|Shared run)[^:]*:/ { s = $0; sub(/^[^:]*:/, "", s)
+              if (s ~ /\{/ || (s !~ /`/ && s !~ /(없음|[Nn]one|N\/A)/)) { print FILENAME; exit } }' "${ppa[@]}" 2>/dev/null) || und=""
+    fi
+    if [ -n "$und" ]; then
+      _deleg_bounce shared-undeclared || return 0
+      printf '⏸ The shared run is empty: a slice is being delegated but the "Shared run" line of `%s` is not filled in.\n' "${und#"$ORANGEKIT_ROOT"/}" >&2
+      printf 'Before delegating, build and boot **once**, and write on that line the build, start and stop commands, each in backticks, together with the address (for example: `pnpm build` · `pnpm start` · http://localhost:3000 · `pnpm stop`). The receiving side uses that address and does not start its own — if a subagent runs the same command again, this hook sends it back once.\n' >&2
+      printf 'For work with nothing to start (a library, documents), write "none" on that line (.claude/rules/workflow-routing.md P4 "Parallel").\n' >&2
+      exit 2
+    fi
+  fi
+  return 0
+}
+# ── Shared run gate — judges P4 "Parallel", "execution uses the one shared run in plan.md", at the subagent's Bash boundary ──────────
+# Measured in run9 (#8 · #15 · #23b): 49 subagents each ran 197 web builds, 190 server boots and created 53 scratch DBs, and the main session's broad pkill killed someone else's server.
+# Judgement = a subagent's (`agent_id` present) Bash segment starts with a **command declared in backticks** on the plan.md "Shared run" line (build, start, stop).
+# It is a character comparison with the declaration only — it does not guess build-tool names (no declaration = undecidable = pass). The leading `VAR=value` · nohup · exec · time · env · `(` of a segment are stripped first
+# (`PORT=3806 nohup node dist/main.js` is the real shape from run9). A one-word declaration (`make`) matches only exactly; with two or more words, it matches even with arguments attached.
+# Like the delegation gate it sends back **once per that agent** — the escape for cases where its own instance is legitimate, such as a test that changes global state (clock, production data).
+# Lines after a heredoc (`<<`) are not looked at (writing a script body is not running it). The main session is not judged — it is the one that starts and stops the shared run.
+_shared_run_gate() {
+  [ "$TOOL_NAME" = "Bash" ] && [ -n "${F_AID:-}" ] && [ -n "$F_CMD" ] || return 0
+  [ -n "$ORANGEKIT_ROOT" ] && [ -d "$ORANGEKIT_ROOT/dev/active" ] || return 0
+  local f r; local -a ppa=()
+  for f in "$ORANGEKIT_ROOT"/dev/active/*/plan.md; do if [ -f "$f" ] && [ "${#ppa[@]}" -lt 8 ]; then ppa+=("$f"); fi; done
+  [ "${#ppa[@]}" -gt 0 ] || return 0
+  r=$(printf '%s\n' "$F_CMD" | LC_ALL=C awk '
+        function norm(s,   p) {
+          gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s)
+          while (1) { p = s
+            sub(/^[({] ?/, "", s); sub(/^[A-Za-z_][A-Za-z0-9_]*=[^ ]* /, "", s); sub(/^(nohup|exec|time|env) /, "", s)
+            if (s == p) break }
+          return s }
+        FILENAME == "-" { if (!here) cmd = cmd "\n" $0; if ($0 ~ /<</) here = 1; next }
+        /^[ \t]*-[ \t]*(공용 실행|Shared run)[^:]*:/ {
+          s = $0; sub(/^[^:]*:/, "", s); if (s ~ /\{/) next
+          while (match(s, /`[^`]+`/)) { d = norm(substr(s, RSTART + 1, RLENGTH - 2)); s = substr(s, RSTART + RLENGTH)
+            if (d ~ /^[A-Za-z.\/]/ && d !~ /^(https?:|localhost|[0-9])/) decl[++n] = d } }
+        END {
+          if (!n) exit 0
+          gsub(/&&|\|\||;|\||&/, "\n", cmd); k = split(cmd, seg, "\n")
+          for (i = 1; i <= k; i++) { g = norm(seg[i]); if (g == "") continue
+            for (j = 1; j <= n; j++) if (g == decl[j] || (decl[j] ~ / / && index(g, decl[j] " ") == 1)) { print decl[j]; exit 0 } } }' - "${ppa[@]}" 2>/dev/null) || return 0
+  [ -n "$r" ] || return 0
+  _deleg_bounce shared || return 0
+  printf '⏸ There is one shared run: this command is `%s`, declared on the plan.md "Shared run" line — building, starting and stopping are done only once, by the main session.\n' "$r" >&2
+  printf 'Use the address written on the "Shared run" line of `dev/active/<work>/plan.md` as it is. If it is not up, or the source changed and needs a rebuild, do not do it yourself — report that and let the main session do it once (if each starts its own, the same preparation repeats once per agent, and the stop command kills someone else'"'"'s server).\n' >&2
+  printf 'If your own instance is really needed because the test changes global state (clock, production data), running it again after about %s seconds is allowed — then use a different port and your own DB, and stop only your own.\n' "$_DELEG_WINDOW" >&2
+  exit 2
+}
 _kg_run() {
+  _prd_first_gate
+  _delegation_gate
+  _shared_run_gate
   if [ "$TOOL_NAME" = "Write" ] && [ -n "$FILE_PATH" ] && [ ! -e "$FILE_PATH" ]; then
     _knowledge_gate "$(_gate_rel "$FILE_PATH" "$ORANGEKIT_ROOT")" 1
     _kg_flush
@@ -376,7 +618,7 @@ _kg_run() {
   # command with none of the three has no target, and the ~10 processes of the extraction are skipped
   case "$F_CMD" in *'>'*|*tee*|*sed*) ;; *) return 0 ;; esac
   if [ "$TOOL_NAME" = "Bash" ] && [ -n "$ORANGEKIT_ROOT" ]; then
-    local _gcwd _gcmd _gt _gabs _gbase
+    local _gcwd _gcmd _gt _gabs _gbase _pfa _pfr
     # cwd in the same form as ORANGEKIT_ROOT — on Windows it arrives as C:\… and a target under it never matched the root (S1)
     orangekit_slashes_v _gcwd "$F_CWD"; _gcmd=$F_CMD
     while IFS= read -r _gt; do
@@ -387,6 +629,7 @@ _kg_run() {
         *) _cd_base_v _gbase "${_gcmd%%"$_gt"*}" "${_gcwd:-$ORANGEKIT_ROOT}" || continue
            _norm_v _gabs "$_gbase/${_gt#./}" ;;
       esac
+      _norm_v _pfa "$_gabs"; _pfr=$(_gate_rel "$_pfa"); [ -z "$_pfr" ] || _prd_first_gate "$_pfr"   # a Bash write shaped like an analysis note gets the same judgement
       if [ -e "$_gabs" ]; then _knowledge_gate "$(_gate_rel "$_gabs")" 0; else _knowledge_gate "$(_gate_rel "$_gabs")" 1; fi
     done < <(_bash_targets "$_gcmd")
     _kg_flush

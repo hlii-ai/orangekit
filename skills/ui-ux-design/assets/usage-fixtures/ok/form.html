@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Name</title>
+<style>body{font:16px sans-serif;padding:16px}input,button{font-size:16px;min-height:44px}</style>
+<h1>Enter name</h1>
+<label>Name <input id="n" name="n"></label> <a href="detail.html">Next</a>
+<script>
+const n=document.getElementById('n');
+n.addEventListener('input',()=>sessionStorage.setItem('n',n.value));
+addEventListener('pageshow',()=>{n.value=sessionStorage.getItem('n')||n.value;});
+</script>

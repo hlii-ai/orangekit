@@ -1,0 +1,53 @@
+# Real runtime · usage test
+
+This widens the render proof of Step 6 to **the browser engine and the flow the user actually uses**. A parts · screens check on desktop Chromium does not do what iOS does with input zoom · the bottom bar · the safe area,
+and even when every screen is fine on its own, using them in sequence turns up places where it gets stuck. The script makes the verdict, and the harness's share goes as far as the test inside this team (the browser) — a person trying out the result themselves is the person's share, so at the end it asks once in which environment they will look (`/completion-review`).
+
+## 1. Target platform runtime — `ui-probe.sh --platform`
+
+| Target | Runtime | How it is decided |
+| --- | --- | --- |
+| Mobile web (iPhone) | **WebKit + iPhone device description** (390 wide) | `--platform ios` · an iOS · iPhone cue in the PRD, or "mobile" on the `Target platform` line |
+| Android | Chromium + Pixel device description (390 wide) | `--platform android` · when the PRD has only an Android cue |
+| Desktop | Chromium · no device description (1280 wide) | `--platform desktop` · a PRD with no mobile cue |
+
+If the PRD has a `Target platform: <value>` line (Korean `대상 플랫폼:` is read too), that line beats the body cues. Words are read at boundaries (the `ios` in scenarios is not iOS) · Safari exists on desktop too, so it is not a cue (iPhone · iOS are the cues) ·
+if the line declares several platforms, **all** are tested (`ui-probe.sh --print-platforms` → `ios android`). A product used as web on mobile is measured on both the desktop and the mobile viewport.
+If webkit is missing, one automatic install is attempted. If it is still missing, an explicit `--platform ios` is exit 2 "unverified: no webkit + the install command", and auto falls back to Chromium + the iPhone device description
+and leaves "unverified" in the memo of the summary line (iOS Safari's own behaviour is not judged by that result). `--devices fake` (a fake camera · location) is Chromium-only — measure camera · location screens separately with `--platform android`.
+
+## 2. Usage test — `usage-test.sh`
+
+```bash
+bash ${CLAUDE_SKILL_DIR}/scripts/usage-test.sh --scaffold --prd dev/docs/prd > dev/active/<task>/usage-flows.json     # a skeleton from the PRD
+# the model fills in the TODO slots (selectors · values · happy-path steps) — while any remain, it does not run
+bash ${CLAUDE_SKILL_DIR}/scripts/usage-test.sh --flows dev/active/<task>/usage-flows.json --base http://localhost:3000 --report dev/active/<task>/usage-test-report.md
+```
+
+**The PRD decides the scope.** The skeleton makes one flow per "Screen" cell of §3.1, and a mistake-path slot (`wrong` · `fix`, `"field":"F-…"`) per input field of §3.4 (an F- whose input-form cell is not empty).
+Write the PRD ids (FR · F-) in a flow's `covers` — an id that is in no flow's `covers` and not in the top-level `excluded` (`{"id","reason"}` · **a reason is required**), and an input field that no `wrong`/`fix` points at, are "not covered" and this run is exit 1.
+If there is no PRD (§3.1 · §3.4 tables), it is skipped as undecidable (not a defect).
+
+Mistake paths are derived from the behavior-contract "interaction quality baseline" and the shared-function catalog (wrong value · fixing for phone · email · PIN, back for a stacked screen, pressing twice when there is a submit, re-login when there is a login, denial when there is a device permission).
+
+| Mistake path `{"mistake":…}` | Arguments | What is taken as failure |
+| --- | --- | --- |
+| `wrong` | `field` · `target` · `value` · `submit` (blur if absent) · `expect` (error text) · `advances` | **no visible error text** (aria-invalid · a red border · the browser's default validation alone are not enough) · the screen advances · the typed value is erased · the submit is disabled with no reason |
+| `fix` | `field` · `target` (selectors of several cells for a code) · `value` · `times` · `formatted` | cannot be erased with Backspace · cannot be entered again after erasing (a PIN cannot be corrected) |
+| `back` | `via` (button·history) · `restore` · `preserve` | the screen does not change · it is not the previous screen · a blank screen · with `preserve`, the input of the **previous screen** returned to (and of this screen after going forward) disappears |
+| `leave` | `target` · `value` · `to` · `preserve` | a different screen after leaving and returning · a blank screen · the input is lost |
+| `reload` | `expect` | a blank screen · a different screen · a dead-end screen after reload |
+| `offline` | `trigger` · `waitMs` | pressing offline gives no response · an error page · no way to try again |
+| `double` | `target` | pressing twice sends the same change request (POST·PUT·PATCH·DELETE) 2 or more times |
+| `deny` | `trigger` · `expect` | permission not granted and no notice · no control left (it runs in a context with no permission given) |
+| `relogin` | `expect` · `steps` · `expectAfter` | clearing the session does not go to login · logging in again does not come back |
+
+**Dead-end states** are measured at each `{"screen":"name"}` marker: `no-controls` · `only-disabled` (the only controls left are disabled with no reason) · `no-way-back` (not a top level, and no back · close · navigation).
+An **intended** dead-end screen such as done · an error terminus is waived with `deadEndOk: "reason"`, and to switch the screen sweep off use `"sweep": false` — both leave a **count** in the summary line so the exit gate shows it in a notice (it does not block · it is a place to read whether the reason is right).
+If each screen's URL can be opened directly, the ui-probe sweep (I1~I11) is run for the same platform (a screen that could not run is "sweep not run" — not a pass).
+When the flow ends, one screen sheet (`contact.png`) is made — the input by which the model, when evaluating, looks at "where a first-time user would get stuck or confused" (the gate does not enforce it).
+**Fix a defect in the same run and re-test with the same command** (the new line becomes the latest). If the same flow fails for the same reason twice, stop retrying and classify the cause (product · flow definition · environment) — if the flow definition is wrong, fix the definition, not the verdict.
+
+**The evidence is tied to the current flow file.** The `usage-test.log` summary line (14 cells):
+`ts|flow id|pass or fail|screen count|dead-end count|mistake paths failed/total|runtime error count|platform:engine|unverified memo|flow file hash|dead-end waiver count|sweep-off screen count|not-covered count|PRD exclusion count`.
+For each (flow, declared platform), the exit gate accepts only the latest line **whose hash equals the current flow file** — if you changed the flow you must run it again, if the PRD declared iOS and there are only desktop lines it does not accept, and with not-covered > 0 it blocks.

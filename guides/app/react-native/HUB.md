@@ -271,6 +271,8 @@ export default function TasksScreen() {
 | One screen from start to finish (detail · create · 404 · online/offline mutations · field errors) | `resources/complete-example.md` |
 | QueryClient wiring · idempotency keys · offline mutation queue | `resources/data-and-offline.md` |
 | Storing tokens · which store holds what · what to clear on sign-out | `resources/secure-storage.md` |
+| Phone number · email · name · birthdate · address · picker · password · PIN/OTP input components (catalog `guides/catalog/` items as components + tests) | `resources/common-fields.md` |
+| Back header · exit confirmation · sheet close · tab bar · notification · login · camera · location shared components | `resources/common-ui.md` |
 | Runtime permissions · location · camera · push token issuance | `resources/permissions-and-devices.md` |
 | WebView origin validation · navigation limits · injected scripts | `resources/webview.md` |
 | Environment values (`EXPO_PUBLIC_*`) · tsconfig aliases · jest config · screen test harness | `resources/config-and-testing.md` |

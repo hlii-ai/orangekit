@@ -16,6 +16,11 @@ ORANGEKIT_COMMON_LOADED=1
 
 set -Eeuo pipefail
 
+# Hooks handle text as **bytes** — transcripts and files contain truncated UTF-8. When the locale is UTF-8, awk's tolower and
+# regexes stop on those bytes with "illegal byte sequence" and the hook ends with exit 2 instead of a verdict (2026-12 macOS 27: default LANG=C.UTF-8).
+# Korean comparisons still match as byte equality. Korean text that is printed goes out as bytes unchanged.
+export LC_ALL=C
+
 # ── Windows (Git Bash · MSYS · Cygwin) ───────────────────────────────
 # winget installs jq into its package directory and only new shells see the PATH change, so a just-installed jq
 # stayed invisible to every hook until Claude Code restarted. Look there before treating jq as missing
@@ -134,7 +139,10 @@ orangekit_count_lines() {
 # silently ignored — the reason v2's stop-guard never blocked even once.
 #
 #   SessionStart / UserPromptSubmit : plain stdout becomes the context as-is
-#   PreCompact / SessionEnd / Stop  : additionalContext (JSON) required
+#   PreCompact  : plain stdout becomes the **summary instructions** (10,000-character limit). additionalContext is not in this event's supported list
+#   SessionEnd  : output is discarded — whatever should be kept, the caller writes to a file (default budget 1.5 seconds; a plugin hook's timeout cannot raise it)
+#   Stop        : additionalContext (JSON)
+#   (checked against the official hooks docs 2026-12-11 — docs/platform-contract.md section 5. It used to emit JSON for PreCompact and SessionEnd too: that reached nowhere)
 #   Stop        : block = decision:"block"+reason (sends the model back). continue:false ends the session — never use it to block
 #   PreToolUse                      : hookSpecificOutput supported
 #
@@ -148,7 +156,13 @@ orangekit_emit_context() {
       # Only these three events take plain stdout as context
       printf '%s\n' "$text"
       ;;
-    PreCompact|SessionEnd|Stop|SubagentStop|PostToolUse|PostToolBatch)
+    PreCompact)
+      printf '%s\n' "$text"   # summary instructions — emitting JSON would turn the instructions into a JSON string
+      ;;
+    SessionEnd)
+      :                       # an event whose output is discarded — emit nothing
+      ;;
+    Stop|SubagentStop|PostToolUse|PostToolBatch)
       if command -v jq >/dev/null 2>&1; then
         jq -n --arg c "$text" '{additionalContext: $c}'
       else

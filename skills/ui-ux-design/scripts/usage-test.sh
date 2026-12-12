@@ -1,0 +1,477 @@
+#!/bin/bash
+# skills/ui-ux-design/scripts/usage-test.sh — usage test (per flow)
+#
+# For each user flow of the PRD (the §3.1 screens · flows · `.nav` rows), **uses the real app from start to end** like a user: happy path + mistake path.
+# Even when the part · screen level checks (ui-probe · tests) pass, using it in sequence turns up places where it gets stuck (a dead-end screen · a disabled control with no reason · no way back ·
+# a wrong value that cannot be corrected · pressing twice saves twice) — the machine finds them before a person has to by hand.
+# Every verdict is made by the script. There is no model in this script — the one screen sheet made per flow (contact.png) is an input the model looks at when evaluating (the exit gate does not enforce it).
+# **How far to test is also extracted from the PRD by the script** (`--prd`): for each FR in §3.1 · each input field (F-) in §3.4, it makes you write in `covers` which flow covers it, and what is not covered is blocked as "not covered".
+# The model fills in only selectors and values — the skeleton is made from the PRD by `--scaffold`.
+#
+#   usage-test.sh --flows <flows.json> --base <URL> [options]
+#   usage-test.sh --scaffold --prd <PRD file|directory>     prints a flow skeleton (JSON) from the PRD — one flow per screen (the "Screen" column of §3.1), a mistake-path slot (wrong · fix) per input field (F-)
+#   usage-test.sh --coverage-only --flows <flows.json> --prd <…>   judges only coverage, without a browser (exit 0 · 1)
+#
+#   --flows <JSON>      the flow definition ("Flow file" below). Required
+#   --base <URL>        the app address (http(s):// or file://). A flow's `go` is a path relative to this address. Required
+#   --platform <ios|android|desktop|auto>  same rules as ui-probe (used on the target platform runtime). Default auto — decided by `ui-probe.sh --print-platform`
+#   --out <directory>   screenshots · report. Default <state dir>/usage-test/<time>/ (only the latest 5 runs are kept)
+#   --report <file>     where the usage test report (markdown) goes. Default <out>/usage-report.md — to put it at dev/active/<task>/usage-test-report.md as completion evidence, give it here
+#   --state <JSON>      Playwright storageState (start in a logged-in state)
+#   --ignore <regex>    excluded from console · request failures
+#   --allow-status <code[:path-prefix],…>  an intended response declared by the contract (e.g. 401 · 404:/api/) is not counted as a failed request
+#   --no-sweep          do not run the ui-probe sweep (I1~I11) for each screen (by default it runs — only for screens whose URL can be opened directly). The number of screens switched off is left in the summary line
+#   --prd <path>        the PRD that is the basis of coverage (a file or a directory). Default: <project>/dev/docs/prd if it exists. If there is none, or no §3.1 · §3.4 table, it is undecidable — it says so and skips (not a defect)
+#   --timeout <seconds> the wait for one step. Default 8
+#   --json              the result JSON instead of a report
+#   --self-test
+#
+# Flow file — `{"flows":[{"id","name","covers":["FR-001","F-phone"],"steps":[…]}],"excluded":[{"id":"FR-004","reason":"…"}]}`.
+#   covers = the PRD ids this flow really passes through (the FR of §3.1 — a suffix like `FR-001.nav` is dropped and counted as FR-001 · the F- of §3.4). An id not done goes in the top-level excluded **with a reason** (an entry with no reason is not accepted).
+#   An input field (F-, one whose input-form cell is not empty) must have one `wrong` or `fix` step that points at that field with `"field":"F-…"`.
+#   forward steps:     {"go":"path"} {"click":"selector | text=phrase"} {"fill":"selector","value":".."} {"type":"selector","value":".."} {"press":"Enter"}
+#                      {"select":"selector","value":".."} {"check":"selector"} {"wait":"selector"} {"waitMs":300} {"expect":{"url":..,"text":..,"selector":..,"absent":..,"value":{"target":..,"equals":..}}}
+#   screen marker:     {"screen":"name","root":true|false,"sweep":false,"deadEndOk":"reason"} — measures the dead-end state at this spot and leaves a screenshot.
+#                      root = a top level that need not have a way back (the first screen · a tab root). The first screen is root by default. deadEndOk is the reason for an intended dead-end screen (done · an error terminus) — it is left in the report as a waiver
+#   mistake path:      {"mistake":"back|reload|offline|double|wrong|fix|leave|deny|relogin", "field":"F-…"(the input field this mistake path tests), …} — a wrong value (wrong) · fixing a typo (fix) · back (back) · leaving midway and returning (leave) ·
+#                      re-login (relogin) · permission denied (deny) · offline (offline) · pressing twice (double). Arguments are in SKILL.md "Usage test". Derived from behavior-contract "interaction quality baseline"
+#
+# Verdict (one flow): pass = 0 dead-end screens · 0 failed mistake paths · 0 failed steps · 0 console error/exception/failed request · 0 screen-sweep (ui-probe) defects · ≥1 screen.
+#       fail = any of those. A flow with 0 mistake paths is pass but the mistake-path cell of the summary line is `0/0` (H5 only reports it).
+# Coverage (PRD basis): a required PRD id that is in no flow's covers and not in excluded · an input field with no mistake-path slot is "not covered" — this run is exit 1 and the not-covered cell of the summary line is that count. A skeleton with values still starting with `TODO` is not run.
+# Platform: auto (default) runs once per platform the PRD declares (`ui-probe.sh --print-platforms` — "iOS and Android" is both). Desktop is 1280x800, ios · android are a device description + 390x844.
+# Undecidable: if node · jq · playwright (or webkit) is missing, or the flow file is missing, or there are 0 flows, exit 2 — "unverified: reason + install command" and no summary line is left (not folded into a pass).
+#
+# Summary line (tallied by the H5 exit gate) — `<state dir>/usage-test.log`, one line per (flow · platform), `|` 14 cells (10~14 are appended cells — an old reader reads only the first 9):
+#     ISO8601(UTC)|flow id|pass or fail|screen count|dead-end count|mistake paths failed/total|runtime error count|platform:engine|unverified memo (- if none)|flow file hash|dead-end waiver count|sweep-off screen count|not-covered count|PRD exclusion count
+#   hash = the first cell of `cksum` (the content of the flow file) — the gate accepts only the line whose hash equals the current flow file's (if you change the flow, you must run it again).
+#   The **latest** line for the same flow id · platform is its result. Fix it and run again with the same command and the new line becomes the latest.
+#
+# Exit codes: 0 = every flow passes · 1 = defects · 2 = undecidable (tool missing · input error)
+set -uo pipefail   # no -e: every check runs to the end and a full report is given
+
+FAIL=0; WARN=0; PASS=0
+C_R=$'\033[31m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_D=$'\033[2m'; C_0=$'\033[0m'
+[ -t 1 ] || { C_R=""; C_G=""; C_Y=""; C_D=""; C_0=""; }
+ok()   { PASS=$((PASS+1)); printf "  ${C_G}✓${C_0} %s\n" "$1"; return 0; }
+detail() { [ -n "${1:-}" ] || return 0; printf '%s\n' "$1" | sed "s/^/      ${C_D}/;s/\$/${C_0}/"; return 0; }
+bad()  { FAIL=$((FAIL+1)); printf "  ${C_R}✗${C_0} %s\n" "$1"; detail "${2:-}"; return 0; }
+warn() { WARN=$((WARN+1)); printf "  ${C_Y}!${C_0} %s\n" "$1"; detail "${2:-}"; return 0; }
+skip() { printf "  ${C_D}–${C_0} %s\n" "$1"; detail "${2:-}"; return 0; }
+sec()  { printf "\n${C_D}── %s ─────────────────────────────${C_0}\n" "$1"; return 0; }
+num()  { local v; v=$(printf '%s' "${1:-}" | tr -d '[:space:]'); case "$v" in ''|*[!0-9]*) printf '0';; *) printf '%s' "$v";; esac; }
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Windows counting (Python resolution · CRLF removal) — the canonical source is <plugin>/scripts/lib/win-compat.sh
+_okc="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." 2>/dev/null && pwd)/scripts/lib/win-compat.sh"; [ -f "$_okc" ] && . "$_okc"; unset _okc
+SELF_ABS="$HERE/$(basename "${BASH_SOURCE[0]}")"
+RUNNER="$HERE/usage-test.browser.mjs"
+PROBE="$HERE/ui-probe.sh"
+STATE_DIR="${ORANGEKIT_STATE_DIR:-${CLAUDE_PROJECT_DIR:-$PWD}/.claude/.orangekit}"
+TOOLS_DIR="$STATE_DIR/tools"
+LOG="$STATE_DIR/usage-test.log"
+
+FLOWS=""; BASE=""; PLATFORM_OPT=""; OUT=""; REPORT=""; STATE=""; IGNORE=""; ALLOW=""; SWEEP=1; TIMEOUT=8; JSON_ONLY=0; MODE=run; PRD_OPT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --flows) FLOWS="${2:-}"; shift 2 || exit 2 ;;
+    --base) BASE="${2:-}"; shift 2 || exit 2 ;;
+    --platform) PLATFORM_OPT="${2:-}"; shift 2 || exit 2 ;;
+    --out) OUT="${2:-}"; shift 2 || exit 2 ;;
+    --report) REPORT="${2:-}"; shift 2 || exit 2 ;;
+    --state) STATE="${2:-}"; shift 2 || exit 2 ;;
+    --ignore) IGNORE="${2:-}"; shift 2 || exit 2 ;;
+    --allow-status) ALLOW="${2:-}"; shift 2 || exit 2 ;;
+    --no-sweep) SWEEP=0; shift ;;
+    --timeout) TIMEOUT=$(num "${2:-8}"); shift 2 || exit 2 ;;
+    --json) JSON_ONLY=1; shift ;;
+    --prd) PRD_OPT="${2:-}"; shift 2 || exit 2 ;;
+    --scaffold) MODE=scaffold; shift ;;
+    --coverage-only) MODE=coverage; shift ;;
+    --self-test) MODE=selftest; shift ;;
+    -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d' | sed -E 's/^#[[:space:]]?//'; exit 0 ;;
+    *) printf "unknown option: %s (see --help)\n" "$1" >&2; exit 2 ;;
+  esac
+done
+
+undecidable() {   # $1 reason $2 path (install command etc.) — unverified (neither a pass nor a defect)
+  printf 'undecidable — %s\n' "$1" >&2
+  [ -n "${2:-}" ] && printf 'unverified: %s\n' "$2" >&2
+  exit 2
+}
+
+# ── Extract the test scope from the PRD (the basis of coverage) ─────────────────────────────
+# PRD file list — --prd (file | directory) · default <project>/dev/docs/prd. Empty output if there is none (undecidable)
+prd_list() {
+  local p="$PRD_OPT"
+  [ -n "$p" ] || { p="${CLAUDE_PROJECT_DIR:-$PWD}/dev/docs/prd"; [ -d "$p" ] || return 0; }
+  if [ -d "$p" ]; then find "$p" -name '*.md' -type f 2>/dev/null | grep -v '/input-text/' | sort
+  elif [ -f "$p" ]; then printf '%s\n' "$p"; fi
+  return 0
+}
+# TSV: `SCR<TAB>screen<TAB>FR id (suffix dropped)` · `FLD<TAB>F- id<TAB>input or not (1|0)<TAB>screens that use it`. §3.1 · §3.4 are the same numbers in an English document too. Read as bytes (LC_ALL=C)
+prd_extract() {   # no stdin — the files of prd_list
+  local f
+  prd_list | while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    LC_ALL=C awk -F'|' '
+      function strip(x) { gsub(/[`*[:space:]]/, "", x); return x }
+      function trim(x) { gsub(/^[[:space:]]+/, "", x); gsub(/[[:space:]]+$/, "", x); return x }
+      /^#+[[:space:]]/ { match($0, /^#+/); lv = RLENGTH
+        if ($0 ~ /^#+[[:space:]]+\**3\.1([[:space:].*]|$)/) { sec = 1; sl = lv }
+        else if ($0 ~ /^#+[[:space:]]+\**3\.4([[:space:].*]|$)/) { sec = 4; sl = lv }
+        else if (sec && lv <= sl) sec = 0
+        next }
+      sec == 1 && /^\|/ { id = strip($2); sc = trim($3)
+        if (id !~ /^[A-Za-z]+([-_][A-Za-z0-9]+)+(\.[A-Za-z]+)?$/ || id ~ /^(ID|id)$/) next
+        sub(/\.[A-Za-z]+$/, "", id); if (sc == "") sc = "-"
+        printf "SCR\t%s\t%s\n", sc, id; next }
+      sec == 4 && /^\|/ { id = strip($2)
+        if (id !~ /^F-[A-Za-z0-9]+(-[A-Za-z0-9]+)*$/) next
+        form = tolower(trim($4)); inp = 1
+        if (form == "" || form ~ /^(-|—|없음|해당 없음|해당없음|읽기 ?전용|표시만|표시 전용|none|n\/a|read-?only|display only)/) inp = 0
+        printf "FLD\t%s\t%d\t%s\n", id, inp, trim($(NF - 1)) }' "$f" 2>/dev/null
+  done
+  return 0
+}
+
+# Skeleton — one flow per PRD screen (the "Screen" column of §3.1). An input field (F-) is attached to the flow whose name appears in its "Screens" cell, and to the first flow if none matches.
+# The places the model fills in are values starting with `TODO` — while any remain, this script does not run.
+scaffold() {
+  local tsv; tsv=$(mktemp)
+  prd_extract > "$tsv"
+  if [ ! -s "$tsv" ]; then rm -f "$tsv"; undecidable "no §3.1 screen rows or §3.4 input fields were found in the PRD — a skeleton cannot be made" "give --prd <PRD file|directory> a PRD that has the §3.1 · §3.4 tables"; fi
+  jq -nr --rawfile t "$tsv" --arg prd "${PRD_OPT:-dev/docs/prd}" '
+    ($t | split("\n") | map(select(length > 0) | split("\t"))) as $r
+    | ([$r[] | select(.[0] == "SCR")]) as $scr
+    | ([$r[] | select(.[0] == "FLD")]) as $fld
+    | (reduce $scr[] as $x ([]; if index($x[1]) then . else . + [$x[1]] end)) as $names
+    | (if ($names | length) == 0 then ["fields"] else $names end) as $groups
+    | def idsOf($n): [$scr[] | select(.[1] == $n) | .[2]] | reduce .[] as $i ([]; if index($i) then . else . + [$i] end);
+      def gidx($s): ([range(0; $groups | length) as $i | select(($s | ascii_downcase) as $a | ($groups[$i] | ascii_downcase) as $b | ($a | length) > 0 and ($b | length) > 0 and (($a | contains($b)) or ($b | contains($a)))) | $i] | first) // 0;
+      {prd: $prd, excluded: [],
+       flows: [range(0; $groups | length) as $i
+         | $groups[$i] as $n
+         | ([$fld[] | select(gidx(.[3]) == $i)]) as $fs
+         | {id: ((idsOf($n)[0] // ("FLOW-" + ($i + 1 | tostring))) + (if ([range(0; $i) as $j | idsOf($groups[$j])[0]] | index(idsOf($n)[0])) != null then "-" + ($i + 1 | tostring) else "" end)),
+            name: $n,
+            covers: (idsOf($n) + [$fs[] | .[1]]),
+            steps: ([{go: "TODO: the path of this screen"}, {screen: $n, root: ($i == 0)}]
+              + [$fs[] | select(.[2] == "1") | .[1] as $f |
+                  {mistake: "wrong", field: $f, target: "TODO: input selector", value: "TODO: a wrong value", submit: "TODO: selector of the submit action"},
+                  {mistake: "fix", field: $f, target: "TODO: input selector", value: "TODO: a right value"}]
+              + [{"_todo": "TODO: put in the happy-path steps through this screen (fill · click · expect …) and delete this line"}])}]}
+    | "{\"prd\":\(.prd | tojson),\n\"excluded\":[],\n\"flows\":[\n" + ([.flows[] | "{\"id\":\(.id | tojson),\"name\":\(.name | tojson),\"covers\":\(.covers | tojson),\"steps\":[\n  " + ([.steps[] | tojson] | join(",\n  ")) + "]}"] | join(",\n")) + "]}"'
+  local rc=$?; rm -f "$tsv"; return "$rc"
+}
+
+# Coverage verdict (no browser). Globals: COV_STATE(skip|ok|fail) · COV_NOTE · COV_UNCOV(not-covered count) · COV_EXC(excluded item count) · COV_LINES(details) · COV_TODO(TODO slot count)
+coverage_check() {
+  COV_STATE=skip; COV_NOTE=""; COV_UNCOV=0; COV_EXC=0; COV_LINES=""; COV_TODO=0; REPORT_N=0
+  local tsv res; tsv=$(mktemp)
+  COV_TODO=$(num "$(jq -r '[.. | strings | select(startswith("TODO"))] | length' "$FLOWS" 2>/dev/null)")
+  COV_EXC=$(num "$(jq -r '[(.excluded // [])[] | select(((.reason // "") | tostring | gsub("[[:space:]]"; "")) != "")] | length' "$FLOWS" 2>/dev/null)")
+  prd_extract > "$tsv"
+  if [ ! -s "$tsv" ]; then
+    COV_NOTE="no PRD (§3.1 screen rows · §3.4 input fields) was found, so coverage was not judged (undecidable — not a defect). Give a PRD with --prd and it is judged"
+    rm -f "$tsv"; return 0
+  fi
+  res=$(jq -r --rawfile t "$tsv" '
+    def norm: tostring | ascii_downcase | gsub("_"; "-") | gsub("\\.[a-z]+$"; "");
+    def uniqo: reduce .[] as $x ([]; if any(.[]; .n == $x.n) then . else . + [$x] end);
+    ($t | split("\n") | map(select(length > 0) | split("\t"))) as $r
+    | ([$r[] | select(.[0] == "SCR") | {o: (.[2] | sub("\\.[A-Za-z]+$"; "")), n: (.[2] | norm)}] | uniqo) as $fr
+    | ([$r[] | select(.[0] == "FLD") | {o: .[1], n: (.[1] | norm)}] | uniqo) as $fx
+    | ([.flows[]? | (.covers // [])[]? | norm]) as $cov
+    | ([(.excluded // [])[]? | select(((.reason // "") | tostring | gsub("[[:space:]]"; "")) != "") | .id | norm]) as $exc
+    | ([.flows[]? | .steps[]? | select(.mistake == "wrong" or .mistake == "fix") | .field? // empty | norm]) as $mf
+    | ([$r[] | select(.[0] == "FLD" and .[2] == "1") | {o: .[1], n: (.[1] | norm)}] | uniqo) as $inp
+    | (($fr + $fx)[] | select(.n as $k | ($cov + $exc) | index($k) | not) | "UNCOV\t" + .o),
+      ($inp[] | select(.n as $k | ($mf + $exc) | index($k) | not) | "NOMISTAKE\t" + .o)' "$FLOWS" 2>/dev/null)
+  rm -f "$tsv"
+  COV_LINES=$(printf '%s\n' "$res" | grep -E '^(UNCOV|NOMISTAKE)' | awk -F'\t' '$1=="UNCOV"{u=u" "$2} $1=="NOMISTAKE"{m=m" "$2} END{ if(u!="") print "not covered — PRD ids in no flow covers and not in excluded:" u; if(m!="") print "not covered — input fields with no mistake path (wrong · fix) pointing at them by field:" m }')
+  COV_UNCOV=$(num "$(printf '%s\n' "$res" | grep -cE '^(UNCOV|NOMISTAKE)')")
+  if [ "$COV_UNCOV" -gt 0 ]; then COV_STATE=fail; else COV_STATE=ok; fi
+  return 0
+}
+cov_print() {
+  sec "PRD coverage"
+  case "$COV_STATE" in
+    skip) skip "$COV_NOTE" ;;
+    ok) ok "every FR · input field of the PRD is covered by a flow (${COV_EXC} excluded — the reasons are the excluded of the flow file)" ;;
+    fail) bad "not covered ${COV_UNCOV} — the flows do not pass through everything the PRD says" "$COV_LINES
+skeleton: usage-test.sh --scaffold --prd <PRD>. What is really not done goes in the top-level excluded of the flow file as {\"id\":…, \"reason\":…} (${COV_EXC} excluded are left in the summary line)" ;;
+  esac
+  [ "$COV_TODO" -gt 0 ] && bad "${COV_TODO} TODO slots remain — fill in the selectors · values of the skeleton and delete the _todo line"
+  return 0
+}
+
+# $1 flows file $2 base $3 out $4 platform $5 engine → RESULT(JSON)
+run_runner() {
+  local cfg
+  cfg=$(node -e '
+    const [flows,base,out,platform,engine,tools,state,ignore,allow,timeout]=process.argv.slice(1);
+    const f=JSON.parse(require("fs").readFileSync(flows,"utf8"));
+    const allowStatus=allow.split(",").map(s=>s.trim()).filter(Boolean).map(s=>{const i=s.indexOf(":");return {code:Number(i<0?s:s.slice(0,i)),prefix:i<0?null:s.slice(i+1).trim()||null};}).filter(a=>a.code>=100&&a.code<600);
+    process.stdout.write(JSON.stringify({flows:f.flows||[],base,out,platform:platform==="desktop"?null:platform,engine,toolsDir:tools,state:state||null,ignore:ignore||null,allowStatus,timeout:Number(timeout)}));
+  ' "$1" "$2" "$3" "$4" "$5" "$TOOLS_DIR" "$STATE" "$IGNORE" "$ALLOW" "$TIMEOUT") || return 2
+  RESULT=$(node "$RUNNER" "$cfg" 2>/dev/null); return $?
+}
+
+# The ui-probe sweep (I1~I11) per screen — only for screens whose URL can be opened directly. Output: flow<TAB>screen<TAB>defect count (-1 = could not run)<TAB>first defect
+sweep_screens() {   # $1 result JSON $2 platform
+  local j="$1" plat="$2" fl sc url
+  printf '%s' "$j" | jq -r '.flows[] | .id as $f | .screens[] | select(.sweep and .url != null) | [$f, .id, .url] | @tsv' | awk -F'\t' '!s[$3]++' | while IFS=$'\t' read -r fl sc url; do
+    case "$url" in ""|about:*|chrome-error:*) continue ;; esac
+    local pj prc=0 d extra
+    pj=$(bash "$PROBE" --url "$url" --platform "$plat" --viewport "$([ "$plat" = desktop ] && echo desktop || echo mobile)" --quality off --json ${STATE:+--state "$STATE"} ${IGNORE:+--ignore "$IGNORE"} ${ALLOW:+--allow-status "$ALLOW"} 2>/dev/null) || prc=$?
+    if [ "$prc" -eq 2 ] || ! <<<"$pj" grep -q '"undecidable":null'; then printf '%s\t%s\t-1\tsweep undecidable (ui-probe exit %s)\n' "$fl" "$sc" "$prc"; continue; fi
+    d=$(printf '%s' "$pj" | jq -r '[.runtime.consoleErrors,.runtime.pageErrors,.runtime.failedRequests,(.assets.brokenImages // []),(.assets.failedFonts // []),(.assets.wrongImages // []),(.interaction.defects // []),[(.interaction.sweep // [])[]|select(.level=="defect")]]|map(length)|add')
+    extra=$(printf '%s' "$pj" | jq -r '[(.interaction.sweep // [])[]|select(.level=="defect")|"\(.id) \(.name // "")"] + [(.interaction.defects // [])[]|"\(.kind) \(.name)"] | first // ""')
+    printf '%s\t%s\t%s\t%s\n' "$fl" "$sc" "$(num "$d")" "$extra"
+  done
+}
+
+USAGE_FAILED=0; COV_STATE=skip; COV_NOTE=""; COV_UNCOV=0; COV_EXC=0; COV_LINES=""; COV_TODO=0
+# Verdict + format + summary line. $1 result JSON $2 sweep TSV $3 platform:engine $4 unverified memo
+report() {
+  local j="$1" sw="$2" plat="$3" unv="$4" n i fid fname screens dead mf mt rt sf sd res why line md wv so fh hdr
+  md="$REPORT"
+  mkdir -p "$STATE_DIR" 2>/dev/null
+  hdr=$(printf '# Usage test report\n\n- Run: %s\n- Platform: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$plat"; [ -n "$unv" ] && printf -- '- **Unverified**: %s\n' "$unv"; printf '\n| Flow | Result | Screens | Dead ends | Mistake paths (failed/total) | Runtime errors | Sweep defects |\n| --- | --- | --- | --- | --- | --- | --- |\n')
+  if [ "$REPORT_N" -eq 0 ]; then printf '%s\n' "$hdr" > "$md" 2>/dev/null || md=/dev/null; else printf '\n%s\n' "$hdr" >> "$md" 2>/dev/null || md=/dev/null; fi
+  REPORT_N=$((REPORT_N+1))
+  n=$(num "$(printf '%s' "$j" | jq -r '.flows|length')")
+  fh=$(cksum < "$FLOWS" 2>/dev/null | awk '{ print $1 }')
+  for ((i=0;i<n;i++)); do
+    fid=$(printf '%s' "$j" | jq -r ".flows[$i].id"); fname=$(printf '%s' "$j" | jq -r ".flows[$i].name")
+    screens=$(num "$(printf '%s' "$j" | jq -r ".flows[$i].screens|length")")
+    dead=$(num "$(printf '%s' "$j" | jq -r "[.flows[$i].screens[]|select(.dead)]|length")")
+    mt=$(num "$(printf '%s' "$j" | jq -r ".flows[$i].mistakes|length")")
+    mf=$(num "$(printf '%s' "$j" | jq -r "[.flows[$i].mistakes[]|select(.ok|not)]|length")")
+    rt=$(num "$(printf '%s' "$j" | jq -r ".flows[$i].runtime|(.console+.page+.failed)|length")")
+    sf=$(printf '%s' "$j" | jq -r ".flows[$i].stepFail // empty")
+    sd=$(num "$(awk -F'\t' -v f="$fid" '$1==f && $3>0 {s+=$3} END{print s+0}' <<<"$sw")")
+    wv=$(num "$(printf '%s' "$j" | jq -r "[.flows[$i].screens[]|select(.waived)]|length")")   # dead-end waivers (deadEndOk)
+    if [ "$SWEEP" -eq 0 ]; then so=$screens; else so=$(num "$(printf '%s' "$j" | jq -r "[.flows[$i].screens[]|select(.sweep|not)]|length")"); fi   # screens with the sweep off
+    res=pass; why=""
+    [ "$screens" -ge 1 ] || { res=fail; why="there is no screen marker ({\"screen\":…}) at all — where it was tested is not proved"; }
+    { [ "$dead" -eq 0 ] && [ "$mf" -eq 0 ] && [ "$rt" -eq 0 ] && [ "$sd" -eq 0 ] && [ -z "$sf" ] && [ "$COV_UNCOV" -eq 0 ]; } || res=fail
+    sec "Flow $fid — $fname"
+    printf '  screens %s · dead ends %s · mistake paths failed %s/%s · runtime errors %s · sweep defects %s · dead-end waivers %s · sweep off %s\n' "$screens" "$dead" "$mf" "$mt" "$rt" "$sd" "$wv" "$so"
+    [ -n "$why" ] && bad "$why"
+    [ -n "$sf" ] && bad "the flow got stuck midway — step $(printf '%s' "$j" | jq -r ".flows[$i].stepFail.step") $(printf '%s' "$j" | jq -r ".flows[$i].stepFail.action")" "$(printf '%s' "$j" | jq -r ".flows[$i].stepFail.why")"
+    printf '%s' "$j" | jq -r ".flows[$i].screens[]|select(.dead)|\"\(.id)\t\(.dead.type)\t\(.dead.why)\t\(.url)\"" | while IFS=$'\t' read -r a b c d; do bad "dead-end screen \"${a}\" — $b" "$c  ($d)"; done
+    printf '%s' "$j" | jq -r ".flows[$i].screens[]|select(.waived)|\"\(.id)\t\(.waived.type)\t\(.waived.reason)\"" | while IFS=$'\t' read -r a b c; do skip "intended dead-end screen \"${a}\" ($b) — waiver reason: $c"; done
+    printf '%s' "$j" | jq -r ".flows[$i].mistakes[]|select(.ok|not)|\"\(.kind)\t\(.screen // \"-\")\t\(.why)\"" | while IFS=$'\t' read -r a b c; do bad "mistake path failed: $a (screen $b)" "$c"; done
+    printf '%s' "$j" | jq -r ".flows[$i].runtime|(.console[]|\"console error: \(.text)\"),(.page[]|\"uncaught exception: \(.text)\"),(.failed[]|\"failed request: \(.status) \(.url)\")" | head -6 | while IFS= read -r l; do bad "$l"; done
+    awk -F'\t' -v f="$fid" '$1==f && $3>0 {print $2"\t"$3"\t"$4}' <<<"$sw" | while IFS=$'\t' read -r a b c; do bad "screen \"${a}\" sweep defects ${b}" "$c"; done
+    awk -F'\t' -v f="$fid" '$1==f && $3<0 {print $2"\t"$4}' <<<"$sw" | while IFS=$'\t' read -r a c; do warn "screen \"${a}\" sweep not run — $c" "I1~I11 of this screen are unverified"; done
+    [ "$mt" -eq 0 ] && warn "there is no mistake path at all (0/0) — only the happy path was tested" "put mistake paths such as a wrong value · back · pressing twice into the flow"
+    [ "$res" = pass ] && ok "flow passed"
+    local contact; contact=$(printf '%s' "$j" | jq -r ".flows[$i].contact // empty"); [ -n "$contact" ] && printf '  screen sheet (input for the model to evaluate): %s\n' "$contact"
+    [ "$COV_UNCOV" -gt 0 ] && bad "not covered ${COV_UNCOV}, so this flow is not counted as a pass (\"PRD coverage\" above)"
+    line=$(printf '%s|%s|%s|%s|%s|%s/%s|%s|%s|%s|%s|%s|%s|%s|%s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$fid" "$res" "$screens" "$dead" "$mf" "$mt" "$rt" "$plat" "$(printf '%s' "${unv:--}" | tr '|\n' '  ')" "${fh:-0}" "$wv" "$so" "$COV_UNCOV" "$COV_EXC")
+    printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true
+    printf '| %s | %s | %s | %s | %s/%s | %s | %s |\n' "$fid" "$res" "$screens" "$dead" "$mf" "$mt" "$rt" "$sd" >> "$md"
+    [ "$res" = fail ] && USAGE_FAILED=$((USAGE_FAILED+1))
+  done
+  printf '\nThe summary line is left in %s (input of the H5 exit gate).\n' "$LOG" >> "$md"
+  return 0
+}
+
+run_self_test() {
+  local fx="$HERE/../assets/usage-fixtures"
+  printf "\n${C_D}usage-test self-test${C_0}\n"
+  sec "Fixtures"
+  if [ -f "$fx/flow-ok.json" ] && [ -f "$fx/flow-bad.json" ] && [ -d "$fx/ok" ] && [ -d "$fx/bad" ] && [ -f "$fx/prd/prd.md" ]; then ok "flow-ok.json · flow-bad.json · ok/ · bad/ · prd/"; else bad "usage-fixtures missing" "$fx"; return 1; fi
+  command -v jq >/dev/null 2>&1 || { skip "no jq — unverified" "install jq"; return 0; }
+
+  sec "Undecidable paths (exit 2 — not folded into a pass)"
+  local t rc ro; t=$(mktemp -d)
+  export CLAUDE_PROJECT_DIR="$t/proj"; mkdir -p "$CLAUDE_PROJECT_DIR"   # so this repository's PRD · settings do not mix into the self-test
+  rc=0; ro=$(bash "$SELF_ABS" --flows "$t/missing.json" --base file:///x 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] && ok "flow file missing → exit 2" || bad "the flow file is missing but exit $rc" "$ro"
+  printf '{"flows":[]}' > "$t/empty.json"; rc=0; ro=$(bash "$SELF_ABS" --flows "$t/empty.json" --base file:///x 2>&1) || rc=$?
+  if [ "$rc" -eq 2 ] && <<<"$ro" grep -q 'there are no flows at all'; then ok "0 flows → exit 2 (nothing was tested, so it is not reported as a pass)"; else bad "an empty flow set passed (exit $rc)" "$ro"; fi
+  rc=0; ro=$(ORANGEKIT_STATE_DIR="$t/s0" bash "$SELF_ABS" --flows "$t/empty.json" --base file:///x 2>&1) || rc=$?
+  [ ! -s "$t/s0/usage-test.log" ] && ok "an undecidable run leaves no summary line" || bad "it was undecidable but a summary line was left" "$(cat "$t/s0/usage-test.log")"
+
+  sec "PRD coverage (no browser — a planted omission must be blocked for the intended reason)"
+  local cj="$t/cov.json" cr
+  cr() { bash "$SELF_ABS" --coverage-only --flows "$1" --prd "$fx/prd" 2>&1; }   # $1 flow file → output (the exit code is $rc)
+  rc=0; ro=$(cr "$fx/flow-ok.json") || rc=$?
+  [ "$rc" -eq 0 ] && ok "a clean flow (every FR · F- in covers or excluded · wrong/fix for each input field) → exit 0" || bad "a clean flow came out as not covered (exit $rc)" "$ro"
+  jq 'del(.flows[0].covers[]|select(.=="FR-003"))' "$fx/flow-ok.json" > "$cj" 2>/dev/null
+  rc=0; ro=$(cr "$cj") || rc=$?
+  if [ "$rc" -eq 1 ] && <<<"$ro" grep -q 'not covered' && <<<"$ro" grep -q 'FR-003'; then ok "removing FR-003 from covers → exit 1 · \"not covered\" · FR-003 named"; else bad "the missing FR was not blocked (exit $rc)" "$ro"; fi
+  jq '.excluded=[{"id":"FR-004","reason":""}]' "$fx/flow-ok.json" > "$cj" 2>/dev/null
+  rc=0; ro=$(cr "$cj") || rc=$?
+  if [ "$rc" -eq 1 ] && <<<"$ro" grep -q 'FR-004'; then ok "an excluded with no reason is not accepted → FR-004 not covered"; else bad "an exclusion with no reason passed (exit $rc)" "$ro"; fi
+  jq '.excluded=[]' "$fx/flow-ok.json" > "$cj" 2>/dev/null
+  rc=0; ro=$(cr "$cj") || rc=$?
+  if [ "$rc" -eq 1 ] && <<<"$ro" grep -q 'FR-004'; then ok "emptying excluded leaves the PRD's FR-004.admin (the suffix is counted as FR-004) not covered"; else bad "a suffixed id was not counted as FR-004 (exit $rc)" "$ro"; fi
+  jq '(.flows[0].steps) |= map(select(.mistake != "wrong" and .mistake != "fix"))' "$fx/flow-ok.json" > "$cj" 2>/dev/null
+  rc=0; ro=$(cr "$cj") || rc=$?
+  if [ "$rc" -eq 1 ] && <<<"$ro" grep -q 'mistake path' && <<<"$ro" grep -q 'F-code'; then ok "deleting the wrong/fix of input field F-code → exit 1 · \"not covered\" (no mistake-path slot)"; else bad "an input field with no mistake path passed (exit $rc)" "$ro"; fi
+  jq '(.flows[0].steps[]|select(.mistake=="wrong")|.field) = "F-other"' "$fx/flow-ok.json" > "$cj" 2>/dev/null
+  rc=0; ro=$(cr "$cj") || rc=$?
+  [ "$rc" -eq 0 ] && ok "if fix points at the same field it passes even when wrong points at another field (one of wrong or fix is enough)" || bad "one of wrong · fix is there but it was blocked" "$ro"
+  printf '# A document with no table\n\nJust text.\n' > "$t/noprd.md"
+  rc=0; ro=$(bash "$SELF_ABS" --coverage-only --flows "$fx/flow-ok.json" --prd "$t/noprd.md" 2>&1) || rc=$?
+  if [ "$rc" -eq 0 ] && <<<"$ro" grep -q 'undecidable'; then ok "a PRD with no §3.1 · §3.4 table → skipped as undecidable (exit 0, a notice)"; else bad "a PRD with no table came out as a defect (exit $rc)" "$ro"; fi
+  rc=0; ro=$(bash "$SELF_ABS" --coverage-only --flows "$fx/flow-ok.json" 2>&1) || rc=$?
+  if [ "$rc" -eq 0 ] && <<<"$ro" grep -q 'undecidable'; then ok "no PRD (neither --prd nor the default path) → skipped as undecidable"; else bad "no PRD came out as a defect (exit $rc)" "$ro"; fi
+  bash "$SELF_ABS" --scaffold --prd "$fx/prd" > "$t/scaf.json" 2>/dev/null; rc=$?
+  if [ "$rc" -eq 0 ] && jq -e '(.flows|length)==4 and ([.flows[].covers[]]|sort)==["F-code","F-label","F-name","FR-001","FR-002","FR-003","FR-004"] and ([.flows[].steps[]|select(.mistake=="wrong" or .mistake=="fix")|.field]|sort)==["F-code","F-code","F-name","F-name"]' "$t/scaf.json" >/dev/null 2>&1; then ok "--scaffold: 4 screens → 4 flows · covers is every PRD id · wrong/fix slots only for the input fields (F-code · F-name) (F-label, display only, has none)"; else bad "the skeleton is off from the PRD (rc $rc)" "$(jq -c '[.flows[]|{id,covers}]' "$t/scaf.json" 2>&1 | head -c 300)"; fi
+  rc=0; ro=$(cr "$t/scaf.json") || rc=$?
+  if [ "$rc" -eq 1 ] && <<<"$ro" grep -q 'TODO'; then ok "an unfilled skeleton (TODO slots) → exit 1 (it does not run)"; else bad "a skeleton with TODO left passed (exit $rc)" "$ro"; fi
+
+  local port srv; port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])' 2>/dev/null)
+  [ -n "$port" ] || { skip "cannot start a static server (python3) — flow execution unverified"; rm -rf "$t"; return 0; }
+  (cd "$fx" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) & srv=$!
+  local up=0 k; for k in $(seq 1 30); do curl -fs "http://127.0.0.1:$port/flow-ok.json" >/dev/null 2>&1 && { up=1; break; }; sleep 0.2; done
+  [ "$up" -eq 1 ] || { skip "the static server did not come up — flow execution unverified"; kill "$srv" 2>/dev/null; rm -rf "$t"; return 0; }
+  local base="http://127.0.0.1:$port/" jo
+  rc=0; ro=$(ORANGEKIT_STATE_DIR="$t/st" bash "$SELF_ABS" --flows "$fx/flow-ok.json" --base "$base" --prd "$fx/prd" --platform desktop --allow-status 501:/api/ --no-sweep --json 2>/dev/null) || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    skip "flow execution proof unverified — playwright is unavailable" "npm i -D playwright && npx playwright install chromium then run again. It is unverified, not a silent pass."
+    kill "$srv" 2>/dev/null; rm -rf "$t"; return 0
+  fi
+
+  sec "Happy flow (flow-ok: input → detail → done · 5 mistake paths / name → next → back (input kept))"
+  if [ "$rc" -eq 0 ]; then ok "happy flow → exit 0"; else bad "the happy flow came out as a defect (exit $rc)" "$(printf '%s' "$ro" | jq -c '.flows[0]|{stepFail,dead:[.screens[]|select(.dead)|.dead],bad:[.mistakes[]|select(.ok|not)],rt:.runtime}' 2>/dev/null)"; fi
+  [ "$(printf '%s' "$ro" | jq -r '.flows[0].screens|length')" = 3 ] && ok "passed 3 screens (input · detail · done)" || bad "the screen count is not 3" "$(printf '%s' "$ro" | jq -c '[.flows[0].screens[].id]')"
+  [ "$(printf '%s' "$ro" | jq -r '[.flows[0].mistakes[].kind]|join(",")')" = "wrong,fix,double,back,reload" ] && ok "ran 5 mistake paths (a wrong value · fixing · pressing twice · back · reload)" || bad "the list of mistake paths run is off" "$(printf '%s' "$ro" | jq -c '[.flows[0].mistakes[]|{kind,ok,why}]')"
+  [ -s "$(printf '%s' "$ro" | jq -r '.flows[0].contact // empty')" ] && ok "one screen sheet (contact.png) was made" || bad "there is no screen sheet"
+  [ "$(awk -F'|' '$2=="F-ok"{print $3}' "$t/st/usage-test.log" 2>/dev/null | tail -1)" = pass ] && ok "summary line: F-ok|pass" || bad "the summary line is missing or not pass" "$(cat "$t/st/usage-test.log" 2>/dev/null)"
+  [ "$(awk -F'|' '$2=="F-ok"{print NF}' "$t/st/usage-test.log" | tail -1)" = 14 ] && ok "summary line has 14 cells (the first 9 + hash · waivers · sweep off · not covered · exclusions)" || bad "the summary line is not 14 cells" "$(cat "$t/st/usage-test.log" 2>/dev/null)"
+  local lh; lh=$(awk -F'|' '$2=="F-ok"{print $10"|"$11"|"$12"|"$13"|"$14}' "$t/st/usage-test.log" | tail -1)
+  [ "$lh" = "$(cksum < "$fx/flow-ok.json" | awk '{ print $1 }')|0|3|0|1" ] && ok "summary line hash = the flow file's cksum · waivers 0 · sweep off 3 (--no-sweep: the screen count) · not covered 0 · PRD exclusions 1" || bad "the trailing cells of the summary line are off: $lh"
+  [ "$(printf '%s' "$ro" | jq -r '.flows[0].viewport.width')" = 1280 ] && ok "a desktop product is used on a desktop screen (1280 wide)" || bad "it is desktop but the viewport is not 1280" "$(printf '%s' "$ro" | jq -c '.flows[0].viewport')"
+  [ "$(printf '%s' "$ro" | jq -r '[.flows[1].mistakes[]|select(.kind=="back" and .ok)]|length')" = 1 ] && ok "back (preserve:true) — an app whose previous-screen input remains passes (F-ok-back)" || bad "back failed for an app that keeps the input" "$(printf '%s' "$ro" | jq -c '.flows[1].mistakes')"
+
+  sec "iOS runtime + screen sweep (reusing ui-probe I1~I11)"
+  rc=0; jo=$(ORANGEKIT_STATE_DIR="$t/st2" bash "$SELF_ABS" --flows "$fx/flow-ok.json" --base "$base" --prd "$fx/prd" --platform ios --allow-status 501:/api/ --json 2>/dev/null) || rc=$?
+  if [ "$rc" -eq 2 ]; then skip "iOS WebKit flow execution unverified — no webkit" "npx playwright install webkit then run again. It is unverified, not a silent pass."
+  else
+    if [ "$rc" -eq 0 ] && [ "$(printf '%s' "$jo" | jq -r '.engine')" = webkit ] && [ "$(printf '%s' "$jo" | jq -r '.device')" = "iPhone 15" ]; then ok "--platform ios → the same flow passes on WebKit + iPhone 15 (0 sweep defects per screen)"; else bad "the iOS runtime flow is off (exit $rc)" "$(printf '%s' "$jo" | jq -c '{engine,device,f:.failedFlows}' 2>/dev/null)"; fi
+    [ "$(awk -F'|' '$2=="F-ok"{print $8}' "$t/st2/usage-test.log" | tail -1)" = "ios:webkit" ] && ok "the platform cell of the summary line = ios:webkit" || bad "the platform cell of the summary line is off" "$(cat "$t/st2/usage-test.log" 2>/dev/null)"
+    [ "$(printf '%s' "$jo" | jq -r '.flows[0].viewport.width')" = 390 ] && ok "a mobile platform is 390 wide" || bad "it is ios but the viewport is not 390"
+  fi
+
+  sec "Defect flow (flow-bad — must be blocked for the intended reason)"
+  rc=0; jo=$(ORANGEKIT_STATE_DIR="$t/st" bash "$SELF_ABS" --flows "$fx/flow-bad.json" --base "$base" --platform desktop --allow-status 501:/api/ --no-sweep --json 2>/dev/null) || rc=$?
+  [ "$rc" -eq 1 ] && ok "defect flow → exit 1 (blocked)" || bad "the defect flow gave exit $rc" "$(printf '%s' "$jo" | head -c 200)"
+  local r1; r1=$(printf '%s' "$jo" | jq -r '[.flows[0].screens[]|select(.dead)|.dead.type]|join(",")')
+  [ "$r1" = "only-disabled" ] && ok "reason check: the dead-end screen = only-disabled (the only controls left are disabled with no reason)" || bad "the dead-end reason is off: ${r1:-none}" "the disabled \"Continue\" of trap.html — it must be only-disabled"
+  r1=$(printf '%s' "$jo" | jq -r '[.flows[0].mistakes[]|select(.ok|not)|.kind]|join(",")')
+  [ "$r1" = "wrong,double" ] && ok "reason check: the failed mistake paths = wrong (no error visible) · double (saved twice)" || bad "the failed mistake paths are off: ${r1:-none}" "$(printf '%s' "$jo" | jq -c '[.flows[0].mistakes[]|{kind,ok,why}]')"
+  printf '%s' "$jo" | jq -r '.flows[0].mistakes[]|select(.kind=="wrong")|.why' | grep -q 'no error is visible anywhere' && ok "the reason of wrong \"no error is visible anywhere\"" || bad "the wrong reason is off"
+  printf '%s' "$jo" | jq -r '.flows[0].mistakes[]|select(.kind=="double")|.why' | grep -q 'the same request 2 times' && ok "the reason of double \"the same request 2 times\"" || bad "the double reason is off"
+  r1=$(printf '%s' "$jo" | jq -r '[.flows[1].screens[]|select(.dead)|.dead.type]|join(",")')
+  [ "$r1" = "no-controls" ] && ok "reason check: a screen with only a notice = no-controls (there is nothing to do)" || bad "the reason of the blank sub-screen is off: ${r1:-none}"
+  [ "$(awk -F'|' '$2=="F-bad"{print $3}' "$t/st/usage-test.log" | tail -1)" = fail ] && ok "summary line: F-bad|fail" || bad "the F-bad summary line is not fail"
+  r1=$(printf '%s' "$jo" | jq -r '[.flows[2].mistakes[]|select(.ok|not)|.kind]|join(",")')
+  if [ "$r1" = back ] && printf '%s' "$jo" | jq -r '.flows[2].mistakes[0].why' | grep -q 'the input typed on the previous screen disappeared'; then ok "reason check: back (preserve) — fails if the input (n) of the **previous screen** you came back to is empty (F-bad-back)"; else bad "the loss of previous-screen input was not detected: ${r1:-none}" "$(printf '%s' "$jo" | jq -c '.flows[2].mistakes')"; fi
+  r1=$(printf '%s' "$jo" | jq -r '[.flows[3].mistakes[]|select(.ok|not)|.kind]|join(",")')
+  if [ "$r1" = wrong ] && printf '%s' "$jo" | jq -r '.flows[3].mistakes[0].why' | grep -q 'no error text is visible (aria-invalid'; then ok "reason check: wrong — fails if there is only aria-invalid · a red border and no error text (F-bad-silent)"; else bad "an error with no text passed: ${r1:-none}" "$(printf '%s' "$jo" | jq -c '.flows[3].mistakes')"; fi
+
+  sec "Waivers · sweep-off show in the summary line"
+  printf '{"flows":[{"id":"F-w","name":"An intended dead-end screen","steps":[{"go":"bad/trap.html"},{"screen":"Terminus","root":false,"sweep":false,"deadEndOk":"an intended terminus screen (fixture)"}]}]}' > "$t/w.json"
+  rc=0; ORANGEKIT_STATE_DIR="$t/stw" bash "$SELF_ABS" --flows "$t/w.json" --base "$base" --platform desktop --json >/dev/null 2>&1 || rc=$?
+  lh=$(awk -F'|' '$2=="F-w"{print $3"|"$11"|"$12"|"$13}' "$t/stw/usage-test.log" | tail -1)
+  [ "$rc" -eq 0 ] && [ "$lh" = "pass|1|1|0" ] && ok "1 deadEndOk · 1 sweep:false are left in the summary line (visible to the gate even when it passes)" || bad "the waiver · sweep-off counts are off (exit $rc): $lh" "$(cat "$t/stw/usage-test.log" 2>/dev/null)"
+
+  sec "Multiple platforms (the PRD declares iOS and Android → both run)"
+  mkdir -p "$t/mp/dev/docs/prd"; printf '# PRD\nTarget platform: iOS and Android\n' > "$t/mp/dev/docs/prd/p.md"
+  rc=0; ( cd "$t/mp" && CLAUDE_PROJECT_DIR="$t/mp" ORANGEKIT_STATE_DIR="$t/stm" bash "$SELF_ABS" --flows "$fx/flow-ok.json" --base "$base" --allow-status 501:/api/ --no-sweep --json >/dev/null 2>&1 ) || rc=$?
+  lh=$(awk -F'|' '$2=="F-ok"{split($8,a,":"); print a[1]}' "$t/stm/usage-test.log" 2>/dev/null | sort | tr '\n' ' ')
+  [ "$rc" -le 1 ] && [ "$lh" = "android ios " ] && ok "auto + \"iOS and Android\" → the lines of F-ok are left for both platforms, android · ios" || bad "it did not run for each declared platform (exit $rc): \"${lh}\"" "$(cat "$t/stm/usage-test.log" 2>/dev/null)"
+  rc=0; ( cd "$t/mp" && CLAUDE_PROJECT_DIR="$t/mp" ORANGEKIT_STATE_DIR="$t/stm2" bash "$SELF_ABS" --flows "$fx/flow-ok.json" --base "$base" --platform android --allow-status 501:/api/ --no-sweep --json >/dev/null 2>&1 ) || rc=$?
+  [ "$(awk -F'|' '$2=="F-ok"{print $9}' "$t/stm2/usage-test.log" | tail -1 | grep -c 'unverified.*ios')" = 1 ] && ok "if the explicit platform is narrower than the declaration, the ios that was not run is left as an unverified memo" || bad "the platform that was not run is not in the memo" "$(cat "$t/stm2/usage-test.log" 2>/dev/null)"
+
+  sec "Classifier unit (no browser)"
+  local cr; cr=$(node --input-type=module -e '
+    import { classifyDeadEnd as c } from "'"$HERE"'/usage-test.browser.mjs";
+    const st=(e,d,r,b,n)=>({controls:{enabled:e,disabled:d,disabledWithReason:r},back:b?["Back"]:[],nav:!!n});
+    const o=[c(st(0,0,0,0,0),{root:true})?.type,c(st(0,2,0,0,0),{root:true})?.type,c(st(0,2,2,0,0),{root:true})?.type??"ok",c(st(3,0,0,0,0),{root:false})?.type,c(st(3,0,0,1,0),{root:false})?.type??"ok",c(st(3,0,0,0,1),{root:false})?.type??"ok",c(st(3,0,0,0,0),{root:true})?.type??"ok"];
+    console.log(o.join(","));' 2>&1)
+  [ "$cr" = "no-controls,only-disabled,ok,no-way-back,ok,ok,ok" ] && ok "dead-end classification: 0 controls · only disabled with no reason · disabled with a reason passes · no way back · back/nav/root pass" || bad "the classifier is off: $cr"
+
+  kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null; rm -rf "$t"
+  printf "\n────────────────────────────────────────────\n  passed %s · warnings %s · failed %s\n\n" "$PASS" "$WARN" "$FAIL"
+  [ "$FAIL" -gt 0 ] && return 1
+  return 0
+}
+
+if [ "$MODE" = selftest ]; then run_self_test; exit $?; fi
+
+command -v jq >/dev/null 2>&1 || undecidable "jq is missing" "install jq"
+if [ "$MODE" = scaffold ]; then scaffold; exit $?; fi
+[ -n "$FLOWS" ] || { printf '%s\n' "--flows is required (see --help)" >&2; exit 2; }
+[ -f "$FLOWS" ] || undecidable "the flow file is missing: $FLOWS" "make a skeleton from the PRD: usage-test.sh --scaffold --prd <PRD> > dev/active/<task>/usage-flows.json (SKILL.md \"Usage test\")"
+jq -e '.flows|type=="array"' "$FLOWS" >/dev/null 2>&1 || undecidable "the flow file format is wrong (a .flows array is needed): $FLOWS"
+[ "$(num "$(jq -r '.flows|length' "$FLOWS")")" -ge 1 ] || undecidable "there are no flows at all — nothing was tested, so it is not reported as a pass" "make a flow for each screen of PRD §3.1 (--scaffold)"
+
+coverage_check
+if [ "$MODE" = coverage ]; then
+  cov_print; [ "$COV_UNCOV" -gt 0 ] || [ "$COV_TODO" -gt 0 ] && exit 1
+  exit 0
+fi
+[ -n "$BASE" ] || { printf '%s\n' "--base is required (see --help)" >&2; exit 2; }
+command -v node >/dev/null 2>&1 || undecidable "node is missing" "install Node.js 18+"
+[ -f "$RUNNER" ] || undecidable "the runner is missing: $RUNNER"
+# An unfilled skeleton is not run — a step whose selector is "TODO…" can only end in failure and leaves no summary line, so the gate blocks it as "not tested"
+if [ "$COV_TODO" -gt 0 ]; then cov_print; printf '\nFill in the TODO slots of the skeleton and run again.\n'; exit 1; fi
+
+# Platforms to test — the one if explicit, with auto every one the PRD declares ("iOS and Android" is both · desktop too if desktop is declared)
+PL_ARGS=(); [ -n "$PLATFORM_OPT" ] && PL_ARGS=(--platform "$PLATFORM_OPT")
+PLATFORMS=$(bash "$PROBE" --print-platforms ${PL_ARGS[@]+"${PL_ARGS[@]}"} 2>/dev/null) || PLATFORMS=""
+for PLATFORM in $PLATFORMS; do case "$PLATFORM" in ios|android|desktop) ;; *) undecidable "the platform cannot be decided (--platform ios|android|desktop|auto)" ;; esac; done
+[ -n "$PLATFORMS" ] || undecidable "the platform cannot be decided (--platform ios|android|desktop|auto)"
+# If the explicit platform is narrower than the PRD declaration, what was not run is left in the memo (the gate requires a line per declared platform)
+DECLARED=$(bash "$PROBE" --print-platforms 2>/dev/null) || DECLARED=""
+UNRUN=""; for _d in $DECLARED; do case " $PLATFORMS " in *" $_d "*) ;; *) UNRUN="${UNRUN:+$UNRUN }$_d" ;; esac; done
+UNRUN_MEMO=""; [ -n "$UNRUN" ] && UNRUN_MEMO="unverified: the platform(s) the PRD declares, ${UNRUN}, were not tested in this run"
+
+if [ -z "$OUT" ]; then
+  OUT="$STATE_DIR/usage-test/$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -p "$OUT" 2>/dev/null
+  ls -1d "$STATE_DIR"/usage-test/*/ 2>/dev/null | sort -r | tail -n +6 | while IFS= read -r old; do rm -rf "$old"; done
+else mkdir -p "$OUT" 2>/dev/null; fi
+[ -n "$REPORT" ] || REPORT="$OUT/usage-report.md"
+mkdir -p "$(dirname "$REPORT")" 2>/dev/null
+[ "$JSON_ONLY" -eq 1 ] || cov_print
+
+run_platform() {   # $1 platform — one test of one platform. Undecidable is exit 2
+  local PLATFORM="$1" ENGINE=chromium UNV="$UNRUN_MEMO" prc=0 pj rrc=0 SW=""
+  [ "$PLATFORM" = ios ] && ENGINE=webkit
+  # Browser preparation — ui-probe does the self-install too (one about:blank). If webkit is missing in the end, an explicit ios is unverified (exit 2), and auto falls back to Chromium + the iPhone device description and leaves a memo
+  pj=$(ORANGEKIT_STATE_DIR="$STATE_DIR" bash "$PROBE" --url about:blank --viewport mobile --interaction off --quality off --platform "$PLATFORM" --json 2>/dev/null) || prc=$?
+  if [ "$prc" -eq 2 ]; then
+    if <<<"$pj" grep -q '"undecidable":"webkit'; then
+      [ "$PLATFORM_OPT" = ios ] && undecidable "no webkit — the usage test in iOS Safari could not be done" "no webkit — npx playwright install webkit (on Linux add --with-deps)"
+      ENGINE=chromium; UNV="${UNV:+$UNV · }unverified: no iOS WebKit — tested with Chromium + the iPhone device description (iOS Safari's own behaviour is not judged). Install: npx playwright install webkit"
+    else undecidable "the browser cannot be used: $(printf '%s' "$pj" | jq -r '.undecidable // "reason unknown"' 2>/dev/null)" "npm i -D playwright && npx playwright install chromium"; fi
+  fi
+  RESULT=""
+  run_runner "$FLOWS" "$BASE" "$OUT/$PLATFORM" "$PLATFORM" "$ENGINE" || rrc=$?
+  [ -n "$RESULT" ] || undecidable "the runner produced no result (node $(node --version 2>/dev/null))"
+  if [ "$rrc" -eq 2 ] || ! <<<"$RESULT" grep -q '"undecidable":null'; then
+    undecidable "$(printf '%s' "$RESULT" | jq -r '.undecidable // "reason unknown"')" "$(printf '%s' "$RESULT" | jq -r '.hint // empty')"
+  fi
+  [ "$SWEEP" -eq 1 ] && SW=$(sweep_screens "$RESULT" "$PLATFORM")
+  if [ "$JSON_ONLY" -eq 1 ]; then
+    report "$RESULT" "$SW" "$PLATFORM:$ENGINE" "$UNV" >/dev/null
+    printf '%s' "$RESULT" | jq -c --arg u "$UNV" --argjson f "$USAGE_FAILED" --argjson c "$COV_UNCOV" '. + {unverified: $u, failedFlows: $f, uncovered: $c}'
+    return 0
+  fi
+  printf '\nUsage test — platform %s(%s)%s\n' "$PLATFORM" "$ENGINE" "$([ -n "$UNV" ] && printf ' · %s' "$UNV")"
+  report "$RESULT" "$SW" "$PLATFORM:$ENGINE" "$UNV"
+  return 0
+}
+NFLOWS=$(jq -r '.flows|length' "$FLOWS")
+for PLATFORM in $PLATFORMS; do run_platform "$PLATFORM"; done
+[ "$JSON_ONLY" -eq 1 ] || printf "\n────────────────────────────────────────────\n  flows %s · platforms %s · failed %s · not covered %s · report %s\n\n" "$NFLOWS" "$PLATFORMS" "$USAGE_FAILED" "$COV_UNCOV" "$REPORT"
+{ [ "$USAGE_FAILED" -gt 0 ] || [ "$COV_UNCOV" -gt 0 ]; } && exit 1
+exit 0

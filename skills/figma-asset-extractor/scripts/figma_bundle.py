@@ -5,7 +5,7 @@
   figma_bundle.py fetch  --url <figma URL> --out <bundle> [--pages 8:880,13:5459] [--resume]
                                                            download raw JSON, images, renders, icon SVGs and individual image crops to disk via REST
   figma_bundle.py fetch-urls --list <urls.json> --out <bundle>  (MCP fallback) download and save a list of temporary URLs
-  figma_bundle.py build  --out <bundle>                      raw/ → tokens·components·screens·manifest·README
+  figma_bundle.py build  --out <bundle>                      raw/ → tokens·components·screens·conflicts (input conflicts table)·manifest·README
   figma_bundle.py check  --out <bundle>                      completeness check (0 pass · 1 defects · 2 cannot decide)
   figma_bundle.py --self-test                              self-verify build and check against a fixture
 
@@ -20,7 +20,7 @@ from collections import Counter, defaultdict
 API = "https://api.figma.com/v1"
 RENDER_BATCH = 10      # requesting 40 images at once for a large screen (393×852 @2x, many images) made Figma drop the connection with no response (measured) — on failure, split in half
 TOKEN_COVERAGE = 0.95  # tokens are the values up to 95% cumulative usage. The remaining tail is one-off values — flagged to be snapped to the nearest token
-# A file drawn without a token system ends up with 133 colors and 178 fonts at 95% cumulative coverage (Orangetopia, measured) — that is drift, not tokens.
+# A file drawn without a token system ends up with 133 colors and 178 fonts at 95% cumulative coverage (a measured case) — that is drift, not tokens.
 # So each kind gets a cap. The values come from the usual scale of real design systems (a palette of about 20 colors, a type scale of about 10 steps).
 TOKEN_CAP = {"color": 24, "text-color": 12, "stroke": 8, "font": 16, "radius": 8, "spacing": 12, "shadow": 6, "gradient": 6}
 COLOR_MERGE = 10       # an RGB distance of 10 or less merges into the same color — hand drift the eye cannot tell apart, like #F27321/#F26C1D
@@ -179,9 +179,24 @@ def vector_only(n):
     return bool(kids) and all(c["type"] in VECTORS or (c["type"] in ("FRAME", "GROUP") and vector_only(c)) for c in kids)
 
 
+def paint_sig(n):
+    """The solid colors a node actually paints on screen — fills · strokes (visible ones only, children included). An overridden color is in here."""
+    out = set()
+    def go(x):
+        if x.get("visible") is False: return
+        for p in (x.get("fills") or []) + (x.get("strokes") or []):
+            if p.get("visible") is not False and p.get("type") == "SOLID" and p.get("color"):
+                c = p["color"]; out.add("".join("%02x" % round(255 * v) for v in (c.get("r", 0), c.get("g", 0), c.get("b", 0), p.get("opacity", 1) * c.get("a", 1))))
+        for ch in x.get("children") or []: go(ch)
+    go(n)
+    return h8(",".join(sorted(out))) if out else "-"
+
+
 def icon_key(n):
+    """The same name · size · **color actually painted** is one icon. Without the color, places that use the same shape in a different color get merged into the first color,
+    and the screen document points at a picture different from what the screen shows (2026-12: a green dot on the screen, an orange dot in the document)."""
     bb = n.get("absoluteBoundingBox") or {}
-    return f"vec:{n.get('name')}:{round(bb.get('width', 0))}x{round(bb.get('height', 0))}"
+    return f"vec:{n.get('name')}:{round(bb.get('width', 0))}x{round(bb.get('height', 0))}:{paint_sig(n)}"
 
 
 def h8(s):
@@ -480,6 +495,376 @@ class Ranked:
 def rgb_dist(a, b):
     pa = [int(a[i:i + 2], 16) for i in (1, 3, 5)]; pb = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
     return sum((x - y) ** 2 for x, y in zip(pa, pb)) ** 0.5
+
+
+# ── input conflicts table (H7) — catch conflicts between inputs before building ────────────────────
+# No service knowledge · zero tokens. The table is the PRD's "conflict / question candidates" — ask the human in one batch, and proceed with the recommendation (the description with the most function) until it is decided.
+# The decision rules are the same standard as the after-implementation checks (ui-probe I8 language mix · I10 same-named input structure difference) —
+# the per-language function-word lists are read straight from LANG_WORDS in ui-probe.browser.mjs (not copied: so the two places never judge differently).
+# An input is recognised not by one box shape but by a score of several general signals (name · border · label · prefix · dropdown mark · masking …) — a label is a property of an input, not a precondition.
+PROBE_MJS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "ui-ux-design", "scripts", "ui-probe.browser.mjs")
+SCRIPT_RANGES = (("ko", ((0xAC00, 0xD7AF), (0x1100, 0x11FF), (0x3130, 0x318F))), ("ja", ((0x3040, 0x30FF),)), ("han", ((0x4E00, 0x9FFF), (0x3400, 0x4DBF))),
+                 ("ru", ((0x0400, 0x04FF),)), ("ar", ((0x0600, 0x06FF), (0x0750, 0x077F))), ("th", ((0x0E00, 0x0E7F),)), ("hi", ((0x0900, 0x097F),)))
+DIAL = re.compile(r"^\W*\+\s?\d{1,4}\s*$")
+CHEVRON_CH = "▼▾⌄˅⌵"
+INPUT_NAME = re.compile(r"(^|[^a-z])(input|field|textfield|text[ _-]?field|textbox|text[ _-]?box|select|dropdown|drop[ _-]?down|picker|combobox|search[ _-]?bar)([^a-z]|$)", re.I)
+SELECT_NAME = re.compile(r"chevron|arrow|caret|drop[ _-]?down|expand|angle[ _-]?down|(^|[^a-z])down([^a-z]|$)", re.I)
+TOGGLE_NAME = re.compile(r"(^|[^a-z])eye([^a-z]|$)|visib|show[ _-]?pass|hide[ _-]?pass", re.I)
+PHONE_NAME = re.compile(r"phone|call|(^|[^a-z])tel([^a-z]|$)", re.I)
+PFX_NAME = {"none": "no prefix", "country-select": "country select + input", "fixed-prefix": "fixed prefix + input"}
+PFX_RANK = {"none": 0, "fixed-prefix": 1, "country-select": 2}
+CONF_CAP = 12          # each table carries only this many (strongest first) — the rest become "and N more". With many rows the PRD step has more tokens to read
+_WL_CACHE = {}
+
+
+def _probe_src():
+    try:
+        return open(PROBE_MJS, encoding="utf-8").read()
+    except OSError:
+        return None
+
+
+def word_lang_table():
+    """LANG_WORDS of ui-probe.browser.mjs -> {word: language}. A word that spans two languages is left out (same as the probe). With no file, an empty table (script-only judgment)."""
+    src = _probe_src()
+    if src is None:
+        return {}, False
+    blk = re.search(r"const LANG_WORDS = \{(.*?)\n\};", src, re.S)
+    if not blk:
+        return {}, False
+    tab = {}
+    for lang, words in re.findall(r"^\s*(\w+): '([^']*)'\.split\(' '\)", blk.group(1), re.M):
+        for w in words.split(" "):
+            tab[w] = None if w in tab else lang
+    return tab, True
+
+
+def lang_names():
+    """The language names (3+ characters) of LANG_ALIASES — a phrase naming a language, as a language picker lists them, is left out of the language judgment. An empty set if unreadable."""
+    src = _probe_src() or ""
+    blk = re.search(r"const LANG_ALIASES = \{(.*?)\n\};", src, re.S)
+    out = set()
+    for arr in re.findall(r"\[([^\]]*)\]", blk.group(1)) if blk else []:
+        for w in re.findall(r"'([^']*)'", arr):
+            if len(w) >= 3: out.add(w.lower())
+    return out
+
+
+def phrase_evidence(text, wl, names=()):
+    """phrase -> (language, strong) or None (undecided = left out of the judgment). If the script differs it is that language (strong). For Latin-script text exactly one language must match in the word list (if it spans two, undecided),
+    and if the matched words are all the words of the phrase it is strong · exactly half is weak (counted only if the same screen has a strong phrase of the same language) · less than half is undecided."""
+    if text.strip().lower() in names: return None
+    cnt = Counter()
+    for ch in text:
+        o = ord(ch)
+        for name, rs in SCRIPT_RANGES:
+            if any(a <= o <= b for a, b in rs):
+                cnt[name] += 1; break
+        else:
+            if ch.isalpha() and (o < 0x250 or 0x1E00 <= o <= 0x1EFF): cnt["latin"] += 1
+    if not cnt: return None
+    top = cnt.most_common(1)[0][0]
+    if top != "latin": return top, True
+    toks = re.findall(r"[^\W\d_]+", text.lower())
+    hit = Counter(wl[t] for t in toks if wl.get(t))
+    if len(hit) != 1: return None
+    lang, n = hit.most_common(1)[0]
+    return (lang, n == len(toks)) if n * 2 >= len(toks) else None
+
+
+def phrase_lang(text, wl, names=()):
+    """Only a strongly confirmed language (weak evidence needs corroboration at the screen level, which lang_mix looks at)."""
+    r = phrase_evidence(text, wl, names)
+    return r[0] if r and r[1] else None
+
+
+def lang_mix(texts, wl, names=()):
+    """The phrase list of one screen -> (base language, base phrase count, {minority language: [phrases]}) or None. Per phrase only confirmed ones are counted (undecided is 0), base = the language with the most confirmed phrases,
+    mixed = a language with fewer confirmed phrases than the base when there are 2 or more distinct confirmed languages. One-word labels are gathered and counted per screen (a single phrase is not judged on its own).
+    Weak evidence (a phrase like 'Nama Kamu' where only half the words are in the list) is counted only if the same screen has a strong phrase of the same language (so an English phrase like 'Personal Data' is not counted as another language because of one word)."""
+    ev = [(t, phrase_evidence(t, wl, names)) for t in texts]
+    ev = [(t, e) for t, e in ev if e]
+    strong = defaultdict(list); weak = defaultdict(list)
+    for t, (l, st) in ev: (strong if st else weak)[l].append(t)
+    by = defaultdict(list)
+    for l in set(strong) | set(weak):
+        if strong[l]: by[l] = strong[l] + weak[l]
+    has_kana = "ja" in by; has_ko = "ko" in by
+    if "han" in by:
+        tgt = "ja" if has_kana else "ko" if has_ko else "han"
+        by[tgt] = by.get(tgt, []) + by.pop("han") if tgt != "han" else by["han"]
+    if len(by) < 2: return None
+    base = max(by, key=lambda l: (len(by[l]), l))
+    mixed = {l: ts for l, ts in by.items() if l != base and len(ts) >= 2 and len(ts) < len(by[base])}
+    return (base, len(by[base]), mixed) if mixed else None
+
+
+def norm_label(s):
+    return re.sub(r"\s+", " ", re.sub(r"[^\w]+|_", " ", re.sub(r"[*:：]", " ", (s or "").lower()))).strip()
+
+
+def fold_name(s):
+    """The key that folds state-variant copies into one screen — the same name (ignoring whitespace · case) · a trailing "(2)" or "copy" is the same screen. A trailing number may be a step, so it is not folded."""
+    t = re.sub(r"\s+", " ", (s or "").lower()).strip()
+    return re.sub(r"(\s*\(\d+\)|\s+copy(\s\d+)?)$", "", t).strip()
+
+
+def _spaced(name):
+    return re.sub(r"([a-z])([A-Z])", r"\1 \2", name or "")
+
+
+def _has_stroke(n):
+    return any(s.get("visible") is not False for s in n.get("strokes") or [])
+
+
+def screen_inputs(screen):
+    """The input list of one screen [{label, key, prefix, select, mask, toggle, digits}]. An input is recognised by a signal score, not by box shape:
+    border (+2) · name token input/field/select… (+2) · label above (+1.5) · floating inner label (+1.5)/placeholder (+1) · prefix number (+1.5) · dropdown mark on the right (+1) · masking (+1.5) · numeric value (+1) · left alignment (+1) / centre alignment (-2, a button).
+    The sum must be 3.5 or more and at least one signal besides the box shape is needed. A prefix box drawn separately (a box holding only a number) is merged into the input to its right."""
+    nodes, par = [], {}
+    def grab(n, d, p):
+        par[id(n)] = p
+        if n is not screen and (n.get("absoluteBoundingBox") or {}).get("width") is not None and n["absoluteBoundingBox"].get("height") is not None: nodes.append(n)
+    walk(screen, grab)
+    box = lambda n: n["absoluteBoundingBox"]
+    texts = [n for n in nodes if n["type"] == "TEXT" and (n.get("characters") or "").strip()]
+    inside = lambda n, b: b["x"] - 1 <= box(n)["x"] + box(n)["width"] / 2 <= b["x"] + b["width"] + 1 and b["y"] - 1 <= box(n)["y"] + box(n)["height"] / 2 <= b["y"] + b["height"] + 1
+    cands = []
+    for c in nodes:
+        if c["type"] not in ("FRAME", "GROUP", "INSTANCE", "COMPONENT", "RECTANGLE", "VECTOR"): continue
+        b = box(c)
+        if not (b["width"] >= 60 and 36 <= b["height"] <= 80 and b["width"] >= b["height"] * 1.3): continue
+        named = bool(INPUT_NAME.search(_spaced(c.get("name"))))
+        if not named:
+            a = par.get(id(c)); k = 0
+            while a is not None and k < 2:
+                ab = a.get("absoluteBoundingBox") or {}
+                if ab.get("height", 999) <= 120 and INPUT_NAME.search(_spaced(a.get("name"))): named = True; break
+                a = par.get(id(a)); k += 1
+        if not (_has_stroke(c) or named): continue
+        dup = next((x for x in cands if all(abs(box(x["n"])[k] - b[k]) <= 3 for k in ("x", "y", "width", "height"))), None)
+        if dup: dup["named"] = dup["named"] or named; dup["stroked"] = dup["stroked"] or _has_stroke(c); continue
+        cands.append({"n": c, "b": b, "named": named, "stroked": _has_stroke(c)})
+    boxed = {id(t) for t in texts for c in cands if inside(t, c["b"])}
+    for c in cands:
+        b = c["b"]
+        c["body"] = sorted([t for t in texts if inside(t, b)], key=lambda t: (box(t)["x"], box(t)["y"]))
+        c["others"] = [n for n in nodes if n is not c["n"] and n["type"] != "TEXT" and inside(n, b)]
+        c["dials"] = [t for t in c["body"] if DIAL.match(t["characters"].strip())]
+        c["rest"] = [t for t in c["body"] if t not in c["dials"]]
+        c["pfx_box"] = None
+    for p in cands:   # a box holding only a number = a prefix box drawn separately -> merge it into its immediate right neighbour
+        if p["dials"] and not any(re.search(r"[^\W\d_]", t["characters"]) for t in p["rest"]):
+            pb = p["b"]; best = None
+            for q in cands:
+                if q is p or q["dials"] and not q["rest"]: continue
+                qb = q["b"]; gap = qb["x"] - (pb["x"] + pb["width"])
+                ov = min(pb["y"] + pb["height"], qb["y"] + qb["height"]) - max(pb["y"], qb["y"])
+                if -4 <= gap <= 24 and ov >= 0.7 * min(pb["height"], qb["height"]) and (best is None or gap < best[0]): best = (gap, q)
+            if best and best[1]["pfx_box"] is None: best[1]["pfx_box"] = p; p["merged"] = True
+    out = []
+    for c in cands:
+        if c.get("merged"): continue
+        b, n = c["b"], c["n"]
+        pbx = c["pfx_box"]
+        zone = pbx["b"] if pbx else b
+        dials = c["dials"] or (pbx["dials"] if pbx else [])
+        span = (b["x"] + b["width"]) - zone["x"]
+        dials = [d for d in dials if box(d)["x"] - zone["x"] < 0.45 * span and len(c["rest"]) <= 3]   # a prefix is at the front of an input — a number string inside a card is not a prefix
+        rest = c["rest"]
+        if len(rest) + len(dials) > 5: continue   # a box with many characters is a card
+        left = zone["x"]
+        label_above = None
+        for t in texts:
+            if id(t) in boxed: continue
+            tb = box(t); gap = b["y"] - (tb["y"] + tb["height"])
+            if -2 <= gap <= 32 and abs(tb["x"] - left) <= 16 and len(t["characters"].strip()) <= 40 and re.search(r"[^\W\d_]", t["characters"]):
+                if label_above is None or gap < label_above[0]: label_above = (gap, t["characters"].strip())
+        alpha = [t for t in rest if re.search(r"[^\W\d_]", t["characters"]) and not re.fullmatch(r"[●•*·\s]{3,}", t["characters"])]
+        size = lambda t: (t.get("style") or {}).get("fontSize") or 0
+        floating = len(alpha) >= 1 and len(rest) >= 2 and size(alpha[0]) and any(size(o) > size(alpha[0]) for o in rest if o is not alpha[0]) and box(alpha[0])["y"] <= min(box(o)["y"] for o in rest)
+        centered = lambda t: ((t.get("style") or {}).get("textAlignHorizontal") == "CENTER") if (t.get("style") or {}).get("textAlignHorizontal") else abs(box(t)["x"] + box(t)["width"] / 2 - (b["x"] + b["width"] / 2)) < 0.06 * b["width"] and box(t)["width"] < 0.9 * b["width"]
+        body_t = rest + dials
+        left_al = any(not centered(t) for t in body_t)
+        all_center = bool(body_t) and all(centered(t) for t in body_t)
+        # prefix composition
+        prefix = "none"
+        if dials:
+            d = dials[0]; db = box(d)
+            near = [m for m in (pbx["others"] if pbx else c["others"]) + (c["others"] if pbx else []) if m["type"] != "TEXT" and min(box(m)["width"], box(m)["height"]) > 2 and box(m)["width"] <= 60 and box(m)["height"] <= 60
+                    and not PHONE_NAME.search(m.get("name") or "")]
+            def evidence(m):
+                mb = box(m); nm = _spaced(m.get("name"))
+                if SELECT_NAME.search(nm): return True
+                if any(f.get("type") == "IMAGE" for f in m.get("fills") or []) and db["x"] - 80 <= mb["x"] <= db["x"] + db["width"] + 40: return True
+                return m["type"] in ("VECTOR", "INSTANCE", "BOOLEAN_OPERATION") and 0 <= mb["x"] - (db["x"] + db["width"]) <= 30 and mb["x"] >= db["x"]
+            flag = any(0x1F1E6 <= ord(ch) <= 0x1F1FF for ch in d["characters"]) or any(ch in CHEVRON_CH for ch in d["characters"])
+            prefix = "country-select" if flag or any(evidence(m) for m in near) else "fixed-prefix"
+        sel = any(SELECT_NAME.search(_spaced(m.get("name"))) and box(m)["x"] + box(m)["width"] / 2 > b["x"] + 0.6 * b["width"] for m in c["others"]) or any(ch in CHEVRON_CH for t in rest for ch in t["characters"])
+        sel = sel and prefix == "none"
+        tog = any(TOGGLE_NAME.search(_spaced(m.get("name"))) and box(m)["x"] + box(m)["width"] / 2 > b["x"] + 0.6 * b["width"] for m in c["others"])
+        mask = any(re.fullmatch(r"[●•*·]{3,}", t["characters"].strip()) for t in rest)
+        digits = 0
+        for t in rest:
+            s = t["characters"].strip()
+            if re.fullmatch(r"[\d\s\-().]+", s) and sum(ch.isdigit() for ch in s) >= 4: digits = max(digits, sum(ch.isdigit() for ch in s))
+        sc, spec = 0.0, 0.0
+        sc += 2 if c["stroked"] else 0
+        if c["named"]: sc += 2; spec += 1
+        if label_above: sc += 1.5; spec += 1
+        if floating: sc += 1.5; spec += 1
+        elif len(alpha) == 1 and len(rest) == 1 and not label_above and b["width"] >= 200 and left_al: sc += 1; spec += 1   # one inner line = a placeholder input
+        if dials: sc += 1.5; spec += 1
+        if sel: sc += 1; spec += 1
+        if mask: sc += 1.5; spec += 1
+        if digits: sc += 1; spec += 1
+        if left_al: sc += 1
+        if all_center: sc -= 2
+        if spec < 1 or sc < 3.5 or not body_t: continue
+        label = (label_above[1] if label_above else (alpha[0]["characters"].strip() if alpha else "")).split("\n")[0].strip()
+        key = norm_label(label)
+        if len(key) < 2: key = ""
+        if not key and prefix != "none": key = "(prefix)"
+        out.append({"label": label, "key": key, "prefix": prefix, "select": sel, "mask": mask, "toggle": tog, "digits": digits})
+    return out
+
+
+def describe_input(g):
+    parts = [PFX_NAME[g["prefix"]]]
+    if g.get("select"): parts.append("dropdown select")
+    if g.get("mask"): parts.append("masked")
+    if g.get("toggle"): parts.append("show/hide toggle")
+    return " · ".join(parts)
+
+
+def _struct_rank(st):
+    return (PFX_RANK[st[0]], st[1], st[2], st[3])
+
+
+def _tokens(k):
+    return {t for t in k.split() if len(t) >= 2}
+
+
+def input_rows(occ, disp):
+    """occ: {label key: {folded screen: [inputs]}} -> rows where the same input has a different structure from screen to screen (strongest first, by folded screen). The same input = the normalized labels are equal, or one side's words are a subset of the other's (2+ words),
+    or both have a prefix number and the label words overlap (Phone number <-> Mobile number). A structure difference is (prefix · dropdown · masking · toggle) — a digit count is not counted as a conflict because the length differs per value (a filled value of 12 digits <-> 13 digits)."""
+    keys = sorted(occ)
+    uf = {k: k for k in keys}
+    def find(k):
+        while uf[k] != k: uf[k] = uf[uf[k]]; k = uf[k]
+        return k
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb: uf[max(ra, rb)] = min(ra, rb)
+    tok = {k: _tokens(k) for k in keys if k and not k.startswith("(")}
+    post = defaultdict(set)
+    for k, ts in tok.items():
+        for t in ts: post[t].add(k)
+    for k, ts in tok.items():
+        if len(ts) < 2: continue
+        sup = set.intersection(*(post[t] for t in ts))
+        for o in sup:
+            if o != k and len(tok[o]) > len(ts): union(k, o)
+    dialk = [k for k in keys if any(i["prefix"] != "none" for g in occ[k].values() for i in g)]
+    for i, a in enumerate(dialk):
+        for b in dialk[i + 1:]:
+            if a.startswith("(") or b.startswith("(") or any(len(t) >= 3 for t in tok.get(a, set()) & tok.get(b, set())): union(a, b)
+    clus = defaultdict(list)
+    for k in keys:
+        if k: clus[find(k)].append(k)
+    rows = []
+    for root, ks in clus.items():
+        per = defaultdict(list)   # folded screen -> [inputs]
+        for k in ks:
+            for g, arr in occ[k].items(): per[g] += arr
+        if len(per) < 2: continue
+        mode = {}
+        for g, arr in per.items():
+            c = Counter((i["prefix"], i["select"], i["mask"], i["toggle"]) for i in arr)
+            mode[g] = max(c, key=lambda s: (c[s], _struct_rank(s)))
+        var = defaultdict(list)
+        for g, st in mode.items(): var[st].append(g)
+        if len(var) < 2: continue
+        best = max(var, key=lambda s: (_struct_rank(s), len(var[s])))
+        lab = Counter(i["label"] for arr in per.values() for i in arr if i["label"]).most_common(1)
+        label = lab[0][0] if lab else "(no label)"
+        order = sorted(var.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        mk = lambda st: {"prefix": st[0], "select": st[1], "mask": st[2], "toggle": st[3]}
+        rows.append({"key": min(ks) if ks else root, "label": label, "screenCount": len(per),
+                     "screens": [disp[g][0] for g in sorted(per, key=lambda g: disp[g][0])][:20],
+                     "descriptions": [{"screen": disp[sorted(gs)[0]][0], "count": len(gs), "desc": describe_input(mk(st)), "others": [disp[g][0] for g in sorted(gs)[1:3]]} for st, gs in order],
+                     "recommend": describe_input(mk(best)), "recommendFrom": disp[sorted(var[best])[0]][0],
+                     "_strength": (sorted((len(g) for g in var.values()), reverse=True)[1], len(per))})
+    return rows
+
+
+def cf_assign(rows, kind, keyf):
+    """A stable id `CF-<4 hex digits>` per row — a hash of the kind + the normalized key. If they collide within a bundle, rehash with a growing suffix in key order (deterministic)."""
+    used = set()
+    for r in sorted(rows, key=lambda r: keyf(r)):
+        for i in range(1, 200):
+            h = hashlib.sha1((f"{kind}|{keyf(r)}" + (f"|{i}" if i > 1 else "")).encode("utf-8")).hexdigest()[:4]
+            if h not in used: break
+        used.add(h); r["id"] = "CF-" + h
+    return rows
+
+
+def conflict_tables(screens, screen_nodes):
+    """(input-structure conflict rows, language-mix rows, whether language judgment was possible, {'inputsMore': number of cut rows, 'languageMore': ...}). State-variant screens with the same name are folded into one screen."""
+    wl, have = word_lang_table(); names = lang_names()
+    occ = defaultdict(lambda: defaultdict(list)); disp = {}; mix = {}
+    for s in screens:
+        g = fold_name(s["name"]); disp.setdefault(g, (s["name"], s["file"]))
+        node = screen_nodes[s["id"]]
+        for i in screen_inputs(node):
+            if i["key"]: occ[i["key"]][g].append(i)
+        seen, texts = set(), []
+        def grab(n, d, p):
+            t = re.sub(r"\s+", " ", n.get("characters") or "").strip() if n["type"] == "TEXT" else ""
+            if t and len(t) <= 80 and t.lower() not in seen and len(texts) < 300: seen.add(t.lower()); texts.append(t)
+        walk(node, grab)
+        m = lang_mix(texts, wl, names)
+        if m:
+            sig = m[0] + "|" + "|".join(sorted(f"{l}:{norm_label(t)}" for l, ts in m[2].items() for t in ts))   # screens with the same mixed phrases are one row (copies and state variants are many)
+            r = mix.setdefault(sig, {"key": sig, "screen": s["name"], "file": s["file"], "base": m[0], "baseCount": m[1], "mixed": {l: ts[:4] for l, ts in m[2].items()}, "folded": {}})
+            r["folded"][g] = s["name"]
+    rows = cf_assign(input_rows(occ, disp), "input", lambda r: r["key"])
+    mrows = cf_assign(list(mix.values()), "lang", lambda r: r["key"])
+    rows.sort(key=lambda r: (r["_strength"], r["key"]), reverse=True)
+    mrows.sort(key=lambda r: (len(r["folded"]), sum(map(len, r["mixed"].values())), r["key"]), reverse=True)
+    more = {"inputsMore": max(0, len(rows) - CONF_CAP), "languageMore": max(0, len(mrows) - CONF_CAP)}
+    rows, mrows = rows[:CONF_CAP], mrows[:CONF_CAP]
+    for r in rows: r.pop("_strength", None)
+    for r in rows + mrows: r.pop("key", None)
+    for r in mrows:
+        names = sorted(r.pop("folded").values()); r["screens"] = names[:20]; r["screenCount"] = len(names); r["screen"] = names[0]
+    return rows, mrows, have, more
+
+
+def conflicts_md(rows, mix, have, more=None):
+    more = more or {}
+    if not rows and not mix:
+        return "# Input conflicts table\n\nNone — no input structure conflict and no language mix. The PRD step does not need to read this file any further.\n"
+    md = ["# Input conflicts table — the PRD's conflict / question candidates", "",
+          "These are the places where **inputs disagree with each other** inside the design. A machine found them from the bundle alone, with no service knowledge — the after-implementation checks (`ui-probe` I8 language mix · I10 same-named input structure difference) use the same standard. State-variant screens with the same name count as one screen.",
+          "**The PRD carries each row below over as a \"conflict / question candidate\" with its `CF-xxxx` id unchanged.** Proceed with the recommendation, but ask the human in one batch — settle on one definition and apply it to every screen (if each screen builds its own, the implementation splits).", ""]
+    if rows:
+        md += ["## 1. Structure differences of the same input between screens", "", "| id | Input (label) | Screens by structure | Recommendation (the description with the most function) |", "| --- | --- | --- | --- |"]
+        for r in rows:
+            var = "<br>".join(f"{d['desc']} — {d['count']} screens: " + " · ".join([d["screen"]] + d["others"]) + (" and more" if d["count"] > 1 + len(d["others"]) else "") for d in r["descriptions"])
+            md.append(f"| {r['id']} | {r['label']} | {var} | {r['recommend']} (use the description of `{r['recommendFrom']}` on every screen) |")
+        if more.get("inputsMore"): md += ["", f"and {more['inputsMore']} more (weakest omitted)"]
+        md.append("")
+    if mix:
+        md += ["## 2. Language mix in screen text", ""]
+        if not have: md += ["> `ui-probe.browser.mjs` was not found, so the judgment of Latin-script languages was skipped (only languages with a different script are judged)."]; md += [""]
+        md += ["| id | Screen | Main language | Mixed phrases |", "| --- | --- | --- | --- |"]
+        for m in mix:
+            sc = " · ".join(m["screens"][:3]) + (f" and {m['screenCount'] - 3} more screens" if m["screenCount"] > 3 else "")
+            md.append(f"| {m['id']} | {sc} | {m['base']} ({m['baseCount']}) | " + " / ".join(f"{l}: " + "·".join(f"'{t[:30]}'" for t in ts) for l, ts in m["mixed"].items()) + " |")
+        if more.get("languageMore"): md += ["", f"and {more['languageMore']} more (weakest omitted)"]
+        md += ["", "Settle on one display language (the PRD's \"Display language:\" line) — translate the mixed phrases into that language, or if the mix is on purpose, write the reason."]
+    return "\n".join(md) + "\n"
 
 
 def cmd_build(a):
@@ -903,6 +1288,10 @@ def cmd_build(a):
         md += lines
         open(os.path.join(out, s["file"]), "w").write("\n".join(md) + "\n")
 
+    # Input conflicts table — the PRD's conflict / question candidates
+    conf_rows, conf_mix, conf_have, conf_more = conflict_tables(screens, screen_nodes)
+    open(os.path.join(out, "conflicts.md"), "w").write(conflicts_md(conf_rows, conf_mix, conf_have, conf_more))
+
     # Flowchart — shapes (SHAPE_WITH_TEXT) and connectors (CONNECTOR) drawn on the page. The planning branches and order live here
     diagrams = []
     shutil.rmtree(os.path.join(out, "flows"), ignore_errors=True)
@@ -967,6 +1356,7 @@ def cmd_build(a):
                 "live": [{"ref": i["hash"], "file": i["file"], "what": live_al[i["hash"]]} for i in img_list if i["hash"] in live_al]
                         + [{"ref": c["key"], "file": c["file"], "what": live_al[c["key"]]} for c in crop_list if c["key"] in live_al]
                         + [{"ref": c["key"], "file": c["file"], "what": live_al[c["ref"]]} for c in crop_list if c["ref"] in live_al and c["key"] not in live_al and c["file"]],
+                "conflicts": {"file": "conflicts.md", "inputs": conf_rows, "language": conf_mix, **conf_more},
                 "images": img_list, "crops": crop_list, "iconify": icon_names, "flows": flows, "diagrams": diagrams, "fetch": report}
     json.dump(manifest, open(os.path.join(out, "manifest.json"), "w"), ensure_ascii=False, indent=1)
     json.dump({"coverage": TOKEN_COVERAGE, **tokens}, open(os.path.join(out, "tokens.json"), "w"), ensure_ascii=False, indent=1)
@@ -998,6 +1388,7 @@ def cmd_build(a):
     for p in pages:
         rd.append(f"### {p['name']}")
         rd += [f"- [{sid2[x]['name']}]({sid2[x]['file']})" for x in p["screens"]] + [""]
+    rd += ["## Input conflicts table", "", (f"[conflicts.md](conflicts.md) — {len(conf_rows) + conf_more['inputsMore']} input structure differences · {len(conf_mix) + conf_more['languageMore']} screens with mixed languages (each row has a `CF-xxxx` id). **This table is the PRD's conflict / question candidates** — do not pick per screen in the implementation; use the one definition the PRD settled on (recommendation: the description with the most function) on every screen." if conf_rows or conf_mix else "conflicts.md — no input structure conflict and no language mix (no need to read it)."), ""]
     if diagrams:
         rd += ["## Flowcharts (planning)", ""] + [f"- [{next(p['name'] for p in pages if p['id'] == d['page'])}]({d['file']}) — shapes {d['shapes']} · connections {d['connectors']}" for d in diagrams] + [""]
     if crop_list:
@@ -1110,6 +1501,82 @@ def fixture():
             "componentSets": {"1:10": {"key": "kset", "name": "Component 11"}, "7:10": {"key": "kcopy", "name": "Component 11"}}, "_source": {"via": "rest", "url": "fixture"}}
 
 
+def conflict_fixture(kind="main"):
+    """Input-conflict fixture (anonymous) — shapes seen in real designs, rebuilt with neutral names and text.
+    a) Account (+2 copies: the same name · "(2)"): a phone number with the prefix box and the input box drawn apart (flag image + arrow image, floating label) · Signup: one box with number + arrow instance + inner label
+    b) Checkout: label above + fixed prefix · Help: a fixed prefix with a different label (Mobile number)  c) Password: masking + toggle (Account) <-> plain text (Signup) · Email has the same structure everywhere
+    d) Settings: every shape that is not an input (section title · chip · filled button · centre-text outline button · title + subtitle selection card) and the English phrases 'Personal Data' · 'Data Connection'
+    e) Mixed: English phrases + short labels of a second language · Switcher: a list of language names · Brand: one word · a brand. kind='many' has 14 structure-conflict rows (to test the cap), 'none' is a bundle with no conflicts."""
+    bb = lambda x, y, w, h: {"x": x, "y": y, "width": w, "height": h}
+    C = {"r": .9, "g": .9, "b": .9, "a": 1}
+    n_id = [0]
+    def nid():
+        n_id[0] += 1; return f"9:{n_id[0]}"
+    def T(s, x, y, w=120, size=14, align="LEFT", h=20):
+        return {"id": nid(), "type": "TEXT", "name": s, "characters": s, "absoluteBoundingBox": bb(x, y, w, h), "fills": [{"type": "SOLID", "color": C}],
+                "style": {"fontFamily": "Inter", "fontWeight": 400, "fontSize": size, "lineHeightPx": h, "textAlignHorizontal": align}}
+    def R(x, y, w, h, name="Rectangle 1", stroke=True, fill="SOLID", typ="RECTANGLE", kids=None):
+        n = {"id": nid(), "type": typ, "name": name, "absoluteBoundingBox": bb(x, y, w, h), "fills": [{"type": fill, "color": C}]}
+        if stroke: n["strokes"] = [{"type": "SOLID", "color": C}]
+        if kids: n["children"] = kids
+        return n
+    def G(name, kids, typ="GROUP"):
+        return {"id": nid(), "type": typ, "name": name, "absoluteBoundingBox": bb(0, 0, 1, 1), "children": kids}
+    label_above = lambda s, x, y: T(s, x, y - 24, 160)
+    def field_above(label, value, x, y, extra=None, align="LEFT"):   # label above + bordered box
+        return [label_above(label, x, y), R(x, y, 300, 48), T(value, x + 12, y + 14, 200, align=align)] + (extra or [])
+    def phone_split(x, y):   # prefix box (flag image + arrow image + number) + input box (floating label + value)
+        return [G("Group a", [R(x, y, 117, 62), G("Group b", [T("+1", x + 70, y + 20, 33), R(x + 8, y + 14, 47, 34, "Image 1", False, "IMAGE"), R(x + 56, y + 30, 18, 11, "Image 2", False, "IMAGE")])]),
+                G("Group c", [R(x + 123, y, 220, 62), T("Phone number *", x + 131, y + 8, 150, 12, h=15), T("555 010 1234", x + 131, y + 28, 150, 16)])]
+    def phone_single(x, y):   # one box: number + arrow instance + divider + inner label
+        return [R(x, y, 343, 50), T("+1", x + 14, y + 14, 30), {"id": nid(), "type": "FRAME", "name": "chevron-down", "absoluteBoundingBox": bb(x + 44, y + 18, 13, 14), "children": [{"id": nid(), "type": "VECTOR", "name": "Vector", "absoluteBoundingBox": bb(x + 45, y + 22, 10, 4)}]},
+                {"id": nid(), "type": "LINE", "name": "Line", "absoluteBoundingBox": bb(x + 66, y + 10, 0, 30), "strokes": [{"type": "SOLID", "color": C}]}, T("Phone number", x + 80, y + 14, 200)]
+    def phone_fixed(label, code, x, y):
+        return [label_above(label, x, y), R(x, y, 300, 48), T(code, x + 12, y + 14, 30), T("555 010 1234", x + 56, y + 14, 150)]
+    email = lambda x, y: field_above("Email", "name@mail.com", x, y)
+    def password(x, y, masked):
+        return field_above("Password", "●●●●●●●●" if masked else "plain secret", x, y,
+                           [{"id": nid(), "type": "FRAME", "name": "eye-off", "absoluteBoundingBox": bb(x + 268, y + 14, 20, 20)}] if masked else None)
+    nodes_of = {
+        "Account": lambda: phone_split(20, 120) + email(20, 260) + password(20, 340, True),
+        "Signup": lambda: phone_single(20, 120) + email(20, 260) + password(20, 340, False),
+        "Checkout": lambda: phone_fixed("Phone number *", "+1", 20, 120) + email(20, 260),
+        "Help": lambda: phone_fixed("Mobile number", "+44", 20, 120) + email(20, 260),
+        "Settings": lambda: [T("Personal Data", 20, 40, 200, 18), T("Data Connection", 20, 70, 200), T("Please enter your name", 20, 100, 200), T("Confirm password", 20, 130, 200), T("Forgot password", 20, 160, 200),
+                             R(20, 200, 60, 30, "Chip", False), T("Wood", 28, 205, 40),
+                             R(20, 250, 343, 50, "Rectangle 2", False), T("Continue", 20, 265, 343, align="CENTER"),
+                             T("Danger zone", 20, 330, 200), R(20, 360, 343, 44), T("Cancel", 20, 374, 343, align="CENTER"),
+                             R(20, 430, 300, 70), T("Premium plan", 32, 440, 200, 16), T("Billed monthly", 32, 466, 200, 12)],
+        "Mixed": lambda: [T(s, 20, 100 + 40 * i, 240) for i, s in enumerate(["Please enter your name", "Confirm password", "Forgot password", "Create account", "Masuk", "Daftar", "Simpan"])],
+        "Switcher": lambda: [T(s, 20, 100 + 40 * i, 240) for i, s in enumerate(["Please enter your name", "Confirm password", "Forgot password", "Create account", "한국어", "일본어"])],
+        "Brand": lambda: [T(s, 20, 100 + 40 * i) for i, s in enumerate(["Nama lengkap", "Nomor telepon", "Kata sandi", "Google", "Instagram", "Acme", "Login"])],
+    }
+    order = [("Account", 0), ("Account", 1), ("Account (2)", 2), ("Signup", 3), ("Checkout", 4), ("Help", 5), ("Settings", 6), ("Mixed", 7), ("Switcher", 8), ("Brand", 9)]
+    if kind == "none": order = [("Checkout", 0), ("Help", 1)]
+    def shift(nodes, k):
+        def mv(n):
+            n["absoluteBoundingBox"]["x"] += k * 500
+            for c in n.get("children") or []: mv(c)
+        for n in nodes: mv(n)
+        return nodes
+    scr = []
+    for i, (name, k) in enumerate(order):
+        if kind == "many":
+            fields = []
+            for j in range(14):
+                fields += [label_above(f"Item {chr(97 + j) * 3}", 20, 100 + j * 80), R(20, 100 + j * 80, 300, 48)] + ([T("●●●●●●●●", 32, 114 + j * 80, 200)] if i == 1 else [T("plain value", 32, 114 + j * 80, 200)])
+            kids = fields
+            name = ("Alpha", "Beta")[i] if i < 2 else None
+            if name is None: continue
+        else:
+            kids = nodes_of[name.split(" (")[0]]()
+        kids = [x for x in kids]
+        if name.startswith("Mixed") is False and kind == "main" and name in ("Account", "Account (2)") and k == 1: kids = [x for x in kids]
+        scr.append({"id": f"1:{i + 1}", "type": "FRAME", "name": name, "absoluteBoundingBox": bb(k * 500, 0, 393, 852), "fills": [{"type": "SOLID", "color": C}], "children": shift(kids, k)})
+    page = {"id": "0:1", "type": "CANVAS", "name": "Auth", "children": scr}
+    return {"name": "Conflicts", "version": "1", "lastModified": "2026-12-11", "document": {"id": "0:0", "type": "DOCUMENT", "children": [page]}, "components": {}, "componentSets": {}, "_source": {"via": "rest", "url": "fixture"}}
+
+
 def self_test():
     ok = bad = 0
     def expect(name, cond, detail=""):
@@ -1197,6 +1664,86 @@ def self_test():
         al = json.load(open(os.path.join(t, "aliases.json"))); al["components"]["1:21"]["name"] = "WalkBadge"; json.dump(al, open(os.path.join(t, "aliases.json"), "w"))
         run(cmd_build, t); rc, outp = run(cmd_check, t)
         expect("a duplicate alias fails with COMP-DUP", rc == 1 and "COMP-DUP" in outp)
+    # Same name · size vector icons are different icons if the colors actually painted differ (an overridden color is not merged into the first color)
+    def dots(rgb):
+        return {"type": "GROUP", "name": "Slide progress", "absoluteBoundingBox": {"width": 31, "height": 7},
+                "children": [{"type": "ELLIPSE", "fills": [{"type": "SOLID", "color": dict(zip("rgba", rgb + (1,)))}]},
+                             {"type": "ELLIPSE", "fills": [{"type": "SOLID", "color": {"r": .85, "g": .85, "b": .85, "a": 1}}]}]}
+    expect("icon key: different colors differ", icon_key(dots((1, .4, .08))) != icon_key(dots((.66, .85, .36))))
+    expect("icon key: the same colors are the same", icon_key(dots((1, .4, .08))) == icon_key(dots((1, .4, .08))))
+    hidden = dots((1, .4, .08)); hidden["children"].append({"type": "ELLIPSE", "visible": False, "fills": [{"type": "SOLID", "color": {"r": 0, "g": 0, "b": 1, "a": 1}}]})
+    expect("icon key: the color of a hidden child is not counted", icon_key(hidden) == icon_key(dots((1, .4, .08))))
+    # Input conflicts table — detection (each for its intended reason) · non-detection · folding · stable id · cap · zero rows
+    def build_fixture(kind):
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "raw")); json.dump(conflict_fixture(kind), open(os.path.join(d, "raw", "file.json"), "w"))
+        rc, _ = run(cmd_build, d)
+        return d, rc, json.load(open(os.path.join(d, "manifest.json")))["conflicts"]
+    tc, rc, cf = build_fixture("main")
+    try:
+        rows = {r["label"]: r for r in cf["inputs"]}
+        pr = next((r for r in cf["inputs"] if r["label"].lower().startswith("phone number")), None)
+        descs = {d["desc"].split(" · ")[0]: d for d in pr["descriptions"]} if pr else {}
+        expect("input conflict: a prefix box drawn apart (flag + arrow images) · one box (number + arrow instance) are a picker, a fixed number is a fixed prefix, so they split into one row",
+               rc == 0 and pr and set(descs) == {"country select + input", "fixed prefix + input"} and descs["country select + input"]["count"] == 2 and descs["fixed prefix + input"]["count"] == 2, json.dumps(cf["inputs"], ensure_ascii=False)[:500])
+        expect("input conflict: copies (the same name · \"(2)\") are one screen — 4 folded screens, each screen name only once per row", pr and pr["screenCount"] == 4 and len(set(pr["screens"])) == len(pr["screens"]) and "Account (2)" not in pr["screens"], json.dumps(pr, ensure_ascii=False)[:300] if pr else "")
+        expect("input conflict: even with different labels (Phone number <-> Mobile number), if both have a prefix number and the words overlap it is the same input", pr and "Help" in pr["screens"] and "Checkout" in pr["screens"])
+        expect("input conflict: the recommendation is the description with the most function (country select)", pr and pr["recommend"].startswith("country select + input"))
+        pw = rows.get("Password")
+        expect("input conflict: masking + toggle <-> plain text is one row and the reason is masking · toggle (not the prefix)", pw and {d["desc"] for d in pw["descriptions"]} == {"no prefix · masked · show/hide toggle", "no prefix"}, json.dumps(pw, ensure_ascii=False)[:300] if pw else "")
+        expect("input conflict: an input with the same structure (Email) is not a row, and there are only two rows", "Email" not in rows and len(cf["inputs"]) == 2, str(list(rows)))
+        by_screen = {s["name"]: s for s in []}
+        wl, have = word_lang_table()
+        doc = conflict_fixture("main")
+        st = next(c for c in doc["document"]["children"][0]["children"] if c["name"] == "Settings")
+        expect("input recognition: a section title · chip · filled button · centre-text outline button · title + subtitle card is not an input (no input signal)", screen_inputs(st) == [], str(screen_inputs(st)))
+        sg = {c["name"]: c for c in doc["document"]["children"][0]["children"]}
+        si = screen_inputs(sg["Account"])
+        expect("input recognition: a label is a property — a prefix box · floating label · label-above input are all recognised (the prefix box is not counted separately)", sorted(i["label"] for i in si) == ["Email", "Password", "Phone number *"], str([i["label"] for i in si]))
+        # An input with only a placeholder (no label) is an input too
+        ph = {"id": "8:1", "type": "FRAME", "name": "P", "absoluteBoundingBox": {"x": 0, "y": 0, "width": 393, "height": 852}, "children": [
+            {"id": "8:2", "type": "RECTANGLE", "name": "Rectangle 9", "absoluteBoundingBox": {"x": 20, "y": 100, "width": 300, "height": 48}, "strokes": [{"type": "SOLID", "color": {"r": 0, "g": 0, "b": 0, "a": 1}}], "fills": []},
+            {"id": "8:3", "type": "TEXT", "name": "t", "characters": "Search here", "absoluteBoundingBox": {"x": 32, "y": 114, "width": 150, "height": 20}, "style": {"fontSize": 14, "textAlignHorizontal": "LEFT"}}]}
+        tf = json.loads(json.dumps(ph)); tf["children"][0].update({"name": "Text Field", "strokes": [], "fills": [{"type": "SOLID", "color": {"r": .9, "g": .9, "b": .9, "a": 1}}]})
+        un = json.loads(json.dumps(tf)); un["children"][0]["name"] = "Rectangle 5"
+        expect("input recognition: with a name token (Text Field) a box with only a fill is an input, and with no name the shape alone is not an input", len(screen_inputs(tf)) == 1 and screen_inputs(un) == [], str(screen_inputs(tf)))
+        expect("input recognition: an input with a placeholder and no label counts as an input", [i["label"] for i in screen_inputs(ph)] == ["Search here"], str(screen_inputs(ph)))
+        expect("language mix: if the matched words are less than half the words of the phrase it is undecided", phrase_evidence("Data Connection Settings", wl) is None)
+        expect("language mix: only Mixed is detected — the reason is the short labels of a second language (Masuk · Daftar · Simpan)", [m["screen"] for m in cf["language"]] == ["Mixed"] and cf["language"][0]["base"] == "en" and sorted(cf["language"][0]["mixed"]) == ["id"] and len(cf["language"][0]["mixed"]["id"]) == 3, json.dumps(cf["language"], ensure_ascii=False)[:300])
+        sws = ["Please enter your name", "Confirm password", "Forgot password", "Create account", "한국어", "일본어"]
+        expect("language mix: the language names a picker lists are not counted (proved with an input that is caught as a mix when there is no list)", lang_mix(sws, wl, ()) is not None and lang_mix(sws, wl, lang_names()) is None)
+        expect("language mix: 'Personal Data' · 'Data Connection' (English, one word in another language's list) are not counted as another language", phrase_lang("Personal Data", wl) is None and phrase_lang("Data Connection", wl) is None and
+               lang_mix(["Please enter your name", "Confirm password", "Forgot password", "Personal Data", "Data Connection"], wl, ()) is None)
+        expect("language mix: one word · a brand (Google · Instagram · Acme · Login) is not counted", "Brand" not in [m["screen"] for m in cf["language"]] and "Settings" not in [m["screen"] for m in cf["language"]])
+        expect("language mix: weak evidence (half the words) is counted only if the same language has a strong phrase", lang_mix(["Please enter your name", "Confirm password", "Forgot password", "Nama Kamu", "Nomor Ponsel"], wl, ()) is None
+               and lang_mix(["Please enter your name", "Confirm password", "Forgot password", "Create account", "Masuk", "Nama Kamu"], wl, ()) is not None)
+        ids = [r["id"] for r in cf["inputs"]] + [r["id"] for r in cf["language"]]
+        expect("stable id: every row is CF-<4 hex digits> and unique within the bundle", ids and all(re.fullmatch(r"CF-[0-9a-f]{4}", i) for i in ids) and len(set(ids)) == len(ids), str(ids))
+        cmd = open(os.path.join(tc, "conflicts.md")).read(); rdm = open(os.path.join(tc, "README.md")).read()
+        expect("stable id: the first cell of the conflicts.md table is the same id", all(f"| {i} |" in cmd for i in ids))
+        expect("conflicts.md says it is used as the PRD's conflict / question candidates and the README points at it", "the PRD's conflict / question candidates" in cmd and "conflicts.md" in rdm and "This table is the PRD's conflict / question candidates" in rdm)
+        tc2, _, cf2 = build_fixture("main")
+        expect("stable id: the same input gets the same id when rebuilt (deterministic)", [r["id"] for r in cf2["inputs"]] + [r["id"] for r in cf2["language"]] == ids)
+        shutil.rmtree(tc2, ignore_errors=True)
+        many = cf_assign([{"key": f"k{i}"} for i in range(3000)], "input", lambda r: r["key"])
+        expect("stable id: even when 3000 are assigned, collisions grow a suffix and stay unique (format kept)", len({r["id"] for r in many}) == 3000 and all(re.fullmatch(r"CF-[0-9a-f]{4}", r["id"]) for r in many))
+        wl2, have2 = word_lang_table()
+        expect("the language judgment reads LANG_WORDS of ui-probe (no copy)", have2 and wl2.get("kata") == "id" and wl2.get("password") == "en")
+        expect("script judgment (Hangul · kana · Cyrillic)", phrase_lang("전화번호", wl) == "ko" and phrase_lang("ログイン", wl) == "ja" and phrase_lang("Пароль", wl) == "ru" and phrase_lang("Google", wl) is None)
+    finally:
+        shutil.rmtree(tc, ignore_errors=True)
+    tm, rcm, cfm = build_fixture("many")
+    try:
+        mdm = open(os.path.join(tm, "conflicts.md")).read()
+        expect("cap: of 14 structure conflicts only 12 rows are carried with \"and 2 more\", and manifest keeps the cut count too", rcm == 0 and len(cfm["inputs"]) == 12 and cfm["inputsMore"] == 2 and "and 2 more" in mdm, f"{len(cfm['inputs'])} {cfm.get('inputsMore')}")
+    finally:
+        shutil.rmtree(tm, ignore_errors=True)
+    tn, rcn, cfn = build_fixture("none")
+    try:
+        mdn = open(os.path.join(tn, "conflicts.md")).read()
+        expect("zero rows: with no conflicts conflicts.md is a one-line note and the PRD step does not read further", rcn == 0 and cfn["inputs"] == [] and cfn["language"] == [] and len(mdn.encode("utf-8")) < 300 and "does not need to read" in mdn, mdn)
+    finally:
+        shutil.rmtree(tn, ignore_errors=True)
     with tempfile.TemporaryDirectory() as t:
         rc, _ = run(cmd_check, t)
         expect("check before build cannot decide (2)", rc == 2)

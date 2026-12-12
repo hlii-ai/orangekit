@@ -49,7 +49,7 @@ MCP (`plugin:figma:figma`) connected — if MCP `whoami` fails, have the user au
 
 ## 1. Scope and output location
 
-- **Output**: `dev/docs/design/figma/<file-slug>/` in the consumer project (e.g. `dev/docs/design/figma/orangetopia-2026/`),
+- **Output**: `dev/docs/design/figma/<file-slug>/` in the consumer project (e.g. `dev/docs/design/figma/my-app-2026/`),
   or wherever the user says. `dev/docs/design/` is the same design-doc root as `/ui-ux-design`'s `MASTER.md` — never overwrite a directory of the same slug.
 - **Page scope**: from probe's page list, propose excluding presentation, draft, cover and archive pages, and ask **once**.
   If the user already named the pages, do not ask. Include the component page even though it has no screens — the instances' originals live there.
@@ -99,9 +99,12 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/figma_bundle.py build --out <bundle>
 | `components/candidates/*.md` | **Structures that repeat in three or more distinct screens but were never made a Figma component** — they become components in code |
 | `screens/<page>/*.md` | Per screen: preview, sibling states, prototype flow, node tree (positions, layout, tokens, instance links) |
 | `flows/<page>.md` | Flow diagrams drawn on the page (shapes and connectors) — Mermaid with branch labels, plus planning notes that point at screen elements |
+| `conflicts.md` | **Input conflicts table** — a) rows where the same input has a different structure from screen to screen (country select + input · fixed prefix + input · no prefix, dropdown, masking, toggle) + a recommendation (the description with the most function) b) language mix in screen text. **Each row has a stable id `CF-xxxx`** (also as `id` in the manifest `conflicts`). Same-named state-variant screens fold into one screen, and each table carries at most 12 rows. With no conflicts it is a one-line file that need not be read. A script makes it (zero tokens) |
 | `manifest.json` | Machine index of all of the above |
 | `assets/{screens,components,images,icons}/` | PNG and SVG. `images/crops/` holds the individual pieces for places that show only part of a sheet |
 | `crops` in `manifest.json` | Per crop: key · name · crop file · source sheet · rectangle (x/y/w/h as a ratio of the source) · use count · example node. The `image-crop <file>` line or the `piece x=…% y=…% w=…% h=…%` line in a screen document points at this |
+
+**The input conflicts table is the PRD's conflict / question candidates.** It raises, before building, what the after-implementation checks (`ui-probe` I8 · I10) catch with the same standard — for each row the PRD attaches the `CF-xxxx` id unchanged, takes it as a "conflict / question candidate", and asks the human in one batch with the recommendation (the description with the most function) applied to every screen. The bundle `README.md` carries the same note. The Latin-script language judgment reads `LANG_WORDS` of `ui-probe.browser.mjs` (not copied, so the two places never judge differently).
 
 ## 4. Naming — the only judgment the model makes in this skill
 
@@ -148,7 +151,7 @@ If the sheet file is on disk, crops are **cut locally** (when Pillow is availabl
 
 Give the bundle path, size (pages, screens, components, adopted candidates, images, image crops (files / rectangle only), Iconify icons, flow diagrams), fidelity (full/summary),
 token coverage per kind (low coverage means the file was drawn without tokens — say so), remaining warnings, and **one line telling the
-implementer to start from `<bundle>/README.md`** (if there are crops, add "do not draw the whole sheet; use the `image-crop` file as it is"). If `dev/docs/design/*/MASTER.md` already exists, say its values may differ from Figma —
+implementer to start from `<bundle>/README.md`**, and, if `conflicts.md` has rows, one line handing their count (input structure · language mix) to the PRD step as conflict / question candidates (if there are crops, add "do not draw the whole sheet; use the `image-crop` file as it is"). If `dev/docs/design/*/MASTER.md` already exists, say its values may differ from Figma —
 `tokens.json` from Figma wins, and which side to change is the user's call. The bundle is large (original images); if it will be committed, say so.
 
 ## Self-check

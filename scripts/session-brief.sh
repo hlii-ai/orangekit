@@ -212,7 +212,30 @@ if [ -d "$ORANGEKIT_ROOT/dev/active" ]; then
         head != "" && !done && /^- \[ \]/ { pending = 1 }
         END { if (pending && rf != "") printf "- next slice `%s` (%s) — read first, before the first write: %s\n", head, ws, rf }' "$tf" 2>/dev/null || true
     done
+    # Last session's handoff — only **points at** the newest file SessionEnd left (the body is not loaded: the lines above re-read the current state from the real files).
+    # Nothing used to read this file — it was left, but never reached the next session
+    LH=$(ls -1t "$(orangekit_handoff_dir)"/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].md 2>/dev/null || true); LH=${LH%%$'\n'*}
+    [ -z "$LH" ] || printf -- '- last session handoff: `%s` — uncommitted files and slice state at the end (compare against the current working tree when continuing)\n' "${LH#"$ORANGEKIT_ROOT"/}"
   fi
+fi
+
+# PRD items waiting for an answer — open `[question]` (the inputs disagree and deciding alone would split the implementation) and `[owner]` items. In a conversational session, ask before working.
+# Only a cheap grep. When it cannot count (no directory, grep failure) it prints nothing.
+_q_n=0; _o_n=0; _q_paths=""; _q_np=0
+for _pd in "$ORANGEKIT_ROOT/dev/docs/prd" "$ORANGEKIT_ROOT/docs/prd"; do
+  [ -d "$_pd" ] || continue
+  while IFS= read -r _pf; do
+    [ -n "$_pf" ] || continue
+    _a=$(orangekit_num "$(grep -ciE '^[[:space:]]*- \[ \][[:space:]]*\[(질문|question)\]' "$_pf" 2>/dev/null || true)")
+    _b=$(orangekit_num "$(grep -ciE '^[[:space:]]*- \[ \][[:space:]]*\[(소유자|owner)\]' "$_pf" 2>/dev/null || true)")
+    if [ $((_a + _b)) -gt 0 ]; then
+      _q_n=$((_q_n + _a)); _o_n=$((_o_n + _b))
+      if [ "$_q_np" -lt 2 ]; then _q_paths="${_q_paths:+$_q_paths, }${_pf#"$ORANGEKIT_ROOT"/}"; _q_np=$((_q_np + 1)); fi
+    fi
+  done <<<"$({ find "$_pd" -name '*.md' -type f -not -path '*/input-text/*' 2>/dev/null || true; } | sort)"
+done
+if [ $((_q_n + _o_n)) -gt 0 ]; then
+  printf -- '- %s question(s) and %s owner item(s) waiting for an answer (%s) — in a conversational session, ask before working (up to 4 at a time · recommendation as the first option)\n' "$_q_n" "$_o_n" "$_q_paths"
 fi
 
 # ── 3. Hook liveness (P1: a component does not vouch for itself) ──────
@@ -512,10 +535,20 @@ if [ -f "$LF" ]; then
   # a false positive is a candidate for narrowing, not promotion (rules/lessons.md) — it is kept out of the promotion candidates and reported separately
   CAND=$({ grep -oE '\[category: [^]]+\]' "$LF" 2>/dev/null || true; } \
     | sed 's/\[category: //;s/\]//' | sort | uniq -c | sort -rn \
-    | awk '$1>=3 && $2!="false-positive" {printf "%s(%s) ", $2, $1}')
+    | awk '$1>=3 && $2!="false-positive" && $2!="interaction-default" {printf "%s(%s) ", $2, $1}')
   [ -n "$CAND" ] && printf -- '- lesson promotion candidates: %s→ `bash "%s/scripts/doctor.sh" --lessons`\n' "$CAND" "$PLUGIN_ROOT"
   FPN=$(orangekit_num "$({ grep -c '^## \[category: false-positive\]' "$LF" 2>/dev/null || true; })")
   [ "$FPN" -ge 2 ] && printf -- '- %s false positives recorded — `--lessons` aggregates the narrowing candidates per guard (narrow the condition, do not add a rule)\n' "$FPN"
+  # An interaction default a person pointed out — one catalog id or new: kind is already a candidate for an upstream proposal. The script builds the draft
+  # (element type + the pointed-out/lesson lines only, the situation line is not copied). With no new draft it prints nothing — a pending draft
+  # is already counted by the hook-error banner above.
+  if grep -q '^## \[category: interaction-default\]' "$LF" 2>/dev/null; then
+    LDN=$(ORANGEKIT_STATE_DIR="$(orangekit_state_dir)" bash "$PLUGIN_ROOT/skills/orangekit-feedback/scripts/drafts.sh" lessons-draft "$LF" 2>/dev/null | grep -c . || true)
+    if [ "$(orangekit_num "$LDN")" -gt 0 ]; then
+      printf -- '- ✱ %s default-proposal draft(s) written (lesson record → catalog candidate): .claude/.orangekit/feedback-drafts/ — offer it **once** with AskUserQuestion ("Review & send" / "Not now"), and "Review & send" runs /orangekit-feedback: fill in the empty "Proposed default" and "Proposed exploration item", duplicate search, the full body, then File it / Edit / Dismiss\n' "$LDN"
+      orangekit_edge "session-start" "orangekit-feedback"
+    fi
+  fi
   RCAND=$({ grep -oE '\[request: [^]]+\]' "$LF" 2>/dev/null || true; } \
     | sed 's/\[request: //;s/\]//' | sort | uniq -c | sort -rn \
     | awk '$1>=3 {printf "%s(%s) ", $2, $1}')

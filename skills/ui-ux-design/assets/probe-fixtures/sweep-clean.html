@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Baseline for the ui-probe interaction sweep - length limit · blur alert (aria-invalid · role=alert) · disabled with a reason · code cells that clear when pressed. Anything reported here is a false positive. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>sweep clean</title><link rel="icon" href="data:,">
+  <style>body{margin:0;padding:16px;font:16px system-ui,sans-serif;background:#fff;color:#222} input{height:48px;font-size:16px;border:1px solid #555;box-sizing:border-box} .cells input{width:44px;text-align:center;margin-right:6px} button{height:48px;padding:0 20px;font-size:16px}</style></head>
+<body>
+  <form onsubmit="return false">
+    <label for="pl">Phone limited</label><br><input id="pl" type="tel" maxlength="15" aria-label="Phone limited"><br><br>
+    <label for="em">Mail</label><br><input id="em" type="email" aria-label="Mail"><br><br>
+    <div><label for="pb">Phone alert</label><br><input id="pb" type="tel" aria-label="Phone alert"><div id="pbm" role="alert"></div></div><br>
+    <div class="cells"><input aria-label="Code 1" maxlength="1" inputmode="numeric"><input aria-label="Code 2" maxlength="1" inputmode="numeric"><input aria-label="Code 3" maxlength="1" inputmode="numeric"><input aria-label="Code 4" maxlength="1" inputmode="numeric"></div><br>
+    <button type="submit" disabled aria-describedby="why">Send</button><p id="why">Fill every field to send.</p>
+  </form>
+  <script>
+    document.getElementById('em').addEventListener('blur', function (e) { if (e.target.value.length > 254) e.target.setAttribute('aria-invalid', 'true'); });
+    document.getElementById('pb').addEventListener('blur', function (e) { if (e.target.value.length > 15) document.getElementById('pbm').textContent = 'Too long'; });
+    var c = document.querySelectorAll('.cells input');
+    c.forEach(function (el, i) {
+      el.addEventListener('input', function () { if (el.value && c[i + 1]) c[i + 1].focus(); });
+      el.addEventListener('click', function () { c.forEach(function (x) { x.value = ''; }); c[0].focus(); });
+    });
+  </script>
+</body></html>

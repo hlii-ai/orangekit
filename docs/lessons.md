@@ -687,3 +687,67 @@
 - situation: The PRD of a design session with no instruction text settled a live map as one picture for everyone, a country picker as a single entry, and a "photo or video" attachment as photos only. The review in the same session found this, and the session ended with nothing applied.
 - mistake: (a) Seven screen analyses left two minutes before the PRD skill was loaded — none of them read the behavior contract, and their brief asked "what replaces this in our environment?". Those notes became the decision log and then the PRD's "basis". The rule against it ("default country" -> "the only country") was already written. (b) The findings existed only in messages, and the review skill applied "only approved improvements", so an unattended run had no way to apply them. The main session waited for a combined result from a subagent that had already ended, and the stop gate did not judge because no source had been edited.
 - lesson: Do not add a rule next to the rule that was broken — remove the intermediate step the rule does not reach. The only source of a requirement is the input the user gave (not a document an AI wrote, not the build environment), and a finding is kept as the state of the document, not as a report. The gate asks "is what this session made in a finished state?", not "what was edited?".
+
+## [category: workflow] The AI dropped a feature in the input as a "default" and the gate treated that as a decision
+
+- date: 2026-12-09
+- device: skills/prd-generator · skills/prd-reviewer · scripts/build-gate.sh
+- situation: The benchmark run9 PRD dropped one feature specified in the planning document (photo-based attribute analysis) from scope as a common decision. The grounds were "there is no model at runtime", unresolved rights, and "no frame upload", and §6 wrote it as "default, user confirmation recommended". With no PO in the run the default became the scope.
+- mistake: It used the environment as a source. Instead of a design that satisfies the conflict between inputs (server analysis ↔ no frame upload) — on-device inference — it resolved it by deleting the feature. It used a risk (data rights) as a reason to exclude. The "default" mark was not an open item, so it passed the PRD gate. The user's remark: "if it is in the planning document, you should have developed it".
+- lesson: Excluding a feature the input specified cannot be a default — the only sources are the input's own place or a user decision, and any other cut is an open item that holds the PRD in Draft. Resolve a conflict only by "satisfy both → otherwise choose one side", and leave a risk in the risk column. Details: orangekit-bench analysis/run9-harness-findings.md #27.
+
+## [category: workflow] A check with no place to accept a legitimate exception forces either a false entry or permanent incompleteness
+
+- date: 2026-12-09
+- device: skills/design-conformance/scripts/conformance.sh · skills/figma-asset-extractor/scripts/figma_bundle.py
+- situation: At the close of run9 the picture-usage check failed on 2 items. One was the extractor merging dots of the same shape and a different color into the first color and pointing at a picture different from the screen; the other was a draft element hidden by a sheet. The only way through was to write the implemented screen as "excluded", and the session refused.
+- mistake: The check's exception unit was the screen, so there was no way to legitimately drop one picture. The user's remark: "those two are not so much check failures as things to treat as exclusions".
+- lesson: A blocking device must accept a legitimate exception **with grounds** and let it through — fix the shape of the grounds (a PRD row · a user decision · an input mismatch) and have a machine cross-check it. With no place to accept an exception, the device invites a false entry. In the same release (3.55.0) the extractor's icon key now includes the color actually painted, removing the cause of the criteria splitting in two.
+
+## [category: workflow] The harness's standard is production, and token efficiency is a design standard
+
+- date: 2026-12-09
+- device: rules/backend-design.md · rules/workflow-routing.md · skills/test-driven-development
+- situation: In the run9 correction, demo data went into a migration switched on by default, and 63% of the total time was waiting on limits (the main session context grew to 890,000 tokens · the same full e2e repeated · flaky tests re-run).
+- mistake: The convenience of the test environment (reproducing the design scene · re-running until green) set the defaults. The user's remarks: "a tool used for real production-level implementation", "harness engineering and loop engineering that always consider an efficient approach so as not to overuse token cost", "flaky tests are also harness improvement items".
+- lesson: Production is the default and the test environment is a settings bundle on top of it (production settings carry no demo or mock keys). A repeating device has a machine-judged end condition, turns into diagnosis on the same failure twice, and lets documents carry state so the main context does not grow.
+
+## [category: rule] An unscoped efficiency rule put into an always-on card pushed out another phase's prohibition
+
+- date: 2026-12-10
+- device: rules/workflow-routing.md · scripts/security-check.sh (prior-knowledge gate)
+- situation: In the 3.55.0 working-copy rehearsal, main launched 6 screen-analysis subagents before `/prd-generator` and made analysis notes. The 3.54.0 rehearsal on the same input called the skill first.
+- mistake: The newly added "P4 orchestration" in the always-on card (split the delegation · reports go in files · main does not read long output) had no stated scope. "Do not hand out an analysis of the input separately" was one phrase in the P2 cell, and the "new product" row only matched when a planning document was present. The user's remark: "why did it suddenly become like that again? … so this never happens again".
+- lesson: When adding an always-on rule, write **when it applies** on the first line — an unscoped general rule beats another phase's prohibition. A prohibition where order matters (do not do this before the skill) is kept not by prose but by a machine judgement at that moment (the prior-knowledge gate).
+
+## [category: workflow] The harness's unit of specification · implementation · verification was the screen (the picture), so behavior was empty
+
+- date: 2026-12-11
+- device: skills/prd-reviewer/scripts/prd-lint.sh · skills/design-conformance/scripts/conformance.sh · skills/ui-ux-design/scripts/ui-probe.sh · scripts/build-gate.sh
+- situation: The user used the run9 output directly in the iOS simulator. The rules were implemented and the unit tests passed, yet Continue would not tap for no reason, the phone number took digits without end, a PIN typo could only be fixed with backspace, the country code was fixed at +62 (the same data built three times), the screen stayed zoomed after input, sub-screens had no back or edge swipe, and the back button looked different on every screen.
+- mistake: The PRD · contract · verification covered only the normal path and picture match — mentions per asset: 54 for screens : 1 for verification. Common behavior the input did not state (wrong input · fixing · back · close) was decided by nobody, policy values were not a unit of proof, and common features were rebuilt per screen. The user's remarks: "isn't it implemented focusing only on what shows on the screen in design", "for general and common features, the best option for user convenience — but you must not arbitrarily build a specific feature that was not defined", "one common feature and design identical on every page that needs it".
+- lesson: Change the unit to behavior (3.55.0 integrated plan G) — (1) a per-element-type baseline (behavior-contract) fills the input's silence but does not decide whether a feature exists (2) the PRD behavior table (F- field dictionary · R- rule table · display language · stack pinning · `.nav` per screen) (3) one field · common part used by every screen (conformance cross-check) (4) proof behavior first (build-gate F-/R- · acceptance-criteria item mapping, ui-probe interaction exploration) (5) a person's finding goes back as an element-type default (rules/lessons.md). Details: orangekit-bench analysis/run9-harness-findings.md #44~#56 · integrated plan G.
+
+## [category: workflow] The harness tried to cover in advance even the environment of a test a human does
+
+- date: 2026-12-11
+- device: skills/ui-ux-design (native-smoke.sh · real-env-checks.md) · scripts/build-gate.sh (the usage-test gate's native · human-check-list judgement)
+- situation: Enhancement items H3 · H4 put a simulator-run smoke, a local environment profile (certificates · proxy), and a human-check-list document with its gate judgement into the harness.
+- mistake: It bundled "the team trying it itself before handing over" and "worrying about the environment a human will test in on their behalf" into one layer. The latter differs per environment, so scripts only multiplied and the gate gained an exemption hole. The user's remark: "the harness is a product-development agent team … what a human tests is the human's own domain … if anything is added, ask which test environment they prefer and set it up immediately to match the answer".
+- lesson: The harness scope ends at the team's internal verification (a flow usage test that runs in a browser · input exploration). The human's test environment is asked once at close and set up as answered — not covered in advance by scripts and gates.
+
+## [category: workflow] Waiting time on limits was called "waste"
+
+- date: 2026-12-11
+- device: (report · analysis) orangekit-bench analysis/run9-harness-findings.md #23 · #32
+- situation: As grounds that the harness's "team" area is weak, it was reported that "the biggest waste (63% waiting on limits) came from here".
+- mistake: The waiting is the result of the plan's limit, not waste the harness made. What the harness can answer for is the **token consumption** that filled the limit quickly (duplicate builds · re-comparison · a growing main context), but the result (waiting) and the cause (consumption) were tied in one word, and the cause was also pinned entirely on the delegation structure. The user's remark: "if you mean the time waiting because the limit filled, that is a limit problem, not a waste problem".
+- lesson: When talking about efficiency, call only quantities the harness can change (tokens spent for the same result · repetition counts) waste, and record environmental results such as limits and waiting separately. Before pinning a cause on one area, split it by per-item figures.
+
+## [category: workflow] A skill that does not fire was compared as present/absent
+
+- date: 2026-12-11
+- device: skills/prompt-enhancer (measurement design)
+- situation: To see whether results worsen when the skill is removed, the same 6 requests were run 24 times each under two conditions, skill present/absent, twice (without and with the rule card).
+- mistake: It did not first confirm that the skill is actually invoked. Skill invocations were 0 in all 48 runs, so the two conditions were effectively the same condition, and the result comparison (full marks on both sides) measured nothing. One trial run had already shown 0 invocations, yet the whole set was run. The user's remark: "this seems like a meaningless verification".
+- lesson: A present/absent comparison needs **confirmation that the subject fires first** — if a few trial runs show 0 firing, stop the comparison and report "it does not fire" as the result. To measure the skill's value, compare a forced-firing condition (direct invocation) with non-invocation.

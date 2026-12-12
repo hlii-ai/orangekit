@@ -1,4 +1,4 @@
-<!-- orangekit-pack-ledger: app/react-native v3.35.0 -->
+<!-- orangekit-pack-ledger: app/react-native v3.55.0 -->
 
 # react-native pack — symbol ledger
 
@@ -60,3 +60,5 @@ The gate's orphan-import check treats this list as normal.
 | --- | --- | --- |
 | `TaskRow` | screens-and-states.md | What a list row looks like is the project's design — the pack only shows the `renderItem` slot of `FlatList` |
 | `TrustedWebView` | webview.md | An excerpt component that shows origin validation·navigation restriction assembled together. Which screen is a webview is a function of the shape (the seam's `shell-bridge.md`), so the pack does not own it |
+| `PhoneField` · `CodeInput` | common-fields.md | Component skeletons for the catalog items phone · code-input — the project may rename them |
+| `BackHeader` · `Sheet` · `notify` · `CameraCapture` | common-ui.md | Component skeletons for the catalog items back-header · close · toast · camera — the project may rename them |

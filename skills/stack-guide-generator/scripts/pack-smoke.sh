@@ -28,6 +28,10 @@
 # Layer ownership: extraction·stubbing·verdicts belong to this script (toolchain-agnostic); build·typecheck to profiles/<name>.sh.
 # A toolchain with no profile **reports its skip explicitly** (no silent omission).
 #
+# The test skeletons of the catalog recipes (`resources/common-*.md`) are, when claimed with `<!-- file: ...test.ts(x) -->`, **run** in addition to being type-checked
+# (recipe_tests in profiles/node-ts.sh — vitest + jsdom, with --online). If the tools are missing it reports explicitly that they were not checked. The RN pack (jest-expo) has no such run —
+# that pack's ledger.md records it as unverified under "Known gaps".
+#
 # Exit codes: 0 = no defects, 1 = defects, 2 = usage·asset error
 
 set -uo pipefail   # no -e: run every check to the end and emit the whole report
@@ -1053,6 +1057,28 @@ FXJSX
   if printf '%s' "$out" | grep -q 'combination \[auth=a1\] passed'; then ok "the repaired variant passes (verdict per combination)"
   else bad "the repaired variant combination did not pass"; fi
   fi
+
+  # Running the recipe scenario tests (recipe_tests in profiles/node-ts.sh) — vitest is faked to prove the wiring (runs without an install):
+  # the targets are only the *.test.ts(x) that common-*.md claims with `<!-- file: -->`; a failure is FAIL · missing tools is skip (unchecked) · success is ok
+  local rt="$fx/rt"; mkdir -p "$rt/units" "$rt/node_modules/.bin" "$rt/node_modules/jsdom"
+  rtrun() { ( ok() { echo "OK:$1"; }; bad() { echo "BAD:$1 $2"; }; skip() { echo "SKIP:$1"; }; . "$SCRIPT_DIR/profiles/node-ts.sh"; recipe_tests "$rt" ); }
+  printf 'u001.tsx\tsrc/x/A.test.tsx\tcommon-fields.md\t10\tfile\nu002.tsx\tsrc/x/L.test.tsx\tcommon-fields.md\t20\tlabel\nu003.tsx\tsrc/x/B.test.tsx\tcomplete-example.md\t30\tfile\n' > "$rt/.units.tsv"
+  out=$(rtrun)
+  if printf '%s' "$out" | grep -q '^SKIP:.*no vitest.*unchecked'; then ok "recipe_tests: with no vitest it reports unchecked explicitly instead of passing"
+  else bad "recipe_tests: silently passed a missing vitest" "$out"; fi
+  printf '#!/bin/bash\necho " FAIL  src/x/A.test.tsx > phone.1 a number starting with the same digits as the country code"\necho "AssertionError: expected 23456789 to be 9123456789"\nexit 1\n' > "$rt/node_modules/.bin/vitest"; chmod +x "$rt/node_modules/.bin/vitest"
+  out=$(rtrun)
+  if printf '%s' "$out" | grep -q '^BAD:Recipe scenario tests failed — of 1 files.*phone.1'; then ok "recipe_tests: a failing recipe test is a FAIL (the reason carries the failing scenario id)"
+  else bad "recipe_tests: missed a failing recipe test" "$out"; fi
+  if grep -q "'src/x/A.test.tsx'" "$rt/.recipe-vitest.config.mjs" && ! grep -qE 'L\.test\.tsx|B\.test\.tsx' "$rt/.recipe-vitest.config.mjs"; then ok "recipe_tests: only the file-claimed tests of common-*.md are targets (not labels · other resources' tests)"
+  else bad "recipe_tests: wrong target file selection" "$(cat "$rt/.recipe-vitest.config.mjs" 2>/dev/null | head -8 | tr '\n' ' ')"; fi
+  printf '#!/bin/bash\necho "      Tests  2 passed (2)"\nexit 0\n' > "$rt/node_modules/.bin/vitest"
+  out=$(rtrun)
+  if printf '%s' "$out" | grep -q '^OK:Recipe scenario tests passed — 1 files (Tests  2 passed (2))'; then ok "recipe_tests: on pass it is ok and carries the count (no false positive)"
+  else bad "recipe_tests: blocked a passing test" "$out"; fi
+  : > "$rt/.units.tsv"; printf 'u001.tsx\tsrc/x/L.test.tsx\tcommon-fields.md\t20\tlabel\n' > "$rt/.units.tsv"
+  out=$(rtrun); if [ -z "$out" ]; then ok "recipe_tests: with no targets it emits nothing"; else bad "recipe_tests: reported with no targets" "$out"; fi
+  unset -f rtrun
 }
 
 # ════════════════════════════════════════════════════════════════════

@@ -203,6 +203,30 @@ These are store policies that cannot be confirmed from the install — before re
 | The Google Play data safety form differs from what is actually collected | Collecting location·push tokens must be declared on the form <!-- unverified --> |
 | Changing the app's primary purpose over OTA | Treated as a change that bypasses review. OTA is for bug fixes·small improvements <!-- unverified --> |
 
+## 7. Slice completion evidence — passing unit tests is not passing the build
+
+jest and `tsc` see only JS. Transitive dependency mismatches · workspace packages that were never built · the release bundle blow up **only at the native build step**. Before finishing an app slice, run the checks below (in order; each is the premise of the next).
+
+| Check | Command | What it catches | Container (Linux) |
+| --- | --- | --- | --- |
+| Dependency consistency | `npx expo-doctor` · `npx expo install --check` | Packages that disagree with the version the SDK expects (e.g. reanimated ↔ worklets) | runs |
+| Workspace packages | The `build` script of the internal package (`packages/*`) the app imports (`npm run build -w <package>`) | No build output, so the bundle fails — the app's verification assumes that build | runs |
+| Release bundle | `npx expo export --platform ios` | A production-mode bundle failure · environment values that were not inlined | runs |
+| Prebuild and dependency resolution | `npx expo prebuild --no-install` → `pod install` on macOS | Native dependency resolution failure | up to prebuild. `pod install` is macOS only |
+
+**These checks are the project's single verify line.** Put the cells that run in a container (dependency consistency · release bundle) together with the type check and tests in `techStack.commands.verify` of `orangekit.config.json` — `orangekit-init` copies it from the preset (`presets/app/react-native.json`), and when a verify line exists build-gate counts a session as verified **only if it ran that line after the last edit** (a session that ran only unit tests is blocked). Splitting the line and running the parts separately is not recognized.
+
+```json
+"commands": { "verify": "npx tsc --noEmit && npm test && npx expo-doctor && npx expo install --check && npx expo export --platform ios" }
+```
+
+An app that imports internal packages (`packages/*`) adds that package's build before verify (`npm run build -w <package>`) — without the output the bundle fails.
+Do not put `prebuild` · `pod install` · `run:ios` in verify (they create `ios/` · `android/` and change the `android` · `ios` scripts in `package.json` to `expo run:*`, and
+`pod install` is macOS only and takes minutes). Do not pass a cell you cannot run as if it passed — leave `unverified: <reason> — <verification path>`, the same convention as the screen comparison table (e.g. `unverified: Linux container — pod install on macOS`).
+A project that commits `ios/` · `android/` (bare) uses the build command of those folders instead of prebuild. Even when the stack is not Expo, fill in the same three (dependency consistency · internal package build · release bundle) with that stack's commands and **put them in that stack's `commands.verify`** — the same gate enforces it.
+<!-- verified: expo@58.1.2 · react-native@0.88.2 (create-expo-app blank-typescript, Node 24 · npm 11) — `expo-doctor` 20/20 passed 3s · `expo install --check` 1s · `expo export --platform ios` 7s (Hermes bundle, `dist/` created — it is in the template .gitignore) · `expo prebuild --no-install` 5s (`ios/` · `android/` created, package.json scripts changed) · macOS CocoaPods 1.17.0 `pod install` 67s passed. The SDK in this cell is newer than the pack baseline (57), so only the command shapes were confirmed -->
+<!-- unverified: `npx expo run:ios` (simulator launch) was not run · the Android (gradle) build was not run because there is no JDK · SDK -->
+
 ## Misuse list ① — old habits → the current shape in Expo SDK 57
 
 | Old habit | Current shape |

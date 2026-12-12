@@ -95,6 +95,33 @@ Before showing the draft, scan it and replace each hit with `<redacted>`:
 - `password=` · `secret=` · `token=` · `api_key=` values, and credentials inside URLs (`https://user:pass@…`)
 - email addresses and internal hostnames
 
+### When the kind is "default proposal" — a body raised from a lesson
+
+When raising from a `[category: interaction-default]` entry of `docs/lessons.md` (a record of a person correcting behavior the input did not state),
+fill the body with the following instead of the template above. At session start `session-brief` makes one draft per lesson (`# orangekit default proposal: <catalog id | new: name>`)
+and puts it in the queue — it holds only the element type and the Correction/Lesson lines, and "Proposed default:" · "Proposed exploration item:" are empty (the Situation line was not copied).
+Fill those blanks from the lesson, and ask about a blank you do not have rather than inventing it:
+
+```markdown
+**Kind:** default proposal
+**orangekit:** <version> · **Claude Code:** <version> · **OS:** <os>
+
+### Element type
+<a catalog id, or `new: name` (a proposal for a new item of a kind not in the catalog)>
+### Situation (behavior the input was silent on)
+<behavior the planning document · design did not state but a person pointed out — at the level of an element type, with no service name · screen name · project data>
+### Human correction
+<what they said to fix, and how>
+### Proposed default
+<the sentence to put as it is into a catalog item / a behavior-contract row — only the behavior of an element that exists, no new function>
+### Proposed exploration item
+<a verdict ui-probe can see by machine — what is pressed or entered, and what must be observed to pass>
+### Basis
+<the number of lesson entries · the dates · the `doctor --lessons` output line>
+```
+
+The duplicate search (Step 2b), redaction and user confirmation (Step 3) are still passed through as they are. An element type that has been raised once becomes the default for the next service.
+
 ## Step 2b: Look for an existing issue first
 
 Before showing the draft, search open issues for the same problem so that one is not filed twice:

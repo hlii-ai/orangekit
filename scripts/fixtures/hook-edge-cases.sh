@@ -119,7 +119,7 @@ case "$BG" in *'"decision": "block"'*|*'"decision":"block"'*) ok "N3 an Edit wit
 # ── N6 · handoff lists an indented open task ─────────────────────────────
 P="$T/n6"; proj "$P"; mkdir -p "$P/dev/active/w"; printf -- '- [x] done\n  - [ ] nested open task\n' > "$P/dev/active/w/tasks.md"
 HO=$(printf '{"hook_event_name":"PreCompact","cwd":"%s"}' "$P" | (cd "$P" && CLAUDE_PLUGIN_ROOT="$R" CLAUDE_PROJECT_DIR="$P" ORANGEKIT_STATE_DIR="$P/.st" \
-     ORANGEKIT_HANDOFF_DIR="$P/.st/handoff" bash "$R/scripts/handoff.sh" 2>/dev/null) | jq -r '.additionalContext // empty' 2>/dev/null)
+     ORANGEKIT_HANDOFF_DIR="$P/.st/handoff" bash "$R/scripts/handoff.sh" 2>/dev/null))   # PreCompact output is plain text (it becomes the compaction-summary instructions)
 if printf '%s\n' "$HO" | grep -qx '  - nested open task' && printf '%s\n' "$HO" | grep -q 'progress 1/2'; then ok "N6 an indented task is counted and listed without its checkbox"
 else nok "N6 indented task" "$(printf '%s\n' "$HO" | grep -E 'progress|nested' | tr '\n' ' ')"; fi
 

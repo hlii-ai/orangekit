@@ -8,7 +8,7 @@
 #   doctor.sh --self-test  inject a real per-event stdin fixture into each hook → compare effects
 #   doctor.sh --graph      verify workflow.graph.json (unreachable nodes/edges)
 #   doctor.sh --usage      hook heartbeat · skill invocations · edge traversal
-#   doctor.sh --lessons    lessons.md category tally + promotion candidates · false-positive narrowing candidates (per guard)
+#   doctor.sh --lessons    lessons.md category tally + promotion candidates · false-positive narrowing candidates (per guard) · interaction-default findings (per element type)
 #   doctor.sh --consumer   consumer-layout proof (cache path + running hooks in an empty/pre-first-commit project)
 #   doctor.sh --inventory  per-area asset inventory (no verdicts — the input to /harness-evaluation)
 #   doctor.sh --all        all of the above (fast · self-test · graph · consumer · usage · lessons · inventory)
@@ -451,18 +451,8 @@ run_fast() {
     done
     [ "$sv" -eq 0 ] && ok "hook stdin reads — no path reopen"
 
-    # For PreCompact, plain stdout does not become context
-    local pc_scripts
-    pc_scripts=$(command -v jq >/dev/null 2>&1 && jq -r '.hooks.PreCompact[]?.hooks[]?.command // empty' "$hooks_json" 2>/dev/null | grep -oE '[a-z-]+\.sh' || true)
-    for s in $pc_scripts; do
-      [ -f "scripts/$s" ] || continue
-      if ! grep -q 'additionalContext' "scripts/$s" 2>/dev/null; then
-        bad "PreCompact hook '$s' does not use additionalContext" \
-            "plain PreCompact stdout does not enter the context (only SessionStart/UserPromptSubmit do)"
-      else
-        ok "PreCompact hook '$s' output spec conformant"
-      fi
-    done
+    # The output spec of PreCompact · SessionEnd is not a static grep — the "hook execution" below looks at the actual output
+    # (PreCompact = plain-text summary instructions · SessionEnd = no output — official hooks docs 2026-12-11)
 
   fi
 
@@ -1768,7 +1758,16 @@ run_self_test() {
     # If there is output, check that it is in a form the event supports
     if [ -n "$out" ]; then
       case "$event" in
-        Stop|SubagentStop|PreCompact|SessionEnd)
+        PreCompact)   # plain text becomes the summary instructions — emitting JSON would turn the instructions into a JSON string, and additionalContext is not in the supported list
+          if printf '%s' "$out" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            bad "$(basename "$f") [$event]: JSON output (for this event plain stdout becomes the summary instructions)"; continue
+          fi
+          if [ "${#out}" -gt 10000 ]; then bad "$(basename "$f") [$event]: output of ${#out} characters (summary-instruction limit 10,000)"; continue; fi
+          ;;
+        SessionEnd)   # output is discarded — if it printed anything, it was written in the belief that it arrives
+          bad "$(basename "$f") [$event]: stdout output (this event's output is discarded — what should be kept goes to a file)"; continue
+          ;;
+        Stop|SubagentStop)
           if printf '%s' "$out" | jq -e . >/dev/null 2>&1; then
             if printf '%s' "$out" | jq -e '.continue == false' >/dev/null 2>&1; then
               bad "$(basename "$f") [$event]: continue:false output (ends the session — a block is decision:block)"; continue
@@ -2291,9 +2290,10 @@ SKCASES
     _tl U "<command-name>/dev-docs-generator</command-name> feature 1" > "$nd/tr/docs-cmd.jsonl"
     _gate() {   # $1 tool $2 path or command (\n allowed) $3 transcript (-=none) $4 session
       local a; a=$(printf '%b' "$2")
-      _jqraw -nc --arg t "$1" --arg a "$a" --arg tp "$3" --arg s "$4" --arg cwd "$nd" \
+      _jqraw -nc --arg t "$1" --arg a "$a" --arg tp "$3" --arg s "$4" --arg cwd "$nd" --arg aid "${gaid:-}" --arg pr "${gprompt:-}" \
         '{session_id:$s,cwd:$cwd,tool_name:$t,hook_event_name:"PreToolUse"}
-         + (if $t=="Bash" then {tool_input:{command:$a}} else {tool_input:{file_path:$a,content:"x",old_string:"a",new_string:"b"}} end)
+         + (if $aid=="" then {} else {agent_id:$aid} end)
+         + (if $t=="Bash" then {tool_input:{command:$a}} else {tool_input:({file_path:$a,content:"x",old_string:"a",new_string:"b"} + (if $pr=="" then {} else {prompt:$pr} end))} end)
          + (if $tp=="-" then {} else {transcript_path:$tp} end)' \
         | _envi PATH="$PATH" HOME="$HOME" CLAUDE_PROJECT_DIR="$nd" ORANGEKIT_STATE_DIR="$nd/.state" CLAUDE_PLUGIN_ROOT="$ROOT" \
             bash "$ROOT/scripts/security-check.sh" >"$nd/out" 2>"$nd/err"
@@ -2304,7 +2304,8 @@ SKCASES
       [ "$gtr" = - ] || gtr="$nd/tr/$gtr.jsonl"
       gcode=0; _gate "$gtool" "$garg" "$gtr" "$gsid" || gcode=$?
       gerr=$(cat "$nd/err" "$nd/out" 2>/dev/null)
-      if [ "$gcode" -eq "$gwant" ] && { [ "$gexp" = "-" ] || <<<"$gerr" grep -qF -- "$gexp"; }; then
+      # gwant `*` = any exit code · gexp `!text` = that text must be **absent** from the output (judge this gate alone, without leaning on another gate's reason)
+      if { [ "$gwant" = "*" ] || [ "$gcode" -eq "$gwant" ]; } && { [ "$gexp" = "-" ] || case "$gexp" in '!'*) ! <<<"$gerr" grep -qF -- "${gexp#!}" ;; *) <<<"$gerr" grep -qF -- "$gexp" ;; esac; }; then
         gok=$((gok+1))
       else
         gbad=$((gbad+1)); bad "prior-knowledge gate: $glabel → exit $gcode (expected $gwant, reason \"$gexp\")" "$(printf '%s' "$gerr" | head -3)$(case "${OSTYPE:-}" in msys*|cygwin*|win*) printf ' [windows: root=%s · fixture path as jq sees it=%s]' "$nd" "$(_jqraw -nr --arg a "$nd/x" '$a' 2>&1 | head -1)" ;; esac)"
@@ -2350,6 +2351,173 @@ SKCASES
 CASES
     done
     [ "$gbad" -eq 0 ] && ok "security-check: prior-knowledge gate $gok/$gok — write only after calling the owning card · skill (Write · Bash), once per item per session, undecidable passes"
+    # ── PRD-first gate — when there is input and no PRD, analysing the input comes first, through /prd-generator ──
+    # Measured (2026-12-10 rehearsal): the main session launched 6 "screen analysis" subagents in parallel in one message, ahead of the skill, and wrote dev/docs/analysis notes.
+    # To prove: (1) the first delegation exits 2 with a reason, then every delegation inside the 30-second window (6 in parallel) is blocked, and after the window it passes (the escape)
+    # (2) after the skill is called (subagents included) it passes (3) no input · a PRD exists (folder · single file) · only a stack doc, README or dotfiles · undecidable pass
+    # (4) writes are blocked only when shaped like analysis notes (analysis · notes · brief ..., after folding `..`, Bash heredocs included), and council · business · api · research and the like pass
+    local pfbase="$nd" pfn pfok0=$gok
+    _tl S "orangekit-product:prd-generator" > "$nd/tr/prdgen.jsonl"
+    for pfn in in noin prd txt man stk ds ko rd sp; do mkdir -p "$pfbase/pf-$pfn/tr"; cp "$pfbase"/tr/*.jsonl "$pfbase/pf-$pfn/tr/"; done
+    printf 'spec\n' > "$pfbase/pf-in/docs-input.md"; mkdir -p "$pfbase/pf-in/docs/input" "$pfbase/pf-prd/dev/docs/prd" "$pfbase/pf-txt/docs/input" "$pfbase/pf-txt/dev/docs/prd/input-text" "$pfbase/pf-man/dev/docs/design/figma"
+    printf 'spec\n' > "$pfbase/pf-in/docs/input/spec.md"
+    printf 'spec\n' > "$pfbase/pf-prd/dev/docs/prd/phase-1.md"; mkdir -p "$pfbase/pf-prd/docs/input"; printf 'spec\n' > "$pfbase/pf-prd/docs/input/spec.md"
+    printf 'x\n' > "$pfbase/pf-txt/docs/input/spec.md"; printf 'x\n' > "$pfbase/pf-txt/dev/docs/prd/input-text/a.md"
+    printf '{}\n' > "$pfbase/pf-man/dev/docs/design/figma/manifest.json"
+    mkdir -p "$pfbase/pf-stk/docs/input"; printf 'stack\n' > "$pfbase/pf-stk/docs/input/tech-stack.en.html"
+    mkdir -p "$pfbase/pf-ds/docs/input" "$pfbase/pf-ko/docs/input" "$pfbase/pf-rd/docs/input" "$pfbase/pf-sp/docs/input" "$pfbase/pf-sp/dev/docs"
+    printf 'stack\n' > "$pfbase/pf-ds/docs/input/tech-stack.html"; printf 'x' > "$pfbase/pf-ds/docs/input/.DS_Store"
+    printf 'stack\n' > "$pfbase/pf-ko/docs/input/기술스택.html"
+    printf 'readme\n' > "$pfbase/pf-rd/docs/input/README.md"
+    printf 'spec\n' > "$pfbase/pf-sp/docs/input/spec.md"; printf '# PRD\n' > "$pfbase/pf-sp/dev/docs/prd.md"
+    while IFS='|' read -r pfn gwant gexp gtool garg gtr gsid glabel; do
+      [ -z "$pfn" ] && continue
+      nd="$pfbase/pf-$pfn"
+      _gcase "$gwant" "$gexp" "$gtool" "$garg" "$gtr" "prdfirst-$gsid" "[PRD first] $glabel"
+    done <<'CASES'
+in|2|PRD first|Agent|x|none|a1|only input and no PRD · first delegation before the skill -> blocked (analysis is /prd-generator Step 2)
+in|2|/prd-generator|Agent|x|none|a1b|(the reason names the skill — the first delegation of a new session)
+in|2|PRD first|Agent|x|none|a1b|a second delegation in the same session is also blocked inside the window (30 seconds)
+in|0|-|Agent|x|prdgen|a2|prd-generator was already called -> delegation passes
+in|0|-|Task|x|prdgen|a3|a delegation named Task gets the same judgement, and the skill was called so it passes
+noin|0|-|Agent|x|none|a4|no input -> pass
+prd|0|-|Agent|x|none|a5|a PRD already exists -> pass
+sp|0|-|Agent|x|none|a5b|a single file dev/docs/prd.md also counts as a PRD -> pass
+txt|2|PRD first|Agent|x|none|a6|only input-text in the PRD folder (not a PRD) -> blocked
+man|2|PRD first|Agent|x|none|a7|a design bundle manifest.json alone is input -> blocked
+stk|0|-|Agent|x|none|a9|only a stack doc (tech-stack) -> not requirement input -> delegation passes
+ds|0|-|Agent|x|none|a9b|only tech-stack.html + .DS_Store -> a dotfile is not input and the stack doc is not either -> pass
+ko|0|-|Agent|x|none|a9c|only 기술스택.html -> a stack doc (Korean name) -> pass
+rd|0|-|Agent|x|none|a9d|only README.md -> not input -> pass
+stk|0|-|Write|dev/docs/analysis/x.md|none|a10|only a stack doc -> writing an analysis note passes too
+in|0|-|Agent|x|-|a8|no transcript (undecidable) -> not blocked
+in|2|PRD first|Write|dev/docs/analysis/x.md|none|w1|writing an analysis note before the skill -> blocked (a subagent's notes go through this path too)
+in|2|PRD first|Write|dev/docs/analysis/x.md|none|w1|the same write again -> blocked again (a write is not once-only, the remedy is to call the skill)
+in|2|PRD first|Write|docs/screens/notes/home.md|none|w1b|a notes folder under docs/ is also shaped like an analysis note -> blocked
+in|2|PRD first|Write|dev/docs/council/../analysis/x.md|none|w1c|folding `..` gives analysis -> blocked
+in|0|-|Write|dev/docs/analysis/../council/x.md|none|w1d|folding `..` gives council -> pass
+in|2|PRD first|Bash|cat > dev/docs/analysis/x.md <<'EOF'\nhello\nEOF|none|w1e|writing an analysis note with a Bash heredoc -> blocked
+in|2|PRD first|Bash|echo hi > dev/docs/notes/a.md|none|w1f|writing notes with a Bash redirect -> blocked
+in|0|-|Bash|cat > dev/docs/council/x.md <<'EOF'\nhello\nEOF|none|w1g|a council document through Bash -> pass
+in|0|-|Write|dev/docs/analysis/x.md|prdgen|w2|after the skill was called -> pass
+in|0|-|Write|dev/docs/research/x.md|none|w3|the output location of /research -> pass
+in|0|-|Write|dev/docs/design/figma/tokens.md|none|w4|the output location of /figma-asset-extractor -> pass
+in|*|!PRD first|Write|dev/docs/prd/phase-1.md|none|w5|writing a PRD is not this gate's jurisdiction — even if another gate blocks it, this gate's reason (PRD first) must be absent
+in|0|-|Write|dev/docs/input-text/a.md|none|w6|the location of the text conversion of the input -> pass
+in|0|-|Write|src/app.ts|none|w7|outside dev/docs -> not this gate's jurisdiction
+in|0|-|Write|dev/docs/analysis/x.md|-|w8|no transcript (undecidable) -> not blocked
+noin|0|-|Write|dev/docs/analysis/x.md|none|w9|no input -> pass
+in|0|-|Write|dev/docs/council/x.md|none|w10|a council document -> pass
+in|0|-|Write|dev/docs/business/x.md|none|w10b|a business document -> pass
+in|0|-|Write|dev/docs/api/x.md|none|w10c|an api document -> pass
+in|0|-|Write|dev/docs/database/x.md|none|w10d|a database document -> pass
+in|0|-|Write|dev/docs/research/competitors.md|none|w10e|a research document -> pass
+in|0|-|Write|dev/docs/architecture/overview.md|none|w10f|an architecture document -> pass
+in|0|-|Write|docs/service/flow.md|none|w10g|a docs/service document -> pass
+CASES
+    # Parallel delegation: 6 go out one after another in one message — after the first block, everything inside the window is blocked
+    nd="$pfbase/pf-in"
+    for pfn in 1 2 3 4 5 6; do
+      _gcase 2 "PRD first" Agent x none "par" "[PRD first] parallel delegation $pfn/6 -> inside the window (30 seconds), so all blocked"
+    done
+    # After the window (the state file's mtime pushed into the past) -> pass (the escape: a delegation that is not input analysis is not locked out)
+    touch -t 202001010000 "$nd/.state/prd-first-gate.par" 2>/dev/null
+    _gcase 0 - Agent x none "par" "[PRD first] a delegation after the window (30 seconds) -> pass (the escape)"
+    # A subagent's (agent_id present) delegation · write after the skill call -> pass
+    gaid="agent-abc"
+    _gcase 2 "!PRD first" Agent x prdgen "sub1" "[PRD first] a subagent's (agent_id) delegation after the skill call -> the PRD-first gate passes (what blocks is \"Do not re-delegate\" in the delegation gate below)"
+    _gcase 0 - Write dev/docs/analysis/x.md prdgen "sub2" "[PRD first] a subagent's write after the skill call -> pass"
+    _gcase 2 "PRD first" Write dev/docs/analysis/x.md none "sub3" "[PRD first] a subagent's analysis note before the skill call -> blocked"
+    gaid=""
+    nd="$pfbase"
+    [ "$gbad" -eq 0 ] && ok "security-check: PRD-first gate $((gok-pfok0))/$((gok-pfok0)) — with only input and no PRD, delegations before the skill (30-second window after the first block) and writes shaped like analysis notes (Write · Bash) are blocked, and a skill call · a PRD exists · no input · only a stack doc · undecidable pass"
+    # ── Delegation gate — enforcing the three sentences of P4 "Delegating" (run9: where a rule that existed only as a sentence was broken — #1 a rewritten brief · #2 prerequisites · #4 re-delegation) ──
+    # To prove: (1) a delegation inside a subagent is blocked once per that agent (30-second window) and passes after the window (2) if the "Blocked by" of the slice pointed at is open it is blocked,
+    # and updating the checks passes immediately even inside the window (3) a slice id without the tasks.md path is blocked (4) no slice mentioned · one slice · no tasks.md · a similar id (S20) pass
+    local dgok0=$gok dgd="$pfbase/dg" dgone="$pfbase/dg1"
+    mkdir -p "$dgd/tr" "$dgd/dev/active/feat" "$dgone/tr" "$dgone/dev/active/feat"; cp "$pfbase"/tr/*.jsonl "$dgd/tr/"; cp "$pfbase"/tr/*.jsonl "$dgone/tr/"
+    printf '# Work\n\n### S1. Contract\n- Blocked by: none\n- [ ] a\n\n### S2. Screen\n- Blocked by: S1\n- [ ] b\n\n### S3. Integration verification · close\n- Blocked by: all previous slices\n- [ ] c\n' > "$dgd/dev/active/feat/tasks.md"
+    printf '# Work\n\n### S1. Only one\n- Blocked by: none\n- [ ] a\n' > "$dgone/dev/active/feat/tasks.md"
+    nd="$dgd"
+    gprompt='Take slice S2 — read the block of dev/active/feat/tasks.md verbatim'
+    _gcase 2 "Blocked-by items are not finished" Agent x none "dg-b1" "[delegation] delegating S2 while its blocker S1 is open -> blocked"
+    _gcase 2 "S2 <- blocked by S1" Agent x none "dg-b1" "[delegation] the reason names the slice and the prerequisite slice (a retry inside the window is blocked too)"
+    gprompt='S1 — dev/active/feat/tasks.md'
+    _gcase 0 - Agent x none "dg-p1" "[delegation] S1 with no blocker + path present -> pass"
+    gprompt='Implement S1. The map may be replaced with SVG'
+    _gcase 2 "The brief is a slice id + the tasks.md path" Agent x none "dg-n1" "[delegation] only a slice id and no tasks.md path (a rewritten brief) -> blocked"
+    gprompt='S2를 구현'
+    _gcase 2 "Blocked-by items are not finished" Task x none "dg-n2" "[delegation] an id with a Korean particle attached (S2를) · named Task -> the same judgement (the blocker comes first)"
+    gprompt='Look into the code around S20'
+    _gcase 0 - Agent x none "dg-p2" "[delegation] a similar id (S20) is not S2 -> pass"
+    gprompt='Look into the authentication flow in the codebase'
+    _gcase 0 - Agent x none "dg-p3" "[delegation] a delegation that does not point at a slice (research · review) -> pass"
+    gprompt='S3 integration verification — dev/active/feat/tasks.md'
+    _gcase 2 "S3 <- blocked by S1" Agent x none "dg-b2" "[delegation] S3, blocked by \"all previous slices\" -> blocked, naming the open earlier slice"
+    # Updating the checks (fixing the reason) passes immediately even inside the window
+    sed 's/- \[ \] a/- [x] a/' "$dgd/dev/active/feat/tasks.md" > "$dgd/t.new" && mv "$dgd/t.new" "$dgd/dev/active/feat/tasks.md"
+    gprompt='Take slice S2 — read the block of dev/active/feat/tasks.md verbatim'
+    _gcase 0 - Agent x none "dg-b1" "[delegation] a delegation of S2 in the same session after closing S1 -> passes even inside the window (the reason is gone)"
+    # After the window (the escape) — passes even if the reason remains
+    gprompt='S3 integration verification — dev/active/feat/tasks.md'
+    touch -t 202001010000 "$nd/.state/deleg-gate.blocked.dg-b2" 2>/dev/null
+    _gcase 0 - Agent x none "dg-b2" "[delegation] after the window (30 seconds) -> pass (the escape)"
+    # Re-delegation — a delegation inside a subagent (agent_id)
+    gprompt='Split the sub-work and hand it off'; gaid="agent-n1"
+    _gcase 2 "Do not re-delegate" Agent x none "dg-s1" "[delegation] a delegation inside a subagent -> blocked"
+    _gcase 2 "Do not re-delegate" Agent x none "dg-s1" "[delegation] a parallel delegation by the same agent (inside the window) -> blocked"
+    gaid="agent-n2"
+    _gcase 2 "Do not re-delegate" Agent x none "dg-s1" "[delegation] a different subagent is blocked on its own share"
+    touch -t 202001010000 "$nd/.state/deleg-gate.nested.dg-s1.agent-agent-n2" 2>/dev/null
+    _gcase 0 - Agent x none "dg-s1" "[delegation] a delegation by that agent after the window -> pass (the escape)"
+    gaid=""
+    # Undecidable · not a target
+    nd="$dgone"; gprompt='Implement S1'
+    _gcase 0 - Agent x none "dg-o1" "[delegation] a task list with one slice (a scale the main session does itself) -> pass"
+    nd="$pfbase/pf-prd"; gprompt='Implement S1'
+    _gcase 0 - Agent x none "dg-o2" "[delegation] no tasks.md -> pass"
+    gprompt=""; nd="$pfbase"
+    [ "$gbad" -eq 0 ] && ok "security-check: delegation gate $((gok-dgok0))/$((gok-dgok0)) — re-delegation · an open \"Blocked by\" · a brief with no path are blocked once (30-second window), and fixing the reason passes at once, as do after the window and not a target"
+    # ── Shared run gate — enforcing P4 "Parallel" (run9 #8 · #15 · #23b: 197 builds · 190 boots across subagents) ──
+    # To prove: (1) when a subagent runs a command declared on the plan.md "Shared run" line (including the form with leading environment variables · nohup stripped) it is blocked once per that agent and passes after the window
+    # (2) a command different from the declaration · text inside quotes · a heredoc body · the main session · a plan with only a placeholder pass (3) if the main session delegates a slice while that line is a placeholder it is blocked, and filling it in or "none" passes at once
+    local srok0=$gok srd="$pfbase/sr" srp="$pfbase/sr-ph" srn="$pfbase/sr-no"
+    for nd in "$srd" "$srp" "$srn"; do
+      mkdir -p "$nd/tr" "$nd/dev/active/feat"; cp "$pfbase"/tr/*.jsonl "$nd/tr/"
+      printf '# Work\n\n### S1. Contract\n- Blocked by: none\n- [ ] a\n\n### S2. Screen\n- Blocked by: none\n- [ ] b\n' > "$nd/dev/active/feat/tasks.md"
+    done
+    printf '## Verification path\n- Shared run: `pnpm build` · `node apps/api/dist/main.js` · http://localhost:3000 · `make stop` · `make` — build and boot once per source state\n' > "$srd/dev/active/feat/plan.md"
+    printf '## Verification path\n- Shared run: {build · start · stop commands, each in backticks + the address. If there is nothing to start, "none"} — build and boot once per source state\n' > "$srp/dev/active/feat/plan.md"
+    printf '## Verification path\n- Shared run: none — library\n' > "$srn/dev/active/feat/plan.md"
+    nd="$srd"; gprompt=""; gaid="agent-r1"
+    _gcase 2 "There is one shared run" Bash "PORT=3806 nohup node apps/api/dist/main.js > /tmp/a.log 2>&1 &" none "sr-1" "[shared run] a subagent runs the declared start command with environment variables · nohup attached -> blocked (the real shape from run9)"
+    _gcase 2 "node apps/api/dist/main.js" Bash "cd /work && node apps/api/dist/main.js --port 3807" none "sr-1" "[shared run] a retry by the same agent (inside the window · arguments attached) -> blocked, naming the declared command"
+    touch -t 202001010000 "$nd/.state/deleg-gate.shared.sr-1.agent-agent-r1" 2>/dev/null
+    _gcase 0 - Bash "PORT=3806 nohup node apps/api/dist/main.js &" none "sr-1" "[shared run] that agent after the window -> pass (the escape for when its own instance is legitimate)"
+    gaid="agent-r2"
+    _gcase 2 "pnpm build" Bash "cd apps/web && pnpm build --outDir dist-w2" none "sr-1" "[shared run] another agent's build (arguments attached) -> blocked on its own share"
+    gaid="agent-r3"
+    _gcase 2 "make stop" Bash "make stop" none "sr-1" "[shared run] a subagent runs the stop command -> blocked (the place that kills someone else's server)"
+    gaid="agent-r4"
+    _gcase 0 - Bash "pnpm test" none "sr-1" "[shared run] a command not in the declaration -> pass"
+    _gcase 0 - Bash "pnpm build:docs" none "sr-1" "[shared run] a different command that shares only a prefix with the declaration -> pass"
+    _gcase 0 - Bash "make test" none "sr-1" "[shared run] a one-word declaration (make) matches only exactly -> make test passes"
+    _gcase 0 - Bash "echo 'pnpm build is done by the main session'" none "sr-1" "[shared run] text inside quotes (not the first token) -> pass"
+    _gcase 0 - Bash "cat > /tmp/s.sh <<'EOF'\npnpm build\nEOF" none "sr-1" "[shared run] a heredoc body (writing, not running) -> pass"
+    gaid=""
+    _gcase 0 - Bash "pnpm build && node apps/api/dist/main.js" none "sr-2" "[shared run] the main session is the one that starts it -> pass"
+    nd="$srp"; gaid="agent-r5"
+    _gcase 0 - Bash "pnpm build" none "sr-3" "[shared run] a plan with only a placeholder (no declaration = undecidable) -> pass"
+    gaid=""; gprompt='S1 — dev/active/feat/tasks.md'
+    _gcase 2 "The shared run is empty" Agent x none "sr-4" "[shared run] delegating a slice while that line is a placeholder -> blocked"
+    printf '## Verification path\n- Shared run: `pnpm build` · `pnpm start` · http://localhost:3000\n' > "$srp/dev/active/feat/plan.md"
+    _gcase 0 - Agent x none "sr-4" "[shared run] a delegation in the same session after filling the line -> passes even inside the window (the reason is gone)"
+    nd="$srn"
+    _gcase 0 - Agent x none "sr-5" "[shared run] a plan that wrote \"none\" -> pass"
+    nd="$dgd"; gprompt='S1 — dev/active/feat/tasks.md'
+    _gcase "*" "!The shared run is empty" Agent x none "sr-6" "[shared run] work with no plan.md (an old plan) -> not blocked for this reason"
+    gprompt=""; nd="$pfbase"
+    [ "$gbad" -eq 0 ] && ok "security-check: shared run gate $((gok-srok0))/$((gok-srok0)) — a subagent's declared build · start · stop is blocked once (30-second window), and outside the declaration · quotes · heredoc · main · no declaration pass · a delegation under a placeholder plan is blocked once until it is filled in"
     # `--owning` — the lookup the planning stage uses to fill in a slice's "Read first". It must be the same judgement as the gate (the same function is used)
     local own
     own=$(cd "$nd" && CLAUDE_PROJECT_DIR="$nd" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$ROOT/scripts/security-check.sh" --owning migrations/0009_x.sql notes.txt 2>/dev/null)
@@ -2765,6 +2933,53 @@ FXP
     rm -rf "$ef"
   fi
 
+  sec "interaction-default findings tally (--lessons)"
+  # H6: the element-type key = a catalog id. A free-form name is mapped to an id by the INDEX table (item name · keywords column), `new:` is a proposal for a new item,
+  # anything else is a warning (not a candidate). One entry is already a candidate. It must not depend on the locale — run it under three locales and see the same result.
+  # The fixture catalog is pointed at with ORANGEKIT_CATALOG_INDEX, so it is self-contained regardless of the column layout of the real INDEX.
+  local ixd ixo ixl
+  ixd=$(mktemp -d 2>/dev/null) || ixd=""
+  if [ -z "$ixd" ]; then
+    warn "could not create a temporary directory" "element-type tally fixture skipped"
+  else
+    mkdir -p "$ixd/docs"
+    printf '| id | Item | Recipe section | Keywords |\n| --- | --- | --- | --- |\n| `phone` | Phone number (country picker) | x | cellphone, Mobile |\n| `birthdate` | Date of birth | x | |\n' > "$ixd/INDEX.md"
+    {
+      printf '# lessons\n\n'
+      printf '## [category: interaction-default]\n- Element type: phone\n- Correction: the country picker is decoration\n\n'
+      printf '## [category: interaction-default]\n- Element type: cellphone\n- Correction: pasting fails\n\n'
+      printf '## [category: interaction-default]\n- Element type: MOBILE\n- Correction: alias case\n\n'
+      printf '## [category: interaction-default]\n- Element type: birthdate\n- Correction: an out-of-range value can be picked\n\n'
+      printf '## [category: interaction-default]\n- Element type: new: amount input\n- Correction: no comma separators\n\n'
+      printf '## [category: interaction-default]\n- Correction: a record with no line\n\n'
+      printf '## [category: interaction-default]\n- Element type: phonenumbertypo\n- Correction: x\n\n'
+    } > "$ixd/docs/lessons.md"
+    for ixl in C C.UTF-8 en_US.UTF-8; do
+      ixo=$(LC_ALL=$ixl ORANGEKIT_CATALOG_INDEX="$ixd/INDEX.md" CLAUDE_PROJECT_DIR="$ixd" bash "$ROOT/scripts/doctor.sh" --lessons 2>&1 || true)
+      printf '%s\n' "$ixo" | grep -E '^ +phone +3 finding\(s\).*promotion candidate' >/dev/null \
+        && ok "aliases (cellphone · MOBILE) gather under the id and count as the same type [LC_ALL=$ixl]" \
+        || bad "aliases were not merged into the catalog id [LC_ALL=$ixl]" "got: $(printf '%s' "$ixo" | grep 'phone' | head -1)"
+      printf '%s\n' "$ixo" | grep -E '^ +birthdate +1 finding\(s\).*promotion candidate' >/dev/null \
+        && ok "one entry of an element type -> a candidate [LC_ALL=$ixl]" \
+        || bad "one entry of an element type was not reported as a candidate [LC_ALL=$ixl]" "only one accumulates in a single repository — cross-counting is upstream's job"
+      printf '%s\n' "$ixo" | grep -E '^ +new: amount input +1 finding\(s\).*promotion candidate' >/dev/null \
+        && ok "a new: type -> a candidate for proposing a new item [LC_ALL=$ixl]" \
+        || bad "a new: type was not reported as a candidate [LC_ALL=$ixl]"
+      printf '%s\n' "$ixo" | grep -E '\(cannot infer\) +1 finding\(s\)' >/dev/null \
+        && ok "no element-type line -> (cannot infer) [LC_ALL=$ixl]" \
+        || bad "a record with no element-type line was not shown as (cannot infer) [LC_ALL=$ixl]"
+      printf '%s\n' "$ixo" | grep -E '^ +phonenumbertypo +1 finding\(s\)' | grep -q 'unknown element type' \
+        && ! printf '%s\n' "$ixo" | grep -E '^ +phonenumbertypo +1 finding\(s\)' | grep -q 'promotion candidate' \
+        && printf '%s\n' "$ixo" | grep -q '1 unknown element type(s)' \
+        && ok "a typo type -> a warning, not a candidate [LC_ALL=$ixl]" \
+        || bad "an unknown element type was not warned about or became a candidate [LC_ALL=$ixl]"
+      printf '%s\n' "$ixo" | grep -E '^ *interaction-default ' | grep -q 'promotion candidate — no corresponding rule card' \
+        && bad "interaction-default was reported as a rule-card promotion candidate in the general table [LC_ALL=$ixl]" "this category is a catalog promotion" \
+        || ok "the general table does not put interaction-default forward as a rule-card candidate [LC_ALL=$ixl]"
+    done
+    rm -rf "$ixd"
+  fi
+
   sec "feedback drafts at session start"
   # ③ a new hook error is drafted as a report; one already sent is not drafted again (one run proves both)
   local fdp fdo fds fdn
@@ -2789,6 +3004,46 @@ FXP
           "expected exactly the new error drafted and announced, and the sent one skipped"
     fi
     rm -rf "$fdp"
+  fi
+
+  sec "lesson -> default-proposal draft (session start)"
+  # one interaction-default lesson -> one draft (the script builds it), once sent it is not made again, the situation line is not in the draft
+  local ldp ldo ldn ldl
+  ldp=$(mktemp -d 2>/dev/null) || ldp=""
+  if [ -z "$ldp" ]; then
+    warn "could not create a temporary directory" "lesson draft fixture skipped"
+  else
+    mkdir -p "$ldp/docs" "$ldp/.claude/.orangekit"
+    printf '| id | Item | Recipe section | Keywords |\n| --- | --- | --- | --- |\n| `phone` | Phone number (country picker) | x | cellphone |\n' > "$ldp/INDEX.md"
+    printf '## [category: interaction-default] Title LEAKTITLE\n- Situation: LEAKSVC sign-up screen\n- Element type: cellphone\n- Correction: pasting fails\n- Lesson: sanitize on receipt\n' > "$ldp/docs/lessons.md"
+    for ldl in C en_US.UTF-8; do
+      rm -rf "$ldp/.claude/.orangekit/feedback-drafts"
+      ldo=$(LC_ALL=$ldl ORANGEKIT_CATALOG_INDEX="$ldp/INDEX.md" ORANGEKIT_STATE_DIR="$ldp/.claude/.orangekit" ORANGEKIT_ROOT="$ldp" CLAUDE_PROJECT_DIR="$ldp" \
+            bash scripts/session-brief.sh <<< '{}' 2>/dev/null || true)
+      ldn=$(num "$(ls "$ldp/.claude/.orangekit/feedback-drafts"/*.md 2>/dev/null | wc -l)")
+      if [ "$ldn" -eq 1 ] && grep -q '1 default-proposal draft' <<< "$ldo" \
+         && grep -q '^phone$' "$ldp/.claude/.orangekit/feedback-drafts"/*.md && grep -q 'pasting fails' "$ldp/.claude/.orangekit/feedback-drafts"/*.md \
+         && grep -q '^Proposed default:$' "$ldp/.claude/.orangekit/feedback-drafts"/*.md; then
+        ok "a lesson record becomes a catalog-id draft and is announced at session start [LC_ALL=$ldl]"
+      else
+        bad "lesson -> draft: $ldn draft(s), banner $(grep -c 'default-proposal draft' <<< "$ldo") [LC_ALL=$ldl]" "an interaction-default lesson must become a draft at session start"
+      fi
+      grep -rq 'LEAK' "$ldp/.claude/.orangekit/feedback-drafts" \
+        && bad "the situation line · title (project information) was copied into the draft [LC_ALL=$ldl]" "only the element type and the finding/lesson are copied" \
+        || ok "the draft has no situation line or title [LC_ALL=$ldl]"
+    done
+    # After sending: with a sent marker it is neither made again nor announced
+    local ldid; ldid=$(basename "$(ls "$ldp/.claude/.orangekit/feedback-drafts"/*.md | head -1)" .md)
+    ORANGEKIT_STATE_DIR="$ldp/.claude/.orangekit" CLAUDE_PROJECT_DIR="$ldp" bash skills/orangekit-feedback/scripts/drafts.sh mark "$ldid" sent >/dev/null 2>&1
+    ldo=$(ORANGEKIT_CATALOG_INDEX="$ldp/INDEX.md" ORANGEKIT_STATE_DIR="$ldp/.claude/.orangekit" ORANGEKIT_ROOT="$ldp" CLAUDE_PROJECT_DIR="$ldp" \
+          bash scripts/session-brief.sh <<< '{}' 2>/dev/null || true)
+    ldn=$(num "$(ls "$ldp/.claude/.orangekit/feedback-drafts"/*.md 2>/dev/null | wc -l)")
+    if [ "$ldn" -eq 0 ] && ! grep -q 'default-proposal draft' <<< "$ldo"; then
+      ok "a lesson already sent is not drafted again and has no banner"
+    else
+      bad "a lesson already sent was drafted again ($ldn draft(s))" "the sent marker must prevent duplicate creation"
+    fi
+    rm -rf "$ldp"
   fi
 
   sec "jq discovery after a winget install"
@@ -3347,6 +3602,66 @@ run_consumer() {
     if [ -n "$vcfg_bak" ]; then cp "$vcfg_bak" "$vcfg"; else rm -f "$vcfg"; fi
   fi
 
+  # ── #44 native app build check — once the app preset's verify becomes the representative command, the existing gate enforces it (run9: an app that dies at startup · an SDK major mismatch) ──
+  # No new gate is made. When a preset (presets/app/*.json) declares one verify line and orangekit-init uses it as techStack.commands.verify,
+  # build-gate tells apart a session that ran only unit tests from one that ran the check. Here we look at (a) whether the preset's verify holds the native check and init says to use it
+  # as the representative command (b) whether, with that verify in config, the gate blocks "unit tests only" and passes "ran verify".
+  if command -v jq >/dev/null 2>&1; then
+    sec "enforcement of the native app build check (verify -> build-gate)"
+    local nv nvcfg="$up/orangekit.config.json" nvbak="" nvstep nvmiss="" nvcase nvwant nvneed nvl nvskip nvearly nvn nvsec nvpart
+    nv=$(jq -r '.techStack.app.commands.verify // empty' "$ROOT/presets/app/react-native.json" 2>/dev/null || true)
+    for nvstep in 'expo-doctor' 'expo install --check' 'expo export'; do
+      case "$nv" in *"$nvstep"*) ;; *) nvmiss="$nvmiss $nvstep" ;; esac
+    done
+    if [ -z "$nv" ] || [ -n "$nvmiss" ]; then
+      bad "techStack.app.commands.verify of presets/app/react-native.json does not hold the native build check:${nvmiss:- (no verify)}" "an app slice could be closed with unit tests alone (#44)"
+    else
+      ok "the verify of the RN preset holds the native build check (expo-doctor · install --check · export)"
+    fi
+    grep -q 'commands.verify' "$ROOT/skills/orangekit-init/SKILL.md" 2>/dev/null \
+      && ok "orangekit-init says to use the app preset's verify as the representative command" \
+      || bad "skills/orangekit-init/SKILL.md does not say to move the app preset's commands.verify to the representative command" "if the preset's verify never reaches config, the gate has nothing to enforce"
+    if [ -n "$nv" ]; then
+      [ -f "$nvcfg" ] && { nvbak="$tmp/native-cfg.bak"; cp "$nvcfg" "$nvbak"; }
+      jq -n --arg v "$nv" '{techStack:{commands:{build:"npx tsc --noEmit",test:"npm test",verify:$v}}}' > "$nvcfg"
+      # Cases: label|(unused)|expected|the phrase that must be in the message when blocked — the transcript is built by the case clause below from the label
+      for nvcase in "ran unit tests only|i,c:npm test|block|expo-doctor" "ran the whole verify after the edit|i,c:$nv|pass|" "edited again after running verify|c:$nv,i|block|last edit" \
+                    "ran the pieces separately, all after the edit|-|pass|" "ran separately but left out the last piece|-|block|expo export" "ran separately but the first piece is before the edit|-|block|last edit"; do
+        IFS='|' read -r nvl _ nvwant nvneed <<< "$nvcase"
+        case "$nvl" in
+          "ran unit tests only"*) { printf '%s\n' "$(jq -nc '{type:"assistant",timestamp:"2026-12-03T01:00:01.000Z",message:{content:[{type:"tool_use",name:"Edit",input:{file_path:"src/Card.tsx"}},{type:"tool_use",name:"Bash",input:{command:"npm test"}}]}}')"; } > "$vt" ;;
+          "ran the whole verify"*)   { printf '%s\n' "$(jq -nc --arg c "$nv" '{type:"assistant",timestamp:"2026-12-03T01:00:01.000Z",message:{content:[{type:"tool_use",name:"Edit",input:{file_path:"src/Card.tsx"}}]}}')"; printf '%s\n' "$(jq -nc --arg c "$nv" '{type:"assistant",timestamp:"2026-12-03T01:00:05.000Z",message:{content:[{type:"tool_use",name:"Bash",input:{command:$c}}]}}')"; } > "$vt" ;;
+          # Run separately — split verify's `&&` pieces into one call each. nvskip=the number of the piece to leave out (0=none), nvearly=the number of the piece placed before the edit
+          "ran the pieces"*|"ran separately but left"*|"ran separately but the first"*)
+            nvskip=0; nvearly=0; nvn=$(awk -v s="$nv" 'BEGIN { print split(s, a, / && /) }')
+            case "$nvl" in "ran separately but left"*) nvskip=$nvn ;; "ran separately but the first"*) nvearly=1 ;; esac
+            # A different transcript path per case — the index cache treats a file with the same path · same size · same second as the same one (a fixture differing only in time would get the previous case's index)
+            vt="$tmp/verify-split.$nvskip.$nvearly.jsonl"
+            awk -v s="$nv" -v skip="$nvskip" -v early="$nvearly" 'BEGIN { n = split(s, a, / && /)
+              for (i = 1; i <= n; i++) if (i != skip) printf "%s\t%s\n", (i == early ? "00" : sprintf("%02d", 10 + i)), a[i] }' \
+            | { printf '%s\n' "$(jq -nc '{type:"assistant",timestamp:"2026-12-03T01:00:05.000Z",message:{content:[{type:"tool_use",name:"Edit",input:{file_path:"src/Card.tsx"}}]}}')"
+                while IFS=$'\t' read -r nvsec nvpart; do
+                  printf '%s\n' "$(jq -nc --arg c "$nvpart" --arg t "2026-12-03T01:00:${nvsec}.000Z" '{type:"assistant",timestamp:$t,message:{content:[{type:"tool_use",name:"Bash",input:{command:$c}}]}}')"
+                done; } > "$vt" ;;
+          *)                { printf '%s\n' "$(jq -nc --arg c "$nv" '{type:"assistant",timestamp:"2026-12-03T01:00:01.000Z",message:{content:[{type:"tool_use",name:"Bash",input:{command:$c}}]}}')"; printf '%s\n' "$(jq -nc '{type:"assistant",timestamp:"2026-12-03T01:00:05.000Z",message:{content:[{type:"tool_use",name:"Edit",input:{file_path:"src/Card.tsx"}}]}}')"; } > "$vt" ;;
+        esac
+        printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
+        out=$(printf '{"stop_hook_active":false,"transcript_path":"%s"}' "$vt" \
+              | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" \
+                bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+        if <<<"$out" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
+          if [ "$nvwant" = "block" ] && <<<"$out" grep -q -- "$nvneed"; then ok "build-gate (native verify): $nvl -> blocked (reason: '$nvneed')"
+          elif [ "$nvwant" = "block" ]; then bad "build-gate (native verify): $nvl -> blocked but the reason lacks '$nvneed'" "it must be blocked for the intended reason"
+          else bad "build-gate (native verify): $nvl -> should pass but was blocked" "a false positive that blocks a session that ran verify makes people turn the hook off"; fi
+        else
+          [ "$nvwant" = "pass" ] && ok "build-gate (native verify): $nvl -> pass" \
+            || bad "build-gate (native verify): $nvl -> should be blocked but passed" "an app slice can be closed with unit tests alone (#44)"
+        fi
+      done
+      if [ -n "$nvbak" ]; then cp "$nvbak" "$nvcfg"; else rm -f "$nvcfg"; fi
+    fi
+  fi
+
   # ── Tests-unchanged notice — a notice, not a block. Prove both (OT26 2026-11: 250 implementations before tests · 244 fixes without verification) ──
   # When source changed and verification ran but not a single test file did, say so once. When a test file changed too, stay silent.
   if command -v jq >/dev/null 2>&1; then
@@ -3534,6 +3849,72 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
           || bad "build-gate: FR gate — $glabel → passed (miss)" "an FR defined in the PRD is absent from tasks.md and the session still ended — 7·59·8 in the OT26 3 runs"
       fi
     done
+    # ⓒ-2 F-/R- mapping · stack pin (3.55.0: contracts C3 · C5) — the field · rule ids of PRD section 3.4 must have rows in tasks.md, and a major version declared different from the pin is blocked
+    local gpk_bak=""; [ ! -f "$up/package.json" ] || { gpk_bak=$(cat "$up/package.json"); }
+    rm -rf "$up/dev"; mkdir -p "$up/dev/active/feat" "$up/dev/docs/prd"
+    local gfxprd gfxhead gfxpin
+    gfxprd='# PRD\n\n## 3. Features\n\n| ID | Requirement |\n| --- | --- |\n| FR-1 | a |\n\nDisplay language: English\n\n### 3.4 Behavior table\n\n| ID | Data | Input form | Blocked at input | Immediate notice | Way to fix | Disabled reason | Rule | Used on screen |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| F-phone | Phone number | digits | digits only | text below | re-enter | the number is empty | R-01 | /join |\n\n| ID | Rule | Where it blocks | User text | Server response | Basis |\n| --- | --- | --- | --- | --- | --- |\n| R-01 | length limit | input, server | The number is too long | 422 | assumption (default quality bar: phone number) |\n\n'
+    gfxpin='### Stack pins\n\n| Target | Pin | Grounds |\n| --- | --- | --- |\n| expo | ~57 | decision |\n| left-pad | ^1 | decision |\n\n## 4. Next\n'
+    local gfxacc gfxfr gfxfx
+    gfxacc='# PRD\n\n## 3. Features\n\n| ID | Requirement | Priority | Acceptance criteria |\n| --- | --- | --- | --- |\n| FR-1 | a | Must | 1) sign up 2) reject duplicates 3) notify |\n\n'
+    gfxfr='| F-phone | S1 | /join | t.test |\n| R-01 | S1 | /join | t.test |\n'
+    gfxhead='# Work\n\n## FR mapping\n| FR | Slice | Endpoint | Test |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n'
+    mkdir -p "$up/.claude/.orangekit"
+    for gcase in "F-/R- both unresolved|block|F-phone|F-/R-" "only R-01 unresolved|block|R-01|F-/R-" "F-/R- mapping rows all present|pass||" "blank cell in an F-/R- row|block|blank cell|F-/R-" "F-/R- exclusion decision|pass||" "stack pin mismatch ~57 <-> ~58|block|Stack pin violation: expo pinned ~57 <-> package.json ~58|" "stack pin match|pass||" "stack pin target undeclared|pass|undecidable|" "stack pin workspace spec|pass|undecidable|" "stack pin match — no warning|pass|!undecidable|" "acceptance item unresolved (only 1 mapped)|block|FR-1/2|acceptance-criteria item" "acceptance items all mapped|pass||" "acceptance items grouped FR-1/1,2,3|pass||" "acceptance items wildcard FR-1/*|block|FR-1/1|acceptance-criteria item" "acceptance items exclusion decision|pass||" "acceptance items — form 1 (no 3.4)|pass||" "acceptance items an FR with only one item|pass||"; do
+      IFS='|' read -r glabel gwant gneed gneed2 _ <<< "$gcase"
+      printf "$gfxprd" > "$up/dev/docs/prd/prd-x.md"; rm -f "$up/package.json"
+      case "$glabel" in
+        "F-/R- both unresolved") printf "$gfxhead" > "$up/dev/active/feat/tasks.md" ;;
+        "only R-01 unresolved") printf "$gfxhead"'| F-phone | S1 | /join | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
+        "F-/R- mapping rows all present") printf "$gfxhead"'| F-phone | S1 | /join | t.test |\n| R-01 | S1 | /join | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
+        "blank cell in an F-/R- row") printf "$gfxhead"'| F-phone | S1 | /join | t.test |\n| R-01 | S1 |  | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
+        "F-/R- exclusion decision") printf "$gfxhead"'| F-phone | S1 | /join | t.test |\n\nExcluded: R-01 — server only, out of scope this time\n' > "$up/dev/active/feat/tasks.md" ;;
+        "acceptance item"*)
+          case "$glabel" in
+            *"form 1"*) printf "$gfxacc" > "$up/dev/docs/prd/prd-x.md" ;;
+            *"only one"*) printf '# PRD\n\n| ID | Requirement | Priority | Acceptance criteria |\n| --- | --- | --- | --- |\n| FR-1 | a | Must | 1) sign up |\n\n### 3.4 Behavior table\n\nNone: no user input\n' > "$up/dev/docs/prd/prd-x.md" ;;
+            *) printf "$gfxacc"'### 3.4 Behavior table\n\nNone: no user input\n' > "$up/dev/docs/prd/prd-x.md" ;;
+          esac
+          case "$glabel" in
+            *unresolved*) printf "$gfxhead"'| FR-1/1 | S1 | /a | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
+            *"all mapped"*) printf "$gfxhead"'| FR-1/1 | S1 | /a | t.test |\n| FR-1/2 | S1 | /a | t.test |\n| FR-1/3 | S1 | /a | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
+            *grouped*) printf "$gfxhead"'| FR-1/1,2,3 | S1 | /a | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
+            *wildcard*) printf "$gfxhead"'| FR-1/* | S1 | /a | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
+            *exclusion*) printf "$gfxhead"'| FR-1/1 | S1 | /a | t.test |\n\nExcluded: FR-1/2 — the notice is next scope\nExcluded: FR-1/3 — server only\n' > "$up/dev/active/feat/tasks.md" ;;
+            *) printf "$gfxhead" > "$up/dev/active/feat/tasks.md" ;;
+          esac ;;
+        "stack pin"*)
+          printf "$gfxprd$gfxpin" > "$up/dev/docs/prd/prd-x.md"
+          printf "$gfxhead"'| F-phone | S1 | /join | t.test |\n| R-01 | S1 | /join | t.test |\n' > "$up/dev/active/feat/tasks.md"
+          case "$glabel" in
+            *mismatch*) printf '{"dependencies":{"expo":"~58.0.1","left-pad":"^1.3.0"}}\n' > "$up/package.json" ;;
+            "stack pin match"*) printf '{"dependencies":{"expo":"~57.0.2"},"devDependencies":{"left-pad":"^1.0.0"}}\n' > "$up/package.json" ;;
+            *undeclared*) printf '{"dependencies":{"react":"^19"}}\n' > "$up/package.json" ;;
+            *workspace*) printf '{"dependencies":{"expo":"workspace:*","left-pad":"file:../lp"}}\n' > "$up/package.json" ;;
+          esac ;;
+      esac
+      rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit"/stackpin-notice.*.stamp; printf '2026-12-05T00:00:00Z|orangekit-product:completion-review\n' > "$up/.claude/.orangekit/skilluse.log"
+      gline 1 "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt"
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
+      gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g7b"}' "$vt" \
+             | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if <<<"$gout" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
+        if [ "$gwant" = block ]; then
+          { <<<"$gout" grep -q -- "$gneed" && { [ -z "$gneed2" ] || <<<"$gout" grep -q -- "$gneed2"; }; } && ok "build-gate: F-/R- · stack pin · acceptance item — $glabel → blocked (reason matches)" \
+            || bad "build-gate: F-/R- · stack pin · acceptance item — $glabel → blocked, but the reason differs" "the message must contain '$gneed' · '$gneed2'"
+        else bad "build-gate: F-/R- · stack pin · acceptance item — $glabel → blocked (false positive)" "rows · exclusions · matches · undeclared · workspace specs · form 1 · an FR with only one item are not blocked"; fi
+      elif [ "$gwant" != pass ]; then
+        bad "build-gate: F-/R- · stack pin · acceptance item — $glabel → passed (miss)" "the F-/R- · acceptance items of PRD section 3.4 are absent from tasks.md, or a version different from the pin is declared, and it still ended"
+      elif [ -z "$gneed" ]; then ok "build-gate: F-/R- · stack pin · acceptance item — $glabel → passes"
+      elif [ "${gneed#!}" != "$gneed" ]; then
+        <<<"$gout" grep -q -- "${gneed#!}" && bad "build-gate: stack pin — $glabel → passed but a warning went out wrongly ('${gneed#!}')" "no undecidable warning is given for a target that was decided" \
+          || ok "build-gate: stack pin — $glabel → passes (no warning)"
+      else
+        <<<"$gout" grep -q -- "$gneed" && ok "build-gate: stack pin — $glabel → passes + non-blocking warning ('$gneed')" \
+          || bad "build-gate: stack pin — $glabel → passed but there is no undecidable warning" "undecidable alone does not block but announces the list"
+      fi
+    done
+    rm -f "$up/package.json"; [ -z "$gpk_bak" ] || printf '%s\n' "$gpk_bak" > "$up/package.json"
     # ⓓ Missing tables — a PRD with no FR mapping table blocks, a bundle with no screen map table blocks, both present passes (3.49.0: the run4 activation-condition hole)
     rm -rf "$up/dev"; mkdir -p "$up/dev/active/feat" "$up/dev/docs/prd" "$up/dev/docs/design/figma/fx"
     printf '| FR-1 | a |\n' > "$up/dev/docs/prd/prd-x.md"; printf '{"screens":[{"id":"1:1","name":"Home","file":"screens/final/home.md"}]}\n' > "$up/dev/docs/design/figma/fx/manifest.json"
@@ -3694,6 +4075,16 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
       else <<<"$cmsg" grep -q '"decision"' && bad "build-gate: interaction evidence — $glabel → blocked (false positive)" "$(printf '%s' "$cmsg" | head -c 300)" || ok "build-gate: interaction evidence — $glabel → passes"; fi
     done
     rm -f "$up/.claude/.orangekit/conformance.log"
+    # (g-6) An unverified row (a native screen · no simulator) is not an open row. A todo row of the same table is still an open row
+    for gcase in "unverified: simulator required|unverified: simulator required — src/a.test.ts|pass" "Korean form of unverified (accepted as written by a Korean-speaking user)|미검증: 시뮬레이터 필요 — src/a.test.ts|pass" "a todo row stays open (comparison)|todo|block"; do
+      IFS='|' read -r glabel ck gwant <<< "$gcase"
+      rm -f "$up"/.claude/.orangekit/stop-blocks.* "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/conformance.log"
+      printf '# Work\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:1 Home | /home | %s |\n\n### S1\n- [x] a\n' "$ck" > "$up/dev/active/feat/tasks.md"
+      cmsg=$(chain false "$gA" chain6)
+      if [ "$gwant" = block ]; then <<<"$cmsg" grep -q 'Unfinished screen map rows: 1' && ok "build-gate: unverified — $glabel → blocked" || bad "build-gate: unverified — $glabel → passed (miss)" "$(printf '%s' "$cmsg" | head -c 300)"
+      else <<<"$cmsg" grep -q '"decision"' && bad "build-gate: unverified — $glabel → blocked (false positive)" "it blocks the honest ending in an environment with no simulator: $(printf '%s' "$cmsg" | head -c 300)" || ok "build-gate: unverified — $glabel → not blocked for the screen reason"; fi
+    done
+    rm -f "$up/.claude/.orangekit/conformance.log"
     # (g-3) An unresolved table reason does not hide the unfinished plan
     rm -f "$up"/.claude/.orangekit/stop-blocks.* "$up/.claude/.orangekit/closure-seen"; mkdir -p "$up/dev/docs/prd"; printf '| FR-1 | a |\n' > "$up/dev/docs/prd/prd-x.md"
     printf '# Tasks\n\n### S1\n- [ ] a\n' > "$up/dev/active/feat/tasks.md"
@@ -3762,7 +4153,10 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     for sgc in "tsx edit after the evidence · tasks.md only in dev/archive|block|screen source changed|s1|card" \
                "an evidence line for that screen added after the edit|pass||s2|card" \
                "no bundle|pass||s3|card" "no conformance.log|pass||s4|card" \
-               "only a non-screen-extension source (.ts) edited|pass||s5|util" "evidence in the same second as the edit|pass||s6|card"; do
+               "only a non-screen-extension source (.ts) edited|pass||s5|util" "evidence in the same second as the edit|pass||s6|card" \
+               "after the evidence only a logic .tsx with no JSX is edited (run9 logic-edit relief)|pass||s1|hook" \
+               "a JSX file before the evidence + a logic file after it (run9 misjudgement: a file older than the evidence named as a later edit)|pass||s1|early-hook" \
+               "a file before the evidence is not named, only the later JSX file|block|Card.tsx|s1|early-card"; do
       IFS='|' read -r sglabel sgwant sgneed sgsid sgtouch <<< "$sgc"
       rm -rf "${up:?}/dev"; rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/conformance.log"
       mkdir -p "$up/dev/archive/feat" "$up/dev/docs/design/figma/fx/screens" "$up/dev/docs/design/figma/fx/assets"
@@ -3776,7 +4170,20 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
         s4) : ;;
         s6) printf '2026-12-03T01:00:30Z|1:1|http://x/home|p.png|c.png|0\n' > "$up/.claude/.orangekit/conformance.log" ;;
       esac
-      if [ "$sgtouch" = util ]; then
+      if [ "$sgtouch" = hook ]; then
+        printf 'export const useX = () => %s;\n' "$RANDOM" > "$up/src/useX.tsx"
+        gline 30 '{"type":"tool_use","name":"Edit","input":{"file_path":"'"$up"'/src/useX.tsx"}}' > "$vt"
+      elif [ "$sgtouch" = early-hook ] || [ "$sgtouch" = early-card ]; then
+        printf 'export const Early = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Early.tsx"
+        gline 5 '{"type":"tool_use","name":"Edit","input":{"file_path":"'"$up"'/src/Early.tsx"}}' > "$vt"
+        if [ "$sgtouch" = early-hook ]; then
+          printf 'export const useX = () => %s;\n' "$RANDOM" > "$up/src/useX.tsx"
+          gline 30 '{"type":"tool_use","name":"Edit","input":{"file_path":"'"$up"'/src/useX.tsx"}}' >> "$vt"
+        else
+          printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+          gline 30 "$(gE)" >> "$vt"
+        fi
+      elif [ "$sgtouch" = util ]; then
         printf 'export const u = %s;\n' "$RANDOM$RANDOM" > "$up/src/util.ts"
         gline 30 '{"type":"tool_use","name":"Edit","input":{"file_path":"'"$up"'/src/util.ts"}}' > "$vt"
       else
@@ -3788,7 +4195,8 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
               | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
       if <<<"$sgout" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         if [ "$sgwant" = block ]; then
-          if ! <<<"$sgout" grep -q -- "$sgneed"; then bad "build-gate: stale comparison evidence — $sglabel → blocked, but the reason differs" "the message must contain '$sgneed'"
+          if [ "$sgtouch" = early-card ] && <<<"$sgout" grep -q 'Early\.tsx'; then bad "build-gate: stale comparison evidence — $sglabel → named a file older than the evidence (Early.tsx) as a later edit" "the misnaming of run9 — only files actually edited after the evidence are named"
+          elif ! <<<"$sgout" grep -q -- "$sgneed"; then bad "build-gate: stale comparison evidence — $sglabel → blocked, but the reason differs" "the message must contain '$sgneed'"
           elif [ -d "$up/dev/active" ]; then bad "build-gate: stale comparison evidence — $sglabel → the fixture has dev/active" "this proof holds only with the archive alone"
           else ok "build-gate: stale comparison evidence — $sglabel → blocked (reason matches)"; fi
         else bad "build-gate: stale comparison evidence — $sglabel → blocked (false positive)" "blocking a session whose evidence is current or that is not a subject of judgement turns the hook off"; fi
@@ -3797,9 +4205,284 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
           || bad "build-gate: stale comparison evidence — $sglabel → passed (miss)" "it ends with no re-comparison although the screen was edited after the comparison (2026-12-06 full inspection, round 2)"
       fi
     done
-    rm -f "$up/src/util.ts"; rm -rf "${up:?}/dev"
+    rm -f "$up/src/util.ts" "$up/src/useX.tsx" "$up/src/Early.tsx"; rm -rf "${up:?}/dev"
     rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/skilluse.log" "$up/.claude/.orangekit/conformance.log"
-    rm -rf "$up/dev" "$up"/.claude/.orangekit/transcript-index.g*
+    # ⓚ 3.55.0 form gates — four extensions of the existing judgements (PRD_OPEN · _plan_open). Each proves (1) a block for the intended reason (2) the fixed state passes (3) an old form · undecidable passes
+    #    G1 PRD form defects (prd-lint) -> "format defect(s)" in the PRD block reason · an open owner item is subtracted from the open-item count
+    #    G2 none of the completion-evidence paths of a finished slice exist in the repository · G3 a Costly path was changed with no trace of a reviewer call · G4 the `full verification @ commit` of integration verification is stale
+    gkrun() { printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"%s"}' "$vt" "$1" \
+                | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null || true; }
+    gkcheck() {   # label · expected (block|pass|absent) · phrases (several joined with §) · output
+      local l="$1" w="$2" n="$3" o="$4" blk=0 nd all=1
+      <<<"$o" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' && blk=1
+      case "$w" in
+        block) if [ "$blk" = 1 ]; then
+                 while IFS= read -r nd; do [ -z "$nd" ] || <<<"$o" grep -qF -- "$nd" || all=0; done <<<"${n//§/$'\n'}"
+                 if [ "$all" = 1 ]; then ok "build-gate: 3.55.0 — $l → blocked (reason matches)"
+                 else bad "build-gate: 3.55.0 — $l → blocked, but the reason differs" "it counts as proof only if blocked for the intended reason: '$n' · actual: $(printf '%s' "$o" | head -c 300)"; fi
+               else bad "build-gate: 3.55.0 — $l → passed (miss)" "it does not see the planted defect: '$n'"; fi ;;
+        pass)  if [ "$blk" = 0 ]; then ok "build-gate: 3.55.0 — $l → passes"
+               else bad "build-gate: 3.55.0 — $l → blocked (false positive)" "blocking an old form · undecidable · fixed state turns the hook off: $(printf '%s' "$o" | head -c 300)"; fi ;;
+        absent) if <<<"$o" grep -qF -- "$n"; then bad "build-gate: 3.55.0 — $l → undecidable but blocked for that reason" "folding undecidable into a block is a false positive: '$n'"
+                else ok "build-gate: 3.55.0 — $l → not blocked for that reason"; fi ;;
+      esac
+      return 0
+    }
+    gkreset() { rm -f "$up/.claude/.orangekit/closure-seen" "$up/.claude/.orangekit/skilluse.log" "$up/.claude/.orangekit/conformance.log" "$up/.claude/.orangekit/session-base-head" "$up"/.claude/.orangekit/stop-blocks.*
+                rm -rf "$up/dev" "$up/src/api"; mkdir -p "$up/.claude/.orangekit"; return 0; }
+    local gkc glabel gwant gneed gsid gprd2 gP2 gkh gkh0 gkcase gk_fmt gcase
+    local gk_prdhead='# PRD\n\n- Date: 2026-12-10 · Status: Reviewed 2026-12-10 · Mode: single · Format: 2\n\nDisplay language: English\n\n### 3.4 Behavior table\n\nnone: no user input\n\n'
+    local gk_ledbad='## 7. Input ledger\n\n| Input unit | Source | Handling |\n| --- | --- | --- |\n| Notice | planning document | FR-001 |\n| Settings | planning document | Excluded: the scope is big |\n'
+    local gk_ledok='## 7. Input ledger\n\n| Input unit | Source | Handling |\n| --- | --- | --- |\n| Notice | planning document | FR-001 |\n| Settings | planning document | Excluded: input p.3 — it is in a retired section |\n'
+    local gk_open='## 6. Open items\n\n'
+    # ── G1 — PRD form defects ──
+    gprd2="$up/dev/docs/prd/notice.md"
+    for gkc in "form 2 · the ledger handling cell is only an exclusion reason|block|1 format defect|k1" "the same PRD fixed (fixed state)|pass||k2" \
+               "old form (no marker) · the same defect|pass||k3" "only an open owner item remains|pass||k4" "an open ordinary item remains|block|open items: 1|k5" \
+               "no lint script (undecidable)|pass||k6" "modular · a defect in shared/input-ledger.md|block|1 format defect|k7" "modular · fixed state|pass||k8" \
+               "Status: Draft in an input-text/ copy (not a PRD)|pass||k41" "the same Draft outside input-text/ blocks (control)|block|has not finished review§Draft|k42" \
+               "old form · an open owner item is counted|block|open items: 1|k43" "modular form 2 · only an open owner item (the marker is in prd-overload.md)|pass||k44" \
+               "form 2 · the only open item is one [question] (proceed on the recommendation)|pass||k48" "form 2 · an open [question] + an open ordinary item|block|open items: 1|k49" \
+               "docs/prd/<group>/<file>.md · no prd-overload.md -> per-file lint|block|dev/docs/prd/group/file.md — 1 format defect|k45" "a file in the same group · fixed state|pass||k46" \
+               "docs/prd/ twice in the path — the last occurrence is the base|block|dev/docs/prd/old/docs/prd/notice.md — 1 format defect|k47"; do
+      IFS='|' read -r glabel gwant gneed gsid <<< "$gkc"
+      gkreset; mkdir -p "$up/dev/docs/prd"; printf '%s\n' '2026-12-05T00:00:00Z|orangekit-product:completion-review' > "$up/.claude/.orangekit/skilluse.log"
+      gprd2="$up/dev/docs/prd/notice.md"
+      gP2="{\"type\":\"tool_use\",\"name\":\"Write\",\"input\":{\"file_path\":\"$gprd2\"}}"
+      case "$gsid" in
+        k1) printf "${gk_prdhead}${gk_ledbad}" > "$gprd2" ;;
+        k2) printf "${gk_prdhead}${gk_ledok}" > "$gprd2" ;;
+        k3) printf '# PRD\n\n- Date: 2026-12-10 · Status: Reviewed 2026-12-10\n\n'"${gk_ledbad}" > "$gprd2" ;;
+        k4) printf "${gk_prdhead}${gk_open}"'- [ ] [owner] drop the settings screen\n- [x] ordinary item\n' > "$gprd2" ;;
+        k5) printf "${gk_prdhead}${gk_open}"'- [ ] [owner] drop the settings screen\n- [ ] ordinary item\n' > "$gprd2" ;;
+        k48) printf "${gk_prdhead}${gk_open}"'- [ ] [question] the notification cadence conflicts — options: daily · weekly — recommend: daily (the planning document is authoritative) — until answered: proceed with daily (assumption)\n' > "$gprd2" ;;
+        k49) printf "${gk_prdhead}${gk_open}"'- [ ] [question] the notification cadence conflicts — options: daily · weekly — recommend: daily (the planning document is authoritative) — until answered: proceed with daily (assumption)\n- [ ] ordinary item\n' > "$gprd2" ;;
+        k6) printf "${gk_prdhead}${gk_ledbad}" > "$gprd2"; mv "$cache/skills/prd-reviewer/scripts/prd-lint.sh" "$tmp/prd-lint.sh.hold" ;;
+        k41|k42) gprd2="$up/dev/docs/prd/input-text/source.md"; [ "$gsid" = k41 ] || gprd2="$up/dev/docs/prd/source.md"; mkdir -p "${gprd2%/*}"
+          printf '# Source\n\n- Status: Draft\n\nBody\n' > "$gprd2"; gP2="{\"type\":\"tool_use\",\"name\":\"Write\",\"input\":{\"file_path\":\"$gprd2\"}}" ;;
+        k43) printf '# PRD\n\n- Date: 2026-12-10 · Status: Reviewed 2026-12-10\n\n'"${gk_open}"'- [ ] [owner] drop the settings screen\n' > "$gprd2" ;;
+        k44) gprd2="$up/dev/docs/prd/notice-module/fr.md"; mkdir -p "$up/dev/docs/prd/notice-module/shared"
+          printf '# overload\n\n- Date: 2026-12-10 · Status: Reviewed 2026-12-10 · Mode: modular · Format: 2\n\nDisplay language: English\n\n### 3.4 Behavior table\n\nnone: no user input\n' > "$up/dev/docs/prd/notice-module/prd-overload.md"
+          printf '# Ledger\n\n- Status: Reviewed 2026-12-10\n\n| Input unit | Source | Handling |\n| --- | --- | --- |\n| Settings | planning document | FR-001 |\n' > "$up/dev/docs/prd/notice-module/shared/input-ledger.md"
+          printf '# Feature\n\n- Status: Reviewed 2026-12-10\n\n'"${gk_open}"'- [ ] [owner] drop the settings screen\n' > "$gprd2"
+          gP2="{\"type\":\"tool_use\",\"name\":\"Write\",\"input\":{\"file_path\":\"$gprd2\"}}" ;;
+        k45|k46|k47) gprd2="$up/dev/docs/prd/group/file.md"; [ "$gsid" != k47 ] || gprd2="$up/dev/docs/prd/old/docs/prd/notice.md"; mkdir -p "${gprd2%/*}"
+          if [ "$gsid" = k46 ]; then printf "${gk_prdhead}${gk_ledok}" > "$gprd2"; else printf "${gk_prdhead}${gk_ledbad}" > "$gprd2"; fi
+          gP2="{\"type\":\"tool_use\",\"name\":\"Write\",\"input\":{\"file_path\":\"$gprd2\"}}" ;;
+        k7|k8) gprd2="$up/dev/docs/prd/notice-module/shared/input-ledger.md"; mkdir -p "$up/dev/docs/prd/notice-module/shared"
+          printf '# overload\n\n- Date: 2026-12-10 · Status: Reviewed 2026-12-10 · Mode: modular · Format: 2\n\nDisplay language: English\n\n### 3.4 Behavior table\n\nnone: no user input\n' > "$up/dev/docs/prd/notice-module/prd-overload.md"
+          if [ "$gsid" = k7 ]; then printf '# Ledger\n\n- Status: Reviewed 2026-12-10\n\n| Input unit | Source | Handling |\n| --- | --- | --- |\n| Settings | planning document | Excluded: the scope is big |\n' > "$gprd2"
+          else printf '# Ledger\n\n- Status: Reviewed 2026-12-10\n\n| Input unit | Source | Handling |\n| --- | --- | --- |\n| Settings | planning document | FR-001 |\n' > "$gprd2"; fi
+          gP2="{\"type\":\"tool_use\",\"name\":\"Write\",\"input\":{\"file_path\":\"$gprd2\"}}" ;;
+      esac
+      gline 1 "$gP2" > "$vt"
+      gkcheck "G1 PRD — $glabel" "$gwant" "$gneed" "$(gkrun "$gsid")"
+      [ "$gsid" != k6 ] || mv "$tmp/prd-lint.sh.hold" "$cache/skills/prd-reviewer/scripts/prd-lint.sh"
+    done
+    # ── G2 · G3 — a session that fixed source and ran verification + a closed plan ──
+    local gk_t='# Work\n\n'
+    local gk_api; gk_api='{"type":"tool_use","name":"Edit","input":{"file_path":"'"$up"'/src/api/route.ts"}}'
+    for gkc in "G2|the evidence path is not in the repository|block|The completion evidence does not exist§S1 Login|k11" "G2|only one of the evidence paths exists -> the missing one is counted (run9 S9)|block|The completion evidence does not exist§missing-file.test.ts|k12" "G2|every evidence path exists (fixed state)|pass||k15" \
+               "G2|no path-shaped token (a command only)|pass||k13" "G2|old-form evidence (no backticks)|pass||k14" \
+               "G2|the evidence is only outside-repository · temporary · URL shapes (absolute · ~ · \$ · domain form)|pass||k61" "G2|an outside-repository path + a missing path inside the repository -> the inside one is counted|block|The completion evidence does not exist§S1 Login|k62" \
+               "G2|a relative path is under dev/active/<slug>/|pass||k63" "G2|the same relative path exists nowhere (control)|block|The completion evidence does not exist§S1 Login|k64" \
+               "G3|a Costly path (api/) changed · 0 reviewer calls|block|Costly-or-higher path was changed§src/api/route.ts|k21" "G3|a trace of a reviewer call exists (fixed state)|pass||k22" \
+               "G3|only a test file of a Costly path changed|pass||k23" "G3|skilluse.log is missing (undecidable)|absent|Costly-or-higher path was changed|k24" "G3|only a Reversible path changed · 0 reviewer calls|pass||k25"; do
+      IFS='|' read -r gcase glabel gwant gneed gsid <<< "$gkc"
+      gkreset; mkdir -p "$up/dev/active/feat"
+      printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log"
+      gkcase="$(gE)"
+      case "$gsid" in
+        k11) printf "${gk_t}"'### S1 Login\n- Completion evidence: `src/missing-file.test.ts` · `docs/none.md`\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        k12) printf "${gk_t}"'### S1 Login\n- Completion evidence: `src/missing-file.test.ts` · `src/Card.tsx`\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        k15) printf "${gk_t}"'### S1 Login\n- Completion evidence: `src/Card.tsx` · `dev/active/feat/tasks.md`\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        k13) printf "${gk_t}"'### S1 Login\n- Completion evidence: `npm test` passes · `pnpm build`\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        k14) printf "${gk_t}"'### S1 Login\n- Completion evidence: src/missing-file.test.ts passes\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        k61) printf "${gk_t}"'### S1 Login\n- Completion evidence: `/tmp/out/result.json` · `~/work/a.md` · `$HOME/b/c.txt` · `example.com/a/b.json` · `../outside/d.log`\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        k62) printf "${gk_t}"'### S1 Login\n- Completion evidence: `/tmp/out/result.json` · `src/missing-file.test.ts`\n- [x] a\n' > "$up/dev/active/feat/tasks.md" ;;
+        k63|k64) printf "${gk_t}"'### S1 Login\n- Completion evidence: `evidence/run.log`\n- [x] a\n' > "$up/dev/active/feat/tasks.md"
+          [ "$gsid" != k63 ] || { mkdir -p "$up/dev/active/feat/evidence"; printf 'ok\n' > "$up/dev/active/feat/evidence/run.log"; } ;;
+        k2?) printf "${gk_t}"'### S1 Login\n- [x] a\n' > "$up/dev/active/feat/tasks.md"
+          case "$gsid" in
+            k23) mkdir -p "$up/src/api"; printf 'it("x")\n' > "$up/src/api/route.test.ts"; gkcase='{"type":"tool_use","name":"Edit","input":{"file_path":"'"$up"'/src/api/route.test.ts"}}' ;;
+            k25) : ;;
+            *) mkdir -p "$up/src/api"; printf 'export const R = %s;\n' "$RANDOM$RANDOM" > "$up/src/api/route.ts"; gkcase="$gk_api" ;;
+          esac
+          [ "$gsid" != k22 ] || printf '%s\n' "$sk_agent" >> "$up/.claude/.orangekit/skilluse.log"
+          [ "$gsid" != k24 ] || rm -f "$up/.claude/.orangekit/skilluse.log" ;;
+      esac
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+      # The source edit must be this session's — Card.tsx by default; for G3 that path (a tree where Card.tsx also changed, but all this session touched is gkcase)
+      case "$gsid" in k21|k22|k23|k24) gline 1 "$gkcase" "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt" ;; *) gline 1 "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt" ;; esac
+      gkcheck "$gcase — $glabel" "$gwant" "$gneed" "$(gkrun "$gsid")"
+    done
+    # ── G3 — path classification (removing over-matches · filling under-matches) · session scope · message ──
+    #    It is a session with no tasks.md — the only judgement is the Costly path, it blocks only for that reason and does not go out in the "unfinished items in the plan" frame.
+    local gkp gkrel gkwant gkend
+    for gkc in "src/auth.ts|block|k71" "src/(auth)/login/page.tsx|block|k72" "prisma/schema.prisma|block|k73" "src/lib/payment.ts|block|k74" "src/billing-sync.ts|block|k75" \
+               "src/settlement/run.ts|block|k76" "db/migrations/001_init.sql|block|k77" \
+               "docs/api/x.md|pass|k81" "src/components/api/Foo.tsx|pass|k82" "db/seed.sql|pass|k83" "src/api/client.ts|pass|k84" "dev/api/notes.ts|pass|k85" "src/PaymentCard.tsx|pass|k86"; do
+      IFS='|' read -r gkrel gkwant gsid <<< "$gkc"
+      gkreset; printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log"
+      mkdir -p "$up/${gkrel%/*}"; printf 'export const X = %s;\n' "$RANDOM$RANDOM" > "$up/$gkrel"
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+      gkcase='{"type":"tool_use","name":"Edit","input":{"file_path":"'"$up/$gkrel"'"}}'
+      gline 1 "$gkcase" "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt"
+      gkend=$(gkrun "$gsid")
+      if [ "$gkwant" = block ]; then gkcheck "G3 path classification — $gkrel → Costly" block "Costly-or-higher path was changed§$gkrel" "$gkend"
+        # There are no plan items — the wording must be the evidence-judgement one, not the "0 checks" frame
+        <<<"$gkend" grep -qF 'The plan (`dev/active/*/tasks.md`) ' && bad "build-gate: 3.55.0 — G3 $gkrel · no plan items but it went out in the \"unfinished items in the plan\" frame" "the G3 wording of a session with no tasks.md is the 0-checks frame" \
+          || { <<<"$gkend" grep -qF 'There is something to confirm before finishing' && ok "build-gate: 3.55.0 — G3 $gkrel · the wording is the evidence-judgement frame (not the 0-checks frame)" || bad "build-gate: 3.55.0 — G3 $gkrel · the wording frame is missing" "$(printf '%s' "$gkend" | head -c 200)"; }
+      else gkcheck "G3 path classification — $gkrel → not Costly" pass "" "$gkend"; fi
+      rm -rf "$up/$gkrel" "$up/src/(auth)" "$up/prisma" "$up/db" "$up/dev"
+    done
+    # Session scope — skilluse.log accumulates across sessions. The session start time = the mtime of session-base-head (written just now), and the lines of an earlier session are 2026-12-05
+    local gk_now gk_old='2026-12-05T00:00:01Z|agent:orangekit-product:orangekit-reviewer'
+    for gkc in "only a reviewer call of an earlier session + a Costly change this session|block|k91" "a line of an earlier session + a reviewer call this session (fixed state)|pass|k92" \
+               "a reviewer line with no time (undecidable)|pass|k93" "no session-start record (old judgement: even one line in the whole record)|pass|k94"; do
+      IFS='|' read -r glabel gkwant gsid <<< "$gkc"
+      gkreset; mkdir -p "$up/src/api"; printf 'export const R = %s;\n' "$RANDOM$RANDOM" > "$up/src/api/route.ts"
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+      printf '%s\n' "$sk_close" > "$up/.claude/.orangekit/skilluse.log"
+      [ "$gsid" = k94 ] || : > "$up/.claude/.orangekit/session-base-head"
+      gk_now=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+      case "$gsid" in
+        k91) printf '%s\n' "$gk_old" >> "$up/.claude/.orangekit/skilluse.log" ;;
+        k92) printf '%s\n%s|agent:orangekit-product:orangekit-reviewer\n' "$gk_old" "$gk_now" >> "$up/.claude/.orangekit/skilluse.log" ;;
+        k93) printf 'notime|agent:orangekit-product:orangekit-reviewer\n' >> "$up/.claude/.orangekit/skilluse.log" ;;
+        k94) printf '%s\n' "$gk_old" >> "$up/.claude/.orangekit/skilluse.log" ;;
+      esac
+      gline 1 "$gk_api" "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt"
+      gkcheck "G3 session scope — $glabel" "$gkwant" "Costly-or-higher path was changed§src/api/route.ts" "$(gkrun "$gsid")"
+    done
+    # ── H5 — "complete product": usage-test evidence (exit gate 2-h · _usage_gate) ──
+    #    (a) a flow file exists but there is no log line -> block · (b) the line's hash differs from the current flow file (stale evidence) -> block · (c) not covered > 0 -> block · (d) a new line is pass -> pass ·
+    #    (e) neither a flow file nor a PRD screen (undecidable) -> pass. Others: the latest line is fail · a screen source edited after the line · a line not of the platform the PRD declared / missing · 0/0 · exemption counts.
+    #    A block is checked against the **intended reason** (the message phrase).
+    local hpk_bak="" hid hlabel hwant hneed hsid hout hh hUF='{"flows":[{"id":"F-01"},{"id":"F-02"}]}'
+    local hprd='# PRD\n\n- Date: 2026-12-10 · Status: Reviewed 2026-12-10\n\n### 3.1 Screen behavior\n\n| ID | Screen | Element |\n| --- | --- | --- |\n| SCR-1 | Home | button |\n\n## 4. Next\n'
+    [ ! -f "$up/package.json" ] || hpk_bak=$(cat "$up/package.json")
+    # ts id result dead-end mistake runtime [platform:engine] [memo] [hash] [not covered] [exempt] [exploration off] [PRD exclusion] — 14 cells
+    hul() { printf '%s|%s|%s|3|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "${7:-desktop:chromium}" "${8:--}" "${9:-$hh}" "${11:-0}" "${12:-0}" "${10:-0}" "${13:-0}"; }
+    local hts_ok='2026-12-03T01:00:40Z' hts_old='2026-12-03T01:00:10Z'
+    for hc in "(a) a flow file exists but there is no log line at all|block|F-01: no usage-test line§F-02: no usage-test line§not tested|h0" \
+              "B1 no log line for flow F-02|block|F-02: no usage-test line§not tested|h1" "B1 no usage-flows.json + the PRD section 3.1 has screens|block|no usage-flows.json§not tested§--scaffold|h2" \
+              "B2 the latest line is fail|block|F-02: the latest line§fail§dead-end screens 2§mistake-path failures 1/3§runtime errors 4|h3" "B2 after fail, the same command run again -> the new line is pass (the latest wins)|pass||h4" \
+              "B3 a screen source edited after the log (stale evidence)|block|stale evidence§Card.tsx|h5" \
+              "(b) the line's hash differs from the current flow file (flow fixed, not run again)|block|F-01: not run again after the flow file changed§hash|h6" \
+              "(c) a line with 2 not covered|block|F-01: 2 not covered§--coverage-only|h7" \
+              "the PRD declared iOS but only a desktop line|block|F-01: no usage-test line for the platform ios the PRD declared§the lines that exist are for desktop|h8" "the PRD declared iOS + an ios line|pass||h9" \
+              "the PRD declared iOS and Android + only an ios line|block|F-01: no usage-test line for the platform android the PRD declared|h10" "the PRD declared iOS and Android + both|pass||h11" \
+              "(d) the new lines are all pass · mistake paths present|pass||h14" \
+              "B7 passed but mistake paths are 0/0 -> notice only|pass||h13" "exemption counts (dead-end exempt 1 · exploration off 3 · PRD excluded 2) show in the notice even on pass|pass||h15" \
+              "with fail + exemptions, the exemption status is attached to the block text too|block|F-02: the latest line§Exemption status§1 dead-end screen exemption|h16" \
+              "not a subject (no UI source changed and the PRD has no screens) · no log|pass||h12" "(e) no flow definition + no PRD screens (undecidable)|pass||h17"; do
+      IFS='|' read -r hlabel hwant hneed hsid <<< "$hc"
+      gkreset; mkdir -p "$up/dev/active/feat" "$up/dev/docs/prd"; hid="$up/.claude/.orangekit"
+      printf '%s\n' "$sk_close" > "$hid/skilluse.log"
+      printf '# Work\n\n## FR mapping\n| FR | Slice | Endpoint | Test |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md"
+      printf '{"dependencies":{"react":"^19"}}\n' > "$up/package.json"; rm -f "$up/dev/docs/prd/p.md" "$hid/usage-test.log"
+      printf "$hprd" > "$up/dev/docs/prd/p.md"; printf '%s\n' "$hUF" > "$up/dev/active/feat/usage-flows.json"
+      hh=$(cksum < "$up/dev/active/feat/usage-flows.json" | awk '{ print $1 }')
+      printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+      case "$hsid" in
+        h0)  : ;;
+        h1)  hul "$hts_ok" F-01 pass 0 0/2 0 > "$hid/usage-test.log" ;;
+        h2)  rm -f "$up/dev/active/feat/usage-flows.json" ;;
+        h3)  { hul "$hts_ok" F-01 pass 0 0/2 0; hul "$hts_ok" F-02 fail 2 1/3 4; } > "$hid/usage-test.log" ;;
+        h4)  { hul "$hts_old" F-01 pass 0 0/2 0; hul "$hts_old" F-02 fail 2 1/3 4; hul "$hts_ok" F-02 pass 0 0/3 0; hul "$hts_ok" F-01 pass 0 0/2 0; } > "$hid/usage-test.log" ;;
+        h5)  { hul "$hts_old" F-01 pass 0 0/2 0; hul "$hts_old" F-02 pass 0 0/2 0; } > "$hid/usage-test.log" ;;
+        h6)  { hul "$hts_ok" F-01 pass 0 0/2 0 desktop:chromium - 1111; hul "$hts_ok" F-02 pass 0 0/2 0; } > "$hid/usage-test.log" ;;
+        h7)  { hul "$hts_ok" F-01 pass 0 0/2 0 desktop:chromium - "$hh" 2; hul "$hts_ok" F-02 pass 0 0/2 0; } > "$hid/usage-test.log" ;;
+        h8|h9) printf '\nTarget platform: iOS\n' >> "$up/dev/docs/prd/p.md"
+          if [ "$hsid" = h8 ]; then { hul "$hts_ok" F-01 pass 0 0/2 0; hul "$hts_ok" F-02 pass 0 0/2 0; } > "$hid/usage-test.log"
+          else { hul "$hts_ok" F-01 pass 0 0/2 0 ios:webkit; hul "$hts_ok" F-02 pass 0 0/2 0 ios:webkit; } > "$hid/usage-test.log"; fi ;;
+        h10|h11) printf '\nTarget platform: iOS and Android\n' >> "$up/dev/docs/prd/p.md"
+          { hul "$hts_ok" F-01 pass 0 0/2 0 ios:webkit; hul "$hts_ok" F-02 pass 0 0/2 0 ios:webkit; } > "$hid/usage-test.log"
+          [ "$hsid" != h11 ] || { hul "$hts_ok" F-01 pass 0 0/2 0 android:chromium; hul "$hts_ok" F-02 pass 0 0/2 0 android:chromium; } >> "$hid/usage-test.log" ;;
+        h12) rm -f "$up/dev/docs/prd/p.md" ;;
+        h13) { hul "$hts_ok" F-01 pass 0 0/0 0; hul "$hts_ok" F-02 pass 0 0/2 0; } > "$hid/usage-test.log" ;;
+        h14) { hul "$hts_ok" F-01 pass 0 0/2 0; hul "$hts_ok" F-02 pass 0 0/2 0; } > "$hid/usage-test.log" ;;
+        h15) { hul "$hts_ok" F-01 pass 0 0/2 0 desktop:chromium - "$hh" 0 1 3 2; hul "$hts_ok" F-02 pass 0 0/2 0; } > "$hid/usage-test.log" ;;
+        h16) { hul "$hts_ok" F-01 pass 0 0/2 0 desktop:chromium - "$hh" 0 1 3 2; hul "$hts_ok" F-02 fail 1 0/2 0; } > "$hid/usage-test.log" ;;
+        h17) rm -f "$up/dev/docs/prd/p.md" "$up/dev/active/feat/usage-flows.json" ;;
+      esac
+      if [ "$hsid" = h12 ] || [ "$hsid" = h17 ]; then printf 'export const u = %s;\n' "$RANDOM$RANDOM" > "$up/src/util.ts"; gline 30 '{"type":"tool_use","name":"Edit","input":{"file_path":"'"$up"'/src/util.ts"}}' > "$vt"
+      else gline 30 "$(gE)" > "$vt"; fi
+      # h5: the edit (30 s) is after the log (10 s). In the other cases the log (40 s) is after the edit
+      gline 50 "$(gB 'npx tsc --noEmit')" >> "$vt"
+      hout=$(gkrun "$hsid")
+      gkcheck "H5 usage test — $hlabel" "$hwant" "$hneed" "$hout"
+      case "$hsid" in
+        h13) <<<"$hout" grep -q 'flow with no mistake path at all' && ok "build-gate: H5 B7 — 0/0 sends a notice (F-01)" || bad "build-gate: H5 B7 — passed but there is no 0/0 notice" "$(printf '%s' "$hout" | head -c 200)" ;;
+        h14) <<<"$hout" grep -qE 'flow with no mistake path at all|Exemption status' && bad "build-gate: H5 — a notice went out although mistake paths exist and there is no exemption" "false positive" || ok "build-gate: H5 — no notice when mistake paths exist and there is no exemption" ;;
+        h15) <<<"$hout" grep -q '1 dead-end screen exemption(s) · 3 screen(s) with exploration off · 2 PRD exclusion(s)' && ok "build-gate: H5 — the exemption counts show in the notice (dead-end 1 · exploration off 3 · excluded 2)" || bad "build-gate: H5 — there is no exemption-count notice" "$(printf '%s' "$hout" | head -c 300)" ;;
+      esac
+      rm -f "$up/src/util.ts"
+    done
+    rm -f "$up/package.json"; [ -z "$hpk_bak" ] || printf '%s\n' "$hpk_bak" > "$up/package.json"
+    rm -rf "$up/dev"; rm -f "$up/.claude/.orangekit/usage-test.log" "$up/.claude/.orangekit/skilluse.log"
+    # ── G4 — the `full verification @ <commit>` of integration verification ──
+    gkreset; gkh0=$(git -C "$up" rev-parse --verify -q HEAD 2>/dev/null || true)
+    printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+    git -C "$up" add -A >/dev/null 2>&1; git -C "$up" -c user.name=t -c user.email=t@t commit -q -m "k4 slice" >/dev/null 2>&1 || true
+    gkh=$(git -C "$up" rev-parse --short=10 HEAD 2>/dev/null || true)
+    if [ -n "$gkh0" ] && [ -n "$gkh" ] && [ "$gkh0" != "$(git -C "$up" rev-parse HEAD 2>/dev/null)" ]; then
+      local gk_s9 gk_s1='### S1 Login\n- [x] a\n\n'
+      for gkc in "closed integration verification · the commit is the current code (fixed state)|pass||k31|$gkh|2" "after only documents changed (README.md)|pass||k32|$gkh|2" \
+                 "the commit is not in the repository (squash · shallow · a new clone) -> undecidable|pass||k33|deadbeef01|2" \
+                 "a hash of 6 or fewer characters (abbreviated) is not blocked as \"no @\"|pass||k40|abc123|2" "a hash over 40 characters (a sha256 repository etc.) = undecidable — not blocked|pass||k41|0123456789012345678901234567890123456789ab|2" \
+                 "two integration verifications · the earlier has no @, the last is the current commit|pass||k42|$gkh|2" "two integration verifications · the last has no @ (the earlier is the current commit)|block|The full verification is stale§a closed integration-verification slice has no|k43|-|2" \
+                 "form 2 but no @ commit|block|The full verification is stale§a closed integration-verification slice has no|k34|-|2" \
+                 "old form (no form marker) · no @ commit|pass||k35|-|0" "an integration verification with open checks is not a subject of this judgement|absent|The full verification is stale|k36|-|2" \
+                 "source was **committed** after the commit|block|The full verification is stale§files outside the documents were changed§src/Card.tsx|k37|$gkh|2" \
+                 "the same stale state + a change outside the documents that is **uncommitted** -> undecidable (a commit is not forced)|pass||k39|$gkh|2" "the same stale state + an untracked source file -> undecidable|pass||k44|$gkh|2"; do
+        IFS='|' read -r glabel gwant gneed gsid gkcase gk_fmt <<< "$gkc"
+        rm -f "$up/.claude/.orangekit/closure-seen" "$up"/.claude/.orangekit/stop-blocks.* "$up/src/Untracked.ts"; rm -rf "$up/dev"; mkdir -p "$up/dev/active/feat"
+        printf '%s\n%s\n' "$sk_close" "$sk_agent" > "$up/.claude/.orangekit/skilluse.log"; printf '%s\n' "$gkh0" > "$up/.claude/.orangekit/session-base-head"
+        gk_s9='### S9 Integration verification\n- [x] full verification @ '"$gkcase"' — npm test\n'
+        [ "$gsid" != k42 ] || gk_s9='### S8 Integration verification\n- [x] full verification — npm test\n\n### S9 Integration verification\n- [x] full verification @ '"$gkh"' — npm test\n'
+        [ "$gsid" != k43 ] || gk_s9='### S8 Integration verification\n- [x] full verification @ '"$gkh"' — npm test\n\n### S9 Integration verification\n- [x] full verification — npm test\n'
+        [ "$gkcase" != "-" ] || gk_s9='### S9 Integration verification\n- [x] full verification — npm test\n'
+        [ "$gsid" != k36 ] || gk_s9='### S9 Integration verification\n- [ ] full verification — npm test\n'
+        { printf '%b' "$gk_t"; [ "$gk_fmt" = 0 ] || printf '%b' '- Format: 2\n\n'; printf '%b%b' "$gk_s1" "$gk_s9"; } > "$up/dev/active/feat/tasks.md"
+        [ "$gsid" != k32 ] || printf '# Changelog\n' > "$up/README.md"
+        [ "$gsid" != k39 ] || { rm -f "$up/README.md"; printf '// uncommitted %s\n' "$RANDOM" >> "$up/src/Card.tsx"; }
+        [ "$gsid" != k44 ] || printf 'export const U = 1;\n' > "$up/src/Untracked.ts"
+        [ "$gsid" = k39 ] || git -C "$up" checkout -q -- src/Card.tsx 2>/dev/null || true
+        [ "$gsid" != k37 ] || { rm -f "$up/README.md"; printf '// changed after the commit %s\n' "$RANDOM" >> "$up/src/Card.tsx"; git -C "$up" add -A >/dev/null 2>&1; git -C "$up" -c user.name=t -c user.email=t@t commit -q -m "k37 source after verification" >/dev/null 2>&1 || true; }
+        gline 1 "$(gE)" "$(gB 'npx tsc --noEmit')" > "$vt"
+        gkcheck "G4 integration verification — $glabel" "$gwant" "$gneed" "$(gkrun "$gsid")"
+      done
+      rm -f "$up/README.md" "$up/src/Untracked.ts"; git -C "$up" checkout -q -- src/Card.tsx 2>/dev/null || true
+      # When ORANGEKIT_ROOT is a subdirectory of the git root (`--relative`) — pull out the judgement function (_stale_commit) and look at it directly, not through the whole gate
+      local gkr="$tmp/repo-sub-k" gkrh gkro gkfn
+      gkfn=$(awk 'index($0, "_stale_commit() {") == 1 { f = 1 } f { print } f && $0 == "}" { exit }' "$cache/scripts/build-gate.sh")
+      rm -rf "$gkr"; mkdir -p "$gkr/app/src" "$gkr/app/dev/active/f" "$gkr/other"
+      if git -C "$gkr" init -q 2>/dev/null; then
+        printf 'a\n' > "$gkr/app/src/a.ts"; printf 'x\n' > "$gkr/other/o.ts"; printf 't\n' > "$gkr/app/dev/active/f/tasks.md"
+        git -C "$gkr" add -A >/dev/null 2>&1; git -C "$gkr" -c user.name=t -c user.email=t@t commit -q -m c1 >/dev/null 2>&1
+        gkrh=$(git -C "$gkr" rev-parse --short=10 HEAD 2>/dev/null || true)
+        printf 'o2\n' >> "$gkr/other/o.ts"; printf 't2\n' >> "$gkr/app/dev/active/f/tasks.md"
+        git -C "$gkr" add -A >/dev/null 2>&1; git -C "$gkr" -c user.name=t -c user.email=t@t commit -q -m c2 >/dev/null 2>&1
+        gkro=$(ORANGEKIT_ROOT="$gkr/app" bash -c "$gkfn"$'\n''_stale_commit "$1"' _ "$gkrh" 2>/dev/null || true)
+        [ -z "$gkro" ] && ok "build-gate: 3.55.0 — G4 subdirectory project · only changes elsewhere in the repository (other/) and the project's documents (app/dev/) → not stale" \
+          || bad "build-gate: 3.55.0 — G4 subdirectory project · false positive" "the path base is not ORANGEKIT_ROOT: $gkro"
+        printf 'a2\n' >> "$gkr/app/src/a.ts"; git -C "$gkr" add -A >/dev/null 2>&1; git -C "$gkr" -c user.name=t -c user.email=t@t commit -q -m c3 >/dev/null 2>&1
+        gkro=$(ORANGEKIT_ROOT="$gkr/app" bash -c "$gkfn"$'\n''_stale_commit "$1"' _ "$gkrh" 2>/dev/null || true)
+        case "$gkro" in *"files outside the documents were changed"*"src/a.ts"*) ok "build-gate: 3.55.0 — G4 subdirectory project · source inside the project was committed → stale (the path is src/a.ts relative to ORANGEKIT_ROOT)" ;;
+          *) bad "build-gate: 3.55.0 — G4 subdirectory project · a miss or a path-base mismatch" "$gkro" ;; esac
+      else bad "build-gate: 3.55.0 G4 — could not create the subdirectory fixture repository" "git init failed"; fi
+      # A project with no git — the gate drops out at step 1 (undecidable = pass)
+      local up3="$tmp/proj-nogit-k"; mkdir -p "$up3/src" "$up3/dev/active/feat" "$up3/.claude/.orangekit"
+      if ! git -C "$up3" rev-parse --git-dir >/dev/null 2>&1; then
+        printf 'export const A = 1;\n' > "$up3/src/Card.tsx"; printf '# Work\n\n- Format: 2\n\n### S9 Integration verification\n- [x] full verification @ deadbeef01 — npm test\n' > "$up3/dev/active/feat/tasks.md"
+        gkcheck "G4 integration verification — a project with no git" pass "" "$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"k38"}' "$vt" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up3" bash "$cache/scripts/build-gate.sh" 2>/dev/null || true)"
+      fi
+    else bad "build-gate: 3.55.0 G4 — could not create the fixture commit" "git user config · commit failure — this proof does not hold"; fi
+    gkreset
+    unset -f gkrun gkcheck gkreset
+    rm -rf "$up/dev" "$up"/.claude/.orangekit/transcript-index.g* "$up"/.claude/.orangekit/transcript-index.k*
     unset -f gts gE gB gline gsub
   fi
 
@@ -3910,6 +4593,32 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
   else
     ok "handoff: large tree + workspace with no [x] → handoff produced, no abnormal exit"
   fi
+  # Delivery path — PreCompact is a plain-text summary instruction (the instruction sentence first, within 10,000 characters), SessionEnd leaves only a file with no output, and the next session's briefing points at that file.
+  # (up to 3.54 both events emitted additionalContext JSON — it was not in the supported list so it reached nowhere, and nothing read the file)
+  if <<<"$out" head -1 | grep -q 'summar' && ! { printf '%s' "$out" | jq -e 'type == "object"' >/dev/null 2>&1; } && [ "${#out}" -le 10000 ]; then
+    ok "handoff [PreCompact]: a plain-text summary instruction (the first line is the instruction · ${#out} characters <= 10,000)"
+  else
+    bad "handoff [PreCompact]: the output is not a plain-text summary instruction" "first line: $(printf '%s' "$out" | head -1 | cut -c1-80)"
+  fi
+  local hhd="$tmp/handoff-out" hse hsb
+  hse=$(printf '{"hook_event_name":"SessionEnd"}' | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$hp" ORANGEKIT_HANDOFF_DIR="$hhd" \
+        bash "$cache/scripts/handoff.sh" 2>/dev/null) || true
+  if [ -z "$hse" ] && grep -qs 'In progress: w' "$hhd"/*.md 2>/dev/null; then
+    ok "handoff [SessionEnd]: no stdout + the handoff file is written"
+  else
+    bad "handoff [SessionEnd]: there is output or no handoff file" "stdout ${#hse} characters · $(ls "$hhd" 2>/dev/null | wc -l | tr -d ' ') file(s)"
+  fi
+  hsb=$(printf '{"hook_event_name":"SessionStart","source":"startup","session_id":"hb"}' | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$hp" ORANGEKIT_HANDOFF_DIR="$hhd" \
+        ORANGEKIT_STATE_DIR="$tmp/handoff-state" bash "$cache/scripts/session-brief.sh" 2>/dev/null) || true
+  if <<<"$hsb" grep -q 'last session handoff: `.*[0-9]\{8\}-[0-9]\{6\}\.md`'; then
+    ok "session-brief: it points at the handoff file of the last session (what was left reaches the next session)"
+  else
+    bad "session-brief: there is a handoff file but the briefing does not point at it" "nothing reads the file SessionEnd left"
+  fi
+  hsb=$(printf '{"hook_event_name":"SessionStart","source":"startup","session_id":"hb2"}' | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$hp" ORANGEKIT_HANDOFF_DIR="$tmp/handoff-none" \
+        ORANGEKIT_STATE_DIR="$tmp/handoff-state" bash "$cache/scripts/session-brief.sh" 2>/dev/null) || true
+  <<<"$hsb" grep -q 'last session handoff' && bad "session-brief: it printed a handoff line although there is no handoff file" "it points at a file that does not exist" \
+    || ok "session-brief: with no handoff file there is no handoff line"
 
   # ── response-language reach ───────────────────────────────────────
   # Choosing a language does not end at being written into the config. T0 is hook **output**, not a file,
@@ -3941,6 +4650,22 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
   <<<"$lout" grep -q '{{' \
     && bad "a placeholder was left in an unconfigured project's T0" "the fallback label is empty" \
     || ok "unconfigured-project fallback (no placeholder leak)"
+
+  # Questions · owner items waiting for an answer — the briefing prints the count and paths in one line (nothing is printed at 0)
+  mkdir -p "$lp/dev/docs/prd/input-text"
+  printf '# PRD\n\n- [ ] [question] cadence — options: A · B — recommend: A (reason) — until answered: proceed with A (assumption)\n- [ ] [question] cadence — options: A · B — recommend: A — until answered: A\n- [ ] [owner] drop the settings screen\n- [x] [question] closed -> decision: "A" 2026-12-09\n' > "$lp/dev/docs/prd/notice.md"
+  printf -- '- [ ] [question] a source copy is not counted\n' > "$lp/dev/docs/prd/input-text/source.md"
+  lout=$(printf '{}' | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$lp" ORANGEKIT_STATE_DIR="$lp/.orangekit" bash "$cache/scripts/session-brief.sh" 2>/dev/null || true)
+  if <<<"$lout" grep -qF -- '- 2 question(s) and 1 owner item(s) waiting for an answer (dev/docs/prd/notice.md) — in a conversational session, ask before working (up to 4 at a time · recommendation as the first option)'; then
+    ok "the briefing prints the count and path of questions · owner items waiting for an answer (an input-text/ copy and closed items are not counted)"
+  else
+    bad "the briefing has no waiting-question line or the count is wrong" "a conversational session cannot ask the open questions first: $(<<<"$lout" grep 'waiting for an answer' || echo none)"
+  fi
+  printf '# PRD\n\n- [x] [question] closed -> decision: "A" 2026-12-09\n' > "$lp/dev/docs/prd/notice.md"
+  lout=$(printf '{}' | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$lp" ORANGEKIT_STATE_DIR="$lp/.orangekit" bash "$cache/scripts/session-brief.sh" 2>/dev/null || true)
+  <<<"$lout" grep -q 'waiting for an answer' && bad "the briefing printed a line with 0 open questions" "at 0 it prints nothing" \
+    || ok "with no open question · owner item the briefing has no line"
+  rm -rf "$lp/dev/docs"
 
   # One open workspace + an unfinished slice — does the briefing print the workspace name and that slice's "Read first" (before the first write after a new session or compaction)?
   # Also watches for a regression of the defect where the name came out empty with a single workspace (read dropped input without a trailing newline). A finished slice (✅) is skipped
@@ -4205,6 +4930,9 @@ run_lessons() {
     # Emitting a "promotion candidate" from a category total produces a warning in the opposite direction to the rule on every run (evaluation v6 · E-27).
     if [ "$cat" = "false-positive" ]; then
       status="${C_D}narrowing target — see the per-guard tally under \"false-positive narrowing candidates\" below${C_0}"
+    elif [ "$cat" = "interaction-default" ]; then
+      # A catalog promotion, not a rule card — the section below counts it per element type
+      status="${C_D}catalog promotion — see \"interaction-default findings\" per element type below${C_0}"
     elif [ "$(num "$cnt")" -ge "$threshold" ]; then
       # Does a corresponding rule card exist?
       #   ① the filename matches the category        → a definite corresponding asset
@@ -4265,6 +4993,42 @@ run_lessons() {
       warn "2 or more false positives on the same guard — ${fp_hot} guards" "do not add a rule — narrow that guard's condition or downgrade it to a warning (rules/lessons.md)"
     else
       ok "${fp_total} false positives — fewer than 2 per guard"
+    fi
+  fi
+
+  # ── interaction-default findings — per element type (the H6 learning loop) ──
+  # A correction instruction = a sign that the default was empty (rules/lessons.md). The element-type key is a catalog id (ASCII), and
+  # a free-form name is mapped to an id by the item name · `Keywords` column of the INDEX table (a locale-independent byte comparison — the judgement lives in one place:
+  # skills/orangekit-feedback/scripts/drafts.sh classify). In one consumer repository the same kind usually accumulates only once, so cross-counting is the upstream issue's job —
+  # here one id · `new:` type is already a candidate. The draft of a candidate is built by the script at session start (session-brief -> drafts.sh lessons-draft).
+  sec "interaction-default findings (per element type)"
+  local id_total id_hot=0 id_unknown=0 id_nocat=0 drs="$PLUGIN_ROOT/skills/orangekit-feedback/scripts/drafts.sh"
+  id_total=$(num "$(grep -c '^## \[category: interaction-default\]' "$lf" 2>/dev/null)")
+  if [ "$id_total" -eq 0 ]; then
+    printf "  (no records)\n"
+  elif [ ! -f "$drs" ]; then
+    warn "drafts.sh is missing" "the element types could not be judged (not a block)"
+  else
+    local ikind ikey icnt
+    while IFS=$'\t' read -r icnt ikind ikey; do
+      [ -z "$ikind" ] && continue
+      local tnote=""
+      case "$ikind" in
+        none)      ikey="(cannot infer)"; tnote="${C_D}no element-type line — add \`- Element type: <catalog id | new: name>\` to the record${C_0}" ;;
+        unknown)   tnote="${C_Y}unknown element type${C_0}"; id_unknown=$((id_unknown+1)) ;;
+        nocatalog) tnote="${C_D}no catalog INDEX — undecidable${C_0}"; id_nocat=$((id_nocat+1)) ;;
+        *)         tnote="${C_Y}catalog · exploration-item promotion candidate${C_0}"; id_hot=$((id_hot+1)) ;;
+      esac
+      printf "  %-44s %s finding(s)  %b\n" "$ikey" "$icnt" "$tnote"
+    done < <(bash "$drs" classify "$lf" 2>/dev/null | sort | uniq -c | sort -rn | sed -E 's/^ *([0-9]+) /\1\t/')
+    if [ "$id_unknown" -gt 0 ]; then
+      warn "${id_unknown} unknown element type(s)" "use a catalog id (guides/catalog/INDEX.md) or its item name · keywords — for a kind that does not exist, propose a new item with \`new: name\`"
+    fi
+    [ "$id_nocat" -gt 0 ] && warn "could not read the catalog INDEX" "${id_nocat} element type(s) could not be judged (not a block)"
+    if [ "$id_hot" -gt 0 ]; then
+      warn "${id_hot} catalog · exploration-item promotion candidate(s)" "a draft is built at session start — raise it upstream with /orangekit-feedback (fill in the proposed default · proposed exploration item)"
+    elif [ "$id_unknown" -eq 0 ] && [ "$id_nocat" -eq 0 ]; then
+      ok "${id_total} interaction-default finding(s) — no candidate"
     fi
   fi
 

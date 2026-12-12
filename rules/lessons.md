@@ -14,7 +14,7 @@ paths:
   - "docs/lessons.md"
   - "docs/lessons-archive.md"
 ---
-<!-- orangekit-rule-version: 3.32.0 -->
+<!-- orangekit-rule-version: 3.55.0 -->
 <!-- paths must fire "when doing work that could draw a correction", not "when editing the lessons file".
      Match only lessons.md and it loads after you already went to record — the trigger is inverted. -->
 
@@ -31,6 +31,7 @@ When the user **corrects or points out** code·an approach·a workflow. Right th
 
 - Date: YYYY-MM-DD
 - Guard: scripts/<hook>.sh or skills/<skill>   ← false-positive entries only. Which guard fired wrongly
+- Element type: <catalog id | new: name>   ← interaction-default entries only
 - Situation: what you were doing
 - Mistake: what you got wrong
 - Lesson: what you will do differently next time
@@ -43,7 +44,7 @@ Name the category specifically. Broad categories like `misc`·`general` are forb
 they make the aggregate meaningless.
 
 Examples: `validation` `tdd` `architecture` `security` `naming` `scope`
-`workflow` `skill` `rule` `agent` `infra` `tooling` `false-positive`
+`workflow` `skill` `rule` `agent` `infra` `tooling` `false-positive` `interaction-default`
 
 **For `false-positive`, the answer is contraction, not promotion.** Record an incident where a guard fired wrongly
 in the same format, but once there are two or more from the same guard, do not create a rule —
@@ -56,6 +57,15 @@ When you notice you have carried out the same type of work request **two or more
 `## [request: <request type>]` in the same format (e.g. `harness-evaluation`, `prd-review` —
 no excessively broad naming). At three or more, doctor reports it as an **automation candidate (promotion to a skill)**.
 The promotion procedure is the same as below — one user approval, and after approval the entry physically moves to the archive.
+
+## Product-behavior findings — by element type, not by that screen
+
+When a person points out behavior the input did not state (wrong input · fixing it · back · close · a shared part looking different …),
+a corrective instruction = a sign that the default was empty. Fix three places together:
+
+1. **Whole product** — fix not only the pointed-out screen but every screen with the same element type · and the shared part (C- · F-)
+2. **Record** — `## [category: interaction-default]` + an `- Element type:` line. The value is a common-feature catalog id (`<plugin-root>/guides/catalog/INDEX.md`), or `new: name` for a kind not in the catalog — any other notation makes doctor warn "unknown element type"
+3. **Default** — one entry is already an upstream candidate (cross-counting happens in the upstream issue). A script drafts it at session start (element type + the finding/lesson line only — the situation line is not copied). When the user approves, `/orangekit-feedback` fills in "Proposed default" · "Proposed exploration item" and files it. Promotion for this category goes to the catalog, not a rule card
 
 ## Promotion
 

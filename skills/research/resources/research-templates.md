@@ -22,7 +22,7 @@ The output document structure for each research type. Referenced from Step 5 of 
 # Research: [topic]
 
 **Date**: [YYYY.MM.DD]
-**Data sources**: WebSearch + [name any material the user supplied]
+**Data sources**: WebSearch · WebFetch + [name any material the user supplied]
 **Confidence**: [high/medium/low] — [rationale]
 
 ---
@@ -290,4 +290,4 @@ Judge the confidence of the document as a whole and of each data point by these 
 |--------|------|
 | **High** | Confirmed from official sites, press releases, government statistics, or academic sources |
 | **Medium** | Confirmed from reputable media articles or industry-expert blogs |
-| **Low** | Personal blogs, unclear sourcing, or dated information. Always tag it `[unverified]` |
+| **Low** | Personal blogs, unclear sourcing, dated information, or a search snippet whose body you could not open to confirm. Always tag it `[unverified]` |

@@ -13,7 +13,8 @@
       "commands": {
         "build": "npx tsc --noEmit",
         "test": "npm test",
-        "lint": "npx expo lint"
+        "lint": "npx expo lint",
+        "verify": "npx tsc --noEmit && npm test && npx expo-doctor && npx expo install --check && npx expo export --platform ios"
       },
       "sourceDir": "app",
       "additionalStack": ["Expo Router", "TanStack Query", "Zustand", "Expo Dev Client"]

@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- I9 baseline - a submit with a guard (locks at once · in-progress flag) and a submit that is disabled from the start and so skipped. In none of them may the request go out twice. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">
+  <style>body{margin:0;padding:16px;font:16px system-ui,sans-serif;background:#fff;color:#222} input,select{height:48px;font-size:16px;border:1px solid #555;box-sizing:border-box} button{height:48px;padding:0 20px;font-size:16px} .row{display:flex;gap:6px;align-items:center} .pfx{font-size:16px;padding:0 8px}</style><title>dup clean</title></head>
+<body>
+  <form id="f1" onsubmit="event.preventDefault(); var b = this.querySelector('button'); b.disabled = true; fetch('https://api.example.invalid/orders', { method: 'POST', body: '{}' }).catch(function () {});">
+    <label for="n1">Item name</label><br><input id="n1" type="text"><br>
+    <button type="submit">Place order</button>
+  </form>
+  <form id="f2" onsubmit="event.preventDefault(); if (window.busy) return; window.busy = true; fetch('https://api.example.invalid/pay', { method: 'PUT', body: '{}' }).catch(function () {});">
+    <label for="n2">Card holder</label><br><input id="n2" type="text"><br>
+    <button type="submit">Pay now</button>
+  </form>
+  <form id="f3" onsubmit="event.preventDefault(); fetch('https://api.example.invalid/never', { method: 'POST' });">
+    <button type="submit" disabled aria-describedby="w">Confirm</button><p id="w">Fill the form first.</p>
+  </form>
+</body></html>

@@ -98,6 +98,26 @@ For anything with a **range, limit or window** (history ranges, pagination, expi
 outside and one just inside the boundary — an old record, the last item of a page, the instant before expiry. A list that only ever
 holds today's data cannot fail.
 
+**Operator content is made through the operator path.** Banners, notices, products and events start at zero in production. Test
+the empty screen from an empty database, then create the item through the admin API or screen and assert it appears where the user
+reads it. Creating data in a test is normal; seeding the design's example rows so the screen "looks done" hides both states (2026-12).
+
+**Policy rules get three cases; the violation case asserts what the user sees.** Each policy rule (R-) needs a normal, a boundary and a
+violation case. The violation case asserts the message shown, the input that was blocked and the value that was preserved so the user can
+fix it. "The button is disabled" alone is forbidden: it freezes a dead end with no way out. Field components (F-) are tested once at the
+component level plus one screen-level use, not once per screen.
+
+**One test per acceptance item.** When a PRD FR lists numbered acceptance items (`1) 2) 3)`), each item is proved by its own test and mapped as `FR-n/k` in tasks.md (`FR-119/1,2,3` is allowed only when one row's test column really covers each); no wildcard, and a dropped item is `excluded: FR-n/k — reason`.
+
+**Wait for state, not time.** Assert after the condition the user would see (k positions processed, the value rendered), never after a
+fixed delay. Compare boundaries on the source value, not the rounded display. The test owns the clock, the location and the network:
+inject them. External services get a fixed response in the test profile; one separate smoke test touches the real thing, and global
+"no browser errors" assertions count only failures from our own origins.
+
+**When a test fails, classify before you rerun** — product defect, test defect (timing · order · external dependency) or environment
+(resources). The class decides what to fix. The same failure twice means diagnose, not retry; never cover it with `retries`. A failure
+in an area this change did not touch: run that one file on the commit before the change once to see whether it is a regression.
+
 ## Test quality — three ways a passing test is worthless
 
 A green suite proves nothing if the tests cannot disagree with the code.

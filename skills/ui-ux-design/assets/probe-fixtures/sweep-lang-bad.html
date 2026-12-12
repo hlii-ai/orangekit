@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- I8 defect fixture - the display language is id (<html lang>) but English labels and buttons are mixed into one form (a real case). One-word labels (Email) and brands (WhatsApp) are not counted. -->
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">
+  <style>body{margin:0;padding:16px;font:16px system-ui,sans-serif;background:#fff;color:#222} input,select{height:48px;font-size:16px;border:1px solid #555;box-sizing:border-box} button{height:48px;padding:0 20px;font-size:16px} .row{display:flex;gap:6px;align-items:center} .pfx{font-size:16px;padding:0 8px}</style><title>lang bad</title></head>
+<body>
+  <h1>Daftar akun</h1>
+  <form onsubmit="return false">
+    <label for="a">Nama lengkap</label><br><input id="a" type="text"><br>
+    <label for="b">Nomor telepon</label><br><input id="b" type="text"><br>
+    <label for="c">Date of birth</label><br><input id="c" type="text"><br>
+    <label for="d">Confirm password</label><br><input id="d" type="text"><br>
+    <label for="e">Email</label><br><input id="e" type="text"><br>
+    <button type="button">Simpan</button> <button type="button">Sign in with Google</button> <button type="button">WhatsApp</button>
+  </form>
+</body></html>

@@ -1,0 +1,10 @@
+<!doctype html>
+<!-- ui-probe I5 fixture - a dialog with a close button (Closable) and a dialog closed by Esc (EscOnly) pass; only the dialog with neither (Trapped) is a WARN. -->
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>sweep modal</title><link rel="icon" href="data:,">
+  <style>body{margin:0;padding:16px;font:16px system-ui,sans-serif} .m{border:1px solid #555;padding:12px;margin:8px 0;background:#fff} button{height:44px;padding:0 16px;font-size:16px}</style></head>
+<body>
+  <div class="m" role="dialog" aria-label="Closable"><h2>Closable</h2><button type="button" aria-label="Close" onclick="this.parentNode.remove()">x</button></div>
+  <div class="m" role="dialog" aria-label="EscOnly" id="esc"><h2>EscOnly</h2></div>
+  <div class="m" role="dialog" aria-label="Trapped"><h2>Trapped</h2><p>No way out.</p></div>
+  <script>document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { var m = document.getElementById('esc'); if (m) m.remove(); } });</script>
+</body></html>

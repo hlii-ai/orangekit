@@ -2,7 +2,7 @@
   "axis": "frontend",
   "name": "react-vite",
   "displayName": "React 18 + Vite 5 SPA",
-  "packVersion": "3.36.0",
+  "packVersion": "3.55.0",
   "verified": "2026-10-17",
   "extractedFrom": "skills/react-aws-frontend-guide (v3.11.0)",
 
@@ -45,6 +45,8 @@
     { "file": "loading-error-states.md", "nav": "Loading skeletons · empty states · error boundaries · classifying errors" },
     { "file": "types-and-testing.md",    "nav": "TypeScript config · domain types · narrowing API types · environment variable types · component/hook tests · HTTP mocking" },
     { "file": "data-fetching.md",        "nav": "HTTP client · envelope parsing · 401 refresh · query keys · query/mutation hooks · cache invalidation · where each error code is handled · enforcing the HTTP boundary with lint" },
+    { "file": "common-fields.md", "nav": "Shared input component recipes — phone number (country picker) · email · name · birthdate · address · picker · password · PIN/OTP group + scenario test skeletons (catalog guides/catalog)" },
+    { "file": "common-ui.md", "nav": "Shared interface component recipes — back header · exit confirmation · modal close · tab bar · notification · states · login · permission · camera · location + scenario test skeletons" },
     { "file": "complete-example.md",     "nav": "One feature end to end — cursor list · create (field validation errors) · status transition · detail 404 · tests" }
   ],
 

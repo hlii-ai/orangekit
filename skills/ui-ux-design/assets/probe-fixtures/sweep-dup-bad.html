@@ -1,0 +1,10 @@
+<!doctype html>
+<!-- I9 defect fixture - pressing the submit button twice sends the same POST twice (nothing prevents it). Even if a required field is empty the runner fills in a value. The request is intercepted, so it never reaches api.example.invalid. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">
+  <style>body{margin:0;padding:16px;font:16px system-ui,sans-serif;background:#fff;color:#222} input,select{height:48px;font-size:16px;border:1px solid #555;box-sizing:border-box} button{height:48px;padding:0 20px;font-size:16px} .row{display:flex;gap:6px;align-items:center} .pfx{font-size:16px;padding:0 8px}</style><title>dup bad</title></head>
+<body>
+  <form id="f" onsubmit="event.preventDefault(); fetch('https://api.example.invalid/orders', { method: 'POST', body: '{}' }).catch(function () {});">
+    <label for="n">Item name</label><br><input id="n" type="text" required><br>
+    <button type="submit">Place order</button>
+  </form>
+</body></html>

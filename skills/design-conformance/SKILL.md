@@ -45,7 +45,7 @@ rows are the target; if you are closing the whole work, all of them are. Run the
 Bring the app up with the built-in `/run` (this skill does not start a server). Then, one screen at a time:
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" compare --screen <screen id> --url <that screen's URL>
+bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" compare --screen <screen id> --url <that screen's URL>   # declare 4xx responses the screen emits on purpose as code:path-prefix, e.g. --allow-status 423:/api/,429:/api/ (a code with no prefix does not apply to images · fonts · scripts — so a missing asset is not hidden)
 ```
 
 `<screen id>` is exactly the first token of the table's first cell (e.g. `376:9168`). The script composes the implementation screenshot and the preview into one
@@ -73,6 +73,7 @@ The canonical notation is `.claude/rules/ui-design.md` §0.
 - A state a URL cannot reach (after login · a sheet · a modal) is measured by **going** to that state: `--state <storageState.json>` (login) · `--setup <go.mjs>`
   (`export default async (page, { url }) => { … }` — press as a user would). For screens that call the camera or location, `--devices fake`
 - Only a screen the browser cannot open (a native app · mid-animation) is left as a screenshot: `compare --screen <id> --shot <screenshot.png> --acted <test file that presses that screen>`.
+  Take native screens in a simulator (iOS: `xcrun simctl io booted screenshot` · location with `simctl location`). In an environment with no simulator, leave the row as `unverified: simulator required — <unit test · type check path>` and do not close it — do not move it to the web to compare.
   Open the two PNGs separately. The test must contain the screen id and a real pressing call. Without `--acted` it only looked at the shape, so it does not close, and one picture cannot serve two screens
 - If the browser (playwright · chromium) is missing, **the tool installs it by itself** (ui-probe does so once, into `.claude/.orangekit/tools`) — "no browser" is not a reason to
   skip. If `compare` still cannot judge (exit 2), read the "auto-install" reason in the output, try the documented manual install (`npm i -D playwright && npx playwright install chromium`),
@@ -88,9 +89,15 @@ bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" assets
 ```
 
 Among the assets the documents of screens marked implemented point at (`image` · `image-crop` · icons), it lists those that are nowhere in the app source,
-and those where the original sheet went in where a crop belongs. It also checks the tasks.md **"Live functions" table** — whether product code calls the API listed, whether the proof test exists, and whether an example picture is used on the screen. Every run leaves an evidence line (`@assets` · exit code), and the end-of-turn gate checks that its **latest line is 0**. Fix the result — **copy the asset from the bundle into the app** and use it in that place
+and those where the original sheet went in where a crop belongs. It also checks the tasks.md **"Live functions" table** — in form 2 the table points only at the row ID of PRD §3.2 and **what it calls is read from the PRD row** (fixing the task table does not pass · if the PRD is somewhere else, `--prd <path>`). Whether product code calls that API, whether the proof test exists, and whether an example picture is used on the screen.
+If a picture that is not used is legitimate, write it with its basis in the tasks.md **"Asset exclusions" table** — with a basis it passes. There are four shapes of basis:
+`PRD <id>` (the ID of a PRD table row) · `decision YYYY-MM-DD "<quote>"` (the quote must **exist** in a user-speech row of the PRD ledger or in a §6 `Decision:` line — words the user did not say are not a basis) ·
+`Scope: <text>` (text inside a `- Excluded:` line of the "Scope" section of tasks.md) · `mismatch: A ↔ B → chosen`. Do not pass by writing a whole implemented screen as an exclusion (that is writing the status falsely). Every run leaves an evidence line (`@assets` · exit code), and the end-of-turn gate checks that its **latest line is 0**. Fix the result — **copy the asset from the bundle into the app** and use it in that place
 (do not reference the input bundle path directly). Go back to 3 and compare the fixed screen again.
 If it cannot find the source directory, pass `--src <directory>`.
+
+**Field components** — `assets` also runs `conformance.sh fields` (it can run alone too). For every F- of the PRD §3.4 field dictionary there is a row in the tasks.md "Field components" table, there is a component file,
+and the screen source that uses it must **import that component** — if each screen draws it again, only one screen blocks input. A component that no screen uses is a defect too. An `n/a: <reason>` row is skipped. Fix a defect by changing the screen to use the component (not by editing the table to pass). The "Shared components" table (C- — back header line · close · tab bar · notice · empty state …) gets the same check; if there are sub-screens · modals, C-back · C-close are required, and building a back button directly in a screen is a defect. The optional 4th column `Catalog` is the `guides/catalog/` item id the component implements, and the check reads only the first three cells — whether the scenario ids of an item the PRD attached are in test names (test files) is checked by `fields` **against the PRD** (if not, "scenario tests missing" — a scenario you will not build goes in tasks.md as `Excluded: <id>.<n> — <reason>`). Whether it passes is for the completion evidence (`full verification`) to see.
 
 ## 5. Planned-element comparison
 

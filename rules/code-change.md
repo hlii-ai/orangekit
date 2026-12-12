@@ -123,6 +123,9 @@ Solving a problem that app code could solve by editing the shared package is sco
 
 Once you edit source, the change is finished only after **running the build/test → checking the result**.
 The `build-gate` hook enforces this, but do it yourself before the hook blocks you.
+**Native apps** (Expo · Flutter · Swift · Kotlin): unit tests and type checks do not prove the native build —
+also run the stack guide's native build checks (dependency consistency · internal package builds · release bundle), and if you cannot,
+leave `unverified: reason — verification path`.
 
 ## Extra Requirements by Reversibility Class
 

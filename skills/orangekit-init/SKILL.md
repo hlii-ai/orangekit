@@ -295,6 +295,11 @@ on their own — build-gate and health-check read those values, so they must be 
 In a monorepo the project-level command is often a root script that runs every axis together. If the project-level command
 runs only one axis, **build-gate never verifies the other axes even once** — note that fact in the confirmation summary.
 
+**If the app preset has `techStack.app.commands.verify` (`react-native`), that is the default of the project-level command `techStack.commands.verify`**
+— type check · tests · the native build check (`expo-doctor` · `install --check` · bundle) are one line, and when a verify exists build-gate counts verification as done
+**only for a session that ran that line** (unit tests alone cannot close an app slice). If another axis has a verify, join them with `&&`.
+For an app stack whose preset has no verify (flutter · native), fill the same slot with the build-check command of the stack rule you generated.
+
 ### Step 4.5: Fill the backend's undecided dimensions
 
 The backend **type** was already settled in Step 2 — do not ask again here. Fill only the dimensions

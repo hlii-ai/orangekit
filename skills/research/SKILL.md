@@ -79,6 +79,8 @@ drags you along with the first result.
 Collection ceiling: **at most 3 searches per axis.** If three do not fill an axis, mark that axis "insufficient data"
 and move on — endless searching only delays the document; it does not raise accuracy.
 
+**Use only the facts and figures you quote in the document whose source body you opened with WebFetch and confirmed** — do not quote from a search snippet alone. A claim from a source you could not open is marked `[unverified]` or dropped. Open **only what you will quote**, not every search result, at most 3 per axis.
+
 Record every fact with **its URL and publication date**. Cite material whose date you cannot confirm, but
 mark it "date unknown".
 
@@ -97,7 +99,7 @@ Save path: `dev/docs/research/<topic>.md`
 Self-check before saving — if even one check fails, do not save and report that item:
 
 - [ ] Are all the template's required sections present?
-- [ ] Does every cited figure carry a source URL?
+- [ ] Does every cited figure carry a source URL, and was its body opened and confirmed or marked `[unverified]`?
 - [ ] Is every axis left as "insufficient data" written into "Limits"?
 
 ## Reference documents

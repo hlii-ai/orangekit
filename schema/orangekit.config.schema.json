@@ -379,6 +379,10 @@
                 "lint": {
                   "type": "string"
                 },
+                "verify": {
+                  "type": "string",
+                  "description": "Optional. A single line of completion evidence for this axis (type check, tests, native build check, ...). orangekit-init uses it as the default for the representative command techStack.commands.verify — what build-gate reads is the representative command"
+                },
                 "sonar": {
                   "type": "string"
                 }

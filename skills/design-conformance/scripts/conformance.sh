@@ -8,19 +8,41 @@
 #   conformance.sh plan    [--tasks <tasks.md>] [--bundle <directory>]
 #       Screen rows not yet compared, with the preview PNG path. Exit 1 if any row remains
 #   conformance.sh compare --screen <screen id> --url <URL> [--preview <PNG>] [--viewport mobile] [--ready <selector>] [--insecure-origin-ok]
-#                          [--state <storageState JSON>] [--setup <mjs>] [--devices fake]
+#                          [--state <storageState JSON>] [--setup <mjs>] [--devices fake] [--allow-status <code,…>]
 #       Composes the implementation screenshot and the preview into one image with ui-probe --compare and leaves one evidence line. The same run **really clicks the input fields** —
-#       a screen that looks right but cannot be clicked is a defect. For after login · a sheet · a modal, --state/--setup go to that state first and measure there
+#       a screen that looks right but cannot be clicked is a defect. For after login · a sheet · a modal, --state/--setup go to that state first and measure there.
+#       --allow-status removes the intended response codes a contract declares (401 · 404 …) from ui-probe's failed requests (requests cancelled by navigation are always removed)
 #   conformance.sh compare --screen <screen id> --shot <implementation screenshot PNG> --acted <control test file> [--preview <PNG>]
 #       For screens ui-probe cannot open (a native app · mid-animation). A screenshot only tells how it looks, so the row closes only with **a test file that really presses on that screen**.
 #       Without --acted it is left as "looked only" (`look` in field 6) and does not close, and a screenshot already used for another screen is not accepted
-#   conformance.sh assets  [--tasks <tasks.md>] [--bundle <directory>] [--src <directory>]…
+#   conformance.sh assets  [--tasks <tasks.md>] [--bundle <directory>] [--src <directory>]… [--prd <PRD file or directory>]
 #       Among the assets (image · image-crop · icons) the documents of screens marked implemented point at, those that are nowhere in the app source,
 #       and those where a whole sheet went in where a crop belongs. Exit 1 if any.
 #       The tasks.md "## Live functions" table is checked here too — per row: is the API it names called in the source · does the proof file exist · is the example picture unused in the product.
-#       With a bundle but no table it is a defect (if nothing applies, one row `| none | - | - | - |`). A `live` picture in the bundle manifest counts as an example picture too
+#       With a bundle but no table it is a defect (if nothing applies, one row `| none | - | - | - |`). A `live` picture in the bundle manifest counts as an example picture too.
+#       Form 2 (3 cells `| PRD row (D-nn · task) | Example picture | Proof |`): the first token of the first cell is an ID of PRD §3.2, and what it calls is read from **that PRD row**
+#       (--prd, default dev/docs/prd). An ID in the table that is not in the PRD, or an ID of PRD §3.2 that is not in the table, is a defect (unless that row is `excluded: decision … date`) —
+#       fixing only tasks.md does not pass. If there is no PRD it is a defect. An exclusion on a PRD row is `excluded: decision "<quote>" YYYY-MM-DD` (a date alone is not enough).
+#       Of the PRD only the §3.2 table whose header line is `ID | Task | Screen | Calls …` (the Korean-language equivalents of those headers are read too) is read.
+#       A form 2 table is checked on identifiers only, inside backticks (what follows the first `(` is dropped, `<tag attr>` is looked up first as the original text with attributes · if absent as `<tag` — but a replaceable tag like `<input` only as the original text · `</tag>` is ignored). The old 4-cell table is checked literally, character for character.
+#       Asset exclusions: in the "## Asset exclusions" table `| Picture | Screen id | Basis |`, if the basis is `PRD <id>` (the id exists as the first cell of a PRD table row) · `decision YYYY-MM-DD "<quote>"` (a quoted quote —
+#       **the quote must exist in a user-speech row of the PRD ledger (source conversation · user) or in a §6 `Decision:` line**) · `Scope: <text>` (the text is inside a `- Excluded:` line of the "## Scope" section of tasks.md) ·
+#       `mismatch: <A> ↔ <B> → <chosen>`, that picture drops out of "assets nowhere in the source" and is reported as a count. A wrong shape is a defect (the basis).
+#       An exclusion is checked only for the screen in the "Screen id" cell, against the **whole** bundle path (not the basename) — if another screen requires that picture, that screen needs its own exclusion row too
+#   conformance.sh fields  [--tasks <tasks.md>] [--prd <PRD file or directory>]
+#       For every F- of the PRD §3.4 field dictionary: is there a row in the tasks.md "## Field components" table · does the component file exist · does the screen source file that uses it exist ·
+#       does that screen source **import the component** (the component file stem appears on an import/from/require line — Swift · Kotlin have no file imports, so an identifier use on a non-comment line — otherwise "reimplemented per screen") · is there no component that no screen uses ("built and not used").
+#       `n/a: <reason>` rows are skipped and counted. If the PRD has no §3.4 field dictionary (an old format · `none:`) it is skipped silently.
+#       C- rows of the "## Shared components" table get the same check. If PRD §3.1 has a stacked-screen · step-flow `.nav`, a C-back (or C-header) row is required; for a modal · sheet `.nav`, a C-close row.
+#       If C-back exists, a file in the app source that has both "a back-action call + a back-looking marker" and does not import that component is reported as a "builds its own back button" defect (a file that only has a call sending to the previous screen after saving is not).
+#       Catalog scenarios (items the PRD attaches to a table row as `Catalog: <id>` — the PRD is the source, not tasks.md): for every scenario id (`**<id>.<n>`) of `<plugin>/guides/catalog/<id>.md`,
+#       that id string must be in a test file of the project (under `*.test.*` · `*.spec.*` · `__tests__` · `e2e` · `tests`, excluding node_modules · dist · build · .git) — otherwise "scenario test missing".
+#       A scenario that will not be built goes in tasks.md as `Excluded: <id>.<n> — <reason>` (with an empty reason it is not an exclusion). Only the existence of the name is checked — whether it passes is the project test run the stop gate looks at.
+#       Not judged if there is no catalog directory (ORANGEKIT_CATALOG_DIR · otherwise the neighbouring `guides/catalog`), no PRD, or no catalog id attached in the PRD
+#       `assets` runs the same check together and carries the result in the asset-check evidence (the @assets line) — the closing path (`status --closing`) looks at that evidence
 #   conformance.sh status  [--tasks <tasks.md>] [--closing]
-#       All rows / with comparison evidence / comparison defects remaining / closed as done with no evidence / unfinished / excluded. Exit 1 if a row is closed with no evidence or has defects remaining.
+#       All rows / with comparison evidence / comparison defects remaining / closed as done with no evidence / unfinished / unverified / excluded. Exit 1 if a row is closed with no evidence or has defects remaining.
+#       Unverified (`unverified: simulator required — <test · typecheck path>`) does not block --closing — but at least one existing path must follow the dash (otherwise it is a defect)
 #       --closing counts unfinished rows as defects too (when closing the work). Also, if there are rows closed as done and no unfinished row, there must be **asset-check evidence**
 #       (the latest line of `assets` with exit code 0) — missing or 1 is a defect
 #   conformance.sh --self-test      proves that fixtures with planted defects fail for the intended reason
@@ -33,7 +55,7 @@
 #   any other code (ui-probe reported defects: 1) it is "defects left after comparison" — it does not close (fix, compare again with the same command, and the new line becomes the latest).
 #   `assets` also leaves one line in the same file on every run: field 2 is `@assets`, field 6 the exit code (0 · 1; no line when undecidable). It is not counted as a screen.
 # Screen id matching rule — the **first token** of the table's first cell (backticks removed, e.g. `376:9168 Home` -> 376:9168) must equal field 2 of an evidence line character for character for that row to count as compared.
-# Row status (the same vocabulary as the end-of-turn gate): starts with `excluded|n/a` (or the Korean 제외) = excluded · starts with `done|implemented` (or the Korean 구현 · 완료) = closed · anything else (todo · missing elements · blank) = unfinished.
+# Row status (the same vocabulary as the end-of-turn gate): starts with `excluded|n/a` (or the Korean 제외) = excluded · starts with `unverified` (or the Korean 미검증) = unverified (an environment with no simulator — a verification path is written instead) · starts with `done|implemented` (or the Korean 구현 · 완료) = closed · anything else (todo · missing elements · blank) = unfinished.
 #
 # Needs: bash · awk · grep · cksum. With jq it uses manifest.json, without it it scans the screen documents (screens/**.md).
 #           compare --url needs node + playwright (ui-probe's requirement) — without them it is undecidable (exit 2) and no evidence is left.
@@ -71,7 +93,7 @@ ROOT=$(project_root)
 state_dir() { printf '%s' "${ORANGEKIT_STATE_DIR:-$ROOT/.claude/.orangekit}"; }
 LOG="$(state_dir)/conformance.log"
 
-TASKS=""; BUNDLE=""; SRCS=""; SCREEN=""; URL=""; PREVIEW=""; SHOT=""; VIEWPORT="mobile"; READY=""; INSECURE=0; CLOSING=0; STATE=""; SETUP=""; DEVICES=""; ACTED=""
+TASKS=""; BUNDLE=""; SRCS=""; SCREEN=""; URL=""; PREVIEW=""; SHOT=""; VIEWPORT="mobile"; READY=""; INSECURE=0; CLOSING=0; STATE=""; SETUP=""; DEVICES=""; ACTED=""; ALLOW_STATUS=""; PRD_ARG=""; PRD_PATH=""
 
 find_tasks() {   # default: the first dev/active/*/tasks.md (same default as design-sync.sh)
   [ -n "$TASKS" ] && return 0
@@ -99,7 +121,7 @@ load_manifest() {
   return 0
 }
 
-# Screen map table -> "id<TAB>name<TAB>route<TAB>class<TAB>status". Class: excluded · closed · open
+# Screen map table -> "id<TAB>name<TAB>route<TAB>class<TAB>status". Class: excluded · unverified · closed · open
 # The section title and status vocabulary are the same as scripts/build-gate.sh 2-f — if the two count differently one of them becomes false.
 rows() {
   [ -n "$TASKS" ] && [ -f "$TASKS" ] || return 0
@@ -117,6 +139,7 @@ rows() {
       st = c[n - 1]; gsub(/^[ \t*`]+|[ \t*`]+$/, "", st); low = tolower(st)
       cls = "open"
       if (low ~ /^(제외|excluded|n\/a)/) cls = "excluded"
+      else if (low ~ /^(미검증|unverified)/) cls = "unverified"
       else if (low ~ /^(구현|완료|done|implemented)/) cls = "closed"
       if (id == "" || id ~ /^\{/) next          # the template placeholder row
       printf "%s\t%s\t%s\t%s\t%s\n", id, name, route, cls, st
@@ -177,6 +200,7 @@ cmd_plan() {
   while IFS=$'\t' read -r id name route cls st; do
     [ -n "$id" ] || continue
     [ "$cls" = excluded ] && continue
+    [ "$cls" = unverified ] && continue   # an environment with no simulator — the comparison is done where there is one (status looks at the verification path written instead)
     es=$(ev_state "$id")
     if [ "$es" = clean ]; then seen=$((seen+1)); continue; fi
     left=$((left+1))
@@ -248,6 +272,7 @@ cmd_compare() {
   [ -n "$STATE" ] && set -- "$@" --state "$STATE"
   [ -n "$SETUP" ] && set -- "$@" --setup "$SETUP"
   [ -n "$DEVICES" ] && set -- "$@" --devices "$DEVICES"
+  [ -n "$ALLOW_STATUS" ] && set -- "$@" --allow-status "$ALLOW_STATUS"
   # Pass the state directory so that ui-probe's self-install tools directory (<state dir>/tools) belongs to this project
   ORANGEKIT_STATE_DIR="$sd" bash "$probe" "$@" || rc=$?
   local cmp; cmp=$(ls "$out"/compare-*.png 2>/dev/null | head -1)
@@ -277,18 +302,86 @@ src_dirs() {   # default: the top-level directories where app source commonly li
 # What goes in here is a human/model judgment (references/behavior-contract.md of prd-generator); this script only checks that **what is written is really called** — it knows no function names.
 live_rows() {
   awk '
-    /^## *Live functions/ { on = 1; hdr = 0; print "@table"; next }
+    /^## *Live functions/ { on = 1; hdr = 0; fmt = 4; print "@table"; next }
     /^## / { on = 0 }
     on && /^\|/ {
       if ($0 ~ /^\|[ :|-]+$/) next
-      if (!hdr) { hdr = 1; next }
-      n = split($0, c, "|"); if (n < 6) { print "@bad\t" $0; next }
+      if (!hdr) { hdr = 1; if (split($0, h, "|") <= 5) { fmt = 3; print "@fmt\tnew" } ; next }   # a 3-cell header line is form 2
+      n = split($0, c, "|")
+      if (n < (fmt == 3 ? 5 : 6)) { print "@bad\t" $0; next }
       for (i = 2; i <= 5; i++) gsub(/^[ \t]+|[ \t]+$/, "", c[i])
       if (c[2] ~ /^\{/) next
+      if (fmt == 3) { printf "%s\t%s\t-\t%s\n", c[2], (c[3] == "" ? "-" : c[3]), (c[4] == "" ? "-" : c[4]); next }
       printf "%s\t%s\t%s\t%s\n", c[2], (c[3] == "" ? "-" : c[3]), (c[4] == "" ? "-" : c[4]), (c[5] == "" ? "-" : c[5])
     }' "$TASKS"
 }
 ticks() { grep -oE '`[^`]+`' <<< "$1" | tr -d '`'; }
+# Inside the backticks of a form 2 table only the **identifier** is looked at (#5) — what follows the first `(` is dropped. An angle-bracket token is looked up first as the original text with attributes (`<input type="file"`), and only if absent as `<tag`.
+# `</tag>` is ignored. A tag that can stand in for another function, like `<input`, is accepted only as the original text (so a camera row does not pass on a file picker). The old 4-cell table does not use this function (C3)
+# Output: "what to look for<TAB>what to look for instead if the original text is absent (empty if none)"
+idents() {
+  local t o f; while IFS= read -r t; do
+    t=$(printf '%s' "$t" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    case "$t" in
+      \</*) continue ;;
+      \<*)
+        o=$(printf '%s' "$t" | sed -E -e 's/[[:space:]]+/ /g' -e 's/[[:space:]]*\/?>.*$//')
+        f=$(printf '%s' "$t" | sed -E 's/^(<[^[:space:]>\/]*).*/\1/')
+        case "$f" in '<input'|'<button'|'<a'|'<form'|'<label'|'<select'|'<textarea'|'<div'|'<span'|'<img') f="" ;; esac
+        [ "$f" = "$o" ] && f=""
+        printf '%s\t%s\n' "$o" "$f"; continue ;;
+      *) t=${t%%(*}; t=$(printf '%s' "$t" | sed -e 's/[[:space:]]*$//') ;;
+    esac
+    [ -n "$t" ] && printf '%s\t\n' "$t"
+  done <<< "$1"
+  return 0
+}
+# The PRD (form 2) — a --prd file or directory (default dev/docs/prd). If there is none PRD_PATH stays empty
+find_prd() {
+  local p="${PRD_ARG:-$ROOT/dev/docs/prd}"
+  case "$p" in /*) ;; *) [ -e "$p" ] || p="$ROOT/$p" ;; esac
+  PRD_PATH=""
+  if [ -f "$p" ]; then PRD_PATH="$p"
+  elif [ -d "$p" ] && [ -n "$(find "$p" -name '*.md' -type f 2>/dev/null | head -1)" ]; then PRD_PATH="$p"; fi
+  return 0
+}
+prd_cat() { if [ -d "$PRD_PATH" ]; then find "$PRD_PATH" -name '*.md' -type f -exec cat {} + 2>/dev/null; else cat "$PRD_PATH" 2>/dev/null; fi; return 0; }
+prd_has_row_id() {   # $1 id — does it exist as the first token of the first cell of a PRD table row (a word in the body does not count)
+  prd_cat | awk -v want="$1" '
+    /^\|/ {
+      if ($0 ~ /^\|[ :|-]+$/) next
+      split($0, c, "|"); id = c[2]; gsub(/[`*]/, "", id); gsub(/^[ \t]+/, "", id); sub(/[ \t].*$/, "", id); sub(/[.,;:]+$/, "", id)
+      if (id == want) f = 1
+    }
+    END { exit !f }'
+}
+# The rows of PRD §3.2 -> "ID<TAB>the cell of what it really calls". Only the rows of a table whose **header line** is `ID | Task | Screen | Calls …` are read (C1) —
+# a `D-01` in another table such as a decision table is ignored. An ID is a row whose first token of the first cell starts with `D-` (the first one seen wins)
+prd_rows() {
+  prd_cat | awk '
+    function cell(s) { gsub(/[`*]/, "", s); gsub(/^[ \t]+|[ \t]+$/, "", s); return tolower(s) }
+    !/^\|/ { intab = 0; next }
+    {
+      if ($0 ~ /^\|[ :|-]+$/) next
+      n = split($0, c, "|")
+      if (!intab) {
+        intab = 1
+        ok = (cell(c[2]) == "id" && cell(c[3]) ~ /^(일|하는 일|task|job|work)/ && cell(c[4]) ~ /^(화면|screen)/ && cell(c[5]) ~ /^(실제로 부르는 것|calls?)/)
+        next
+      }
+      if (!ok || n < 6) next
+      id = c[2]; gsub(/[`*]/, "", id); gsub(/^[ \t]+/, "", id); sub(/[ \t].*$/, "", id); sub(/[.,;:]+$/, "", id)
+      if (id !~ /^D-[A-Za-z0-9._-]+$/ || (id in seen)) next
+      seen[id] = 1; call = c[5]; gsub(/^[ \t]+|[ \t]+$/, "", call)
+      printf "%s\t%s\n", id, call
+    }'
+  return 0
+}
+# A quotation-marked quote + a date. The quote is wrapped in ASCII · curly · single · corner quotation marks and has a character inside
+QUOTE_RE='("[^"]*[^"[:space:]][^"]*"|“.*[^[:space:]].*”|‘.*[^[:space:]].*’|「.*[^[:space:]].*」|'"'"'[^'"'"']*[^'"'"'[:space:]][^'"'"']*'"'"')'
+DATE_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}'
+# An exclusion on a PRD §3.2 row (form 2): `excluded: decision <quote> YYYY-MM-DD` — a date alone is not enough (C2 d)
+excluded_cell() { grep -qE "^(제외|[Ee]xcluded):?[[:space:]]*(결정|[Dd]ecision)[[:space:]]+${QUOTE_RE}[[:space:]]*[,(]?[[:space:]]*${DATE_RE}" <<< "$1"; }
 CODE_INC=(--include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' --include='*.mjs' --include='*.vue' --include='*.svelte' --include='*.dart' --include='*.swift' --include='*.kt' --include='*.java' --include='*.css' --include='*.scss' --include='*.html')
 CODE_EXC=(--exclude='*.test.*' --exclude='*.spec.*' --exclude='*_test.*' --exclude-dir=__tests__ --exclude-dir=test --exclude-dir=tests --exclude-dir=e2e --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=build --exclude-dir=.next --exclude-dir=.git)
 src_grep() {   # $1 fixed string — the files in product code (tests excluded) that contain it
@@ -299,9 +392,9 @@ src_calls() {   # $1 API name — is it on a product code line that is not a com
     { grep -rhF "${CODE_INC[@]}" "${CODE_EXC[@]}" -- "$1" "$d" 2>/dev/null | grep -vE '^[[:space:]]*(//|/\*|\*|#|<!--)' || true; } | grep -q . && return 0
   done <<< "$dirs"; return 1
 }
-LIVE_FILES=""; LIVE_BAD=0
+LIVE_FILES=""; LIVE_BAD=0; EXCL_FILES=""; EXCL_BAD=0
 check_live() {   # fills LIVE_FILES (example picture file names) · LIVE_BAD. dirs is the caller's source list
-  local rows place mock calls proof api f hit stem g ok_n=0 nrow=0 fromb="" listed=""
+  local rows place mock calls proof api alt cands f hit stem g ok_n=0 nrow=0 fromb="" listed="" newfmt=0 pid prdrows="" tabids="" pid2 pcall
   sec "Live functions — does the function open, not a picture"
   rows=$(live_rows)
   [ -n "$MANI" ] && fromb=$(jq -r '.live[]?.file // empty' "$BUNDLE/manifest.json" 2>/dev/null | sed 's#.*/##' | sort -u)
@@ -309,24 +402,51 @@ check_live() {   # fills LIVE_FILES (example picture file names) · LIVE_BAD. di
   if [ -z "$rows" ]; then
     LIVE_BAD=1; bad "tasks.md has no \"## Live functions\" table" "write as rows what the design's camera screen · map · OS window pictures open as in the product. If nothing applies, \`| none | - | - | - |\`"
   fi
+  if printf '%s\n' "$rows" | grep -q "^@fmt"$'\t'"new"; then
+    newfmt=1; find_prd
+    if [ -z "$PRD_PATH" ]; then
+      LIVE_BAD=1; bad "PRD not found — the form 2 \"Live functions\" table reads what it calls from PRD §3.2" "the table alone promises nothing. Point at it with --prd <PRD file or directory> (default dev/docs/prd)"
+    else prdrows=$(prd_rows); fi
+  fi
   while IFS=$'\t' read -r place mock calls proof; do
-    [ -n "$place" ] && [ "$place" != "@table" ] || continue
-    [ "$place" = "@bad" ] && { LIVE_BAD=1; bad "a row of the \"Live functions\" table does not have four cells — it could not be read" "$mock"; continue; }
+    [ -n "$place" ] && [ "$place" != "@table" ] && [ "$place" != "@fmt" ] || continue
+    [ "$place" = "@bad" ] && { LIVE_BAD=1; bad "a row of the \"Live functions\" table does not have $([ "$newfmt" -eq 1 ] && printf 'three' || printf 'four') cells — it could not be read" "$mock"; continue; }
     nrow=$((nrow+1))
     case "$place" in none*|None*|없음*) continue ;; esac
     listed="$listed"$'\n'"$(ticks "$mock" | sed 's#.*/##')"
+    if [ "$newfmt" -eq 1 ]; then
+      [ -n "$PRD_PATH" ] || continue
+      pid=$(printf '%s' "$place" | tr -d '`*' | awk '{ x = $1; sub(/[.,;:]+$/, "", x); print x }')
+      if ! awk -F'\t' -v i="$pid" '$1 == i { f = 1 } END { exit !f }' <<< "$prdrows"; then
+        LIVE_BAD=1; bad "\"${place}\" — the ID in the table is not in PRD §3.2" "the first token of the first cell must be a \`D-…\` row ID of the PRD. What it calls is set by that row of the PRD, not by the table (fixing only the table does not pass)"; continue
+      fi
+      tabids="$tabids"$'\n'"$pid"
+      calls=$(awk -F'\t' -v i="$pid" '$1 == i { print $2; exit }' <<< "$prdrows")
+    fi
     case "$calls" in excluded*|[Ee]xcluded*|제외*)
+      if [ "$newfmt" -eq 1 ]; then   # form 2 — an exclusion on a PRD row is a decision with a quote + a date (C2 d). The old 4-cell table keeps the date check below as it was
+        if excluded_cell "$calls"; then ok_n=$((ok_n+1)); else LIVE_BAD=1; bad "\"${place}\" — the exclusion on the PRD row is not of the shape \`excluded: decision <quote of user speech> YYYY-MM-DD\`" "dropping a device function is the user's decision — a date alone is not enough, quote the user's words in quotation marks (\`excluded: decision \"…\" YYYY-MM-DD\`). \"the test environment has no device\" is not a reason"; fi; continue
+      fi
       if grep -qE '[0-9]{4}-[0-9]{2}-[0-9]{2}' <<< "$calls"; then ok_n=$((ok_n+1)); else LIVE_BAD=1; bad "\"${place}\" — the exclusion has no user decision date" "dropping a device function is the user's decision: \`excluded: <reason> (user decision YYYY-MM-DD)\`. \"the test environment has no device\" is not a reason"; fi; continue ;; esac
     g=0
     [ -n "$(ticks "$calls")" ] || { LIVE_BAD=1; g=1; bad "\"${place}\" — what it really calls is empty" "write the API names the code will call, in backticks"; }
-    while IFS= read -r api; do
+    if [ "$newfmt" -eq 1 ]; then cands=$(idents "$(ticks "$calls")"); else cands=$(ticks "$calls" | awk '{ print $0 "\t" }'); fi   # the loose identifier check is only for form 2 tables (C3)
+    while IFS=$'\t' read -r api alt; do
       [ -n "$api" ] || continue
-      src_calls "$api" || { LIVE_BAD=1; g=1; bad "\"${place}\" — no product code calls \`${api}\`" "the table says it is a live function but the source does not call it (check whether a picture · a file picker · a fake window stands in for it)"; }
-    done <<< "$(ticks "$calls")"
+      src_calls "$api" || { [ -n "$alt" ] && src_calls "$alt"; } || { LIVE_BAD=1; g=1; bad "\"${place}\" — no product code calls \`${api}\`" "the table says it is a live function but the source does not call it (check whether a picture · a file picker · a fake window stands in for it)"; }
+    done <<< "$cands"
     f=$(ticks "$proof" | head -1)
     { [ -n "$f" ] && [ -f "$ROOT/$f" ]; } || { LIVE_BAD=1; g=1; bad "\"${place}\" — the proof test file is missing${f:+: $f}" "write a test that really opens that function with a fake device (ui-probe --devices fake · Playwright's fake camera · location · virtual authenticator)"; }
     [ "$g" -eq 0 ] && ok_n=$((ok_n+1))
   done <<< "$rows"
+  if [ "$newfmt" -eq 1 ] && [ -n "$PRD_PATH" ]; then
+    while IFS=$'\t' read -r pid2 pcall; do
+      [ -n "$pid2" ] || continue
+      grep -qxF -- "$pid2" <<< "$tabids" && continue
+      excluded_cell "$pcall" && continue
+      LIVE_BAD=1; bad "PRD §3.2 ${pid2} is not in the \"Live functions\" table" "one table row per PRD row (what it calls is set by the PRD · the proof file is written by the table). To drop it, change that row of the PRD to \`excluded: decision <quote> YYYY-MM-DD\`"
+    done <<< "$prdrows"
+  fi
   [ -n "$rows" ] && [ "$nrow" -eq 0 ] && [ "$LIVE_BAD" -eq 0 ] && { LIVE_BAD=1; bad "the \"Live functions\" table has no rows" "if nothing applies, write that you judged it with one row \`| none | - | - | - |\`"; }
   # Every picture the bundle marked as a live area must be in the table — it cannot slip past with one "none" row
   while IFS= read -r f; do
@@ -350,12 +470,370 @@ check_live() {   # fills LIVE_FILES (example picture file names) · LIVE_BAD. di
   [ "$LIVE_BAD" -eq 0 ] && ok "live functions: ${ok_n} rows — the API named is called, there is proof, and no example picture is used"
   return 0
 }
+# The "## Asset exclusions" table -> "picture<TAB>screen id<TAB>basis". Only when the shape of the basis is one of the four is that picture removed from "unused assets" (EXCL_FILES). A wrong shape sets EXCL_BAD
+excl_rows() {
+  awk '
+    /^## *(자산 제외|Asset exclusions)/ { on = 1; hdr = 0; print "@table\t-\t-"; next }
+    /^## / { on = 0 }
+    on && /^\|/ {
+      if ($0 ~ /^\|[ :|-]+$/) next
+      if (!hdr) { hdr = 1; next }
+      n = split($0, c, "|"); if (n < 5) { print "@bad\t" $0 "\t-"; next }
+      for (i = 2; i <= 4; i++) gsub(/^[ \t]+|[ \t]+$/, "", c[i])
+      if (c[2] ~ /^\{/ || c[2] ~ /^(없음|none|None|-)$/) next
+      printf "%s\t%s\t%s\n", c[2], (c[3] == "" ? "-" : c[3]), (c[4] == "" ? "-" : c[4])
+    }' "$TASKS"
+}
+BASIS_WHY=""
+# Does the quote of a decision basis **exist** (#41) — with the same normalization as prd-lint B1 c (lowercase · folded whitespace), look in the user-speech rows of the PRD ledger (source cell conversation · user)
+# or in a `Decision:` line outside a table. This closes the way of wrapping words the user never said in quotation marks and using them as a basis.
+norm_s() { printf '%s' "$1" | awk '{ s = tolower($0); gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); printf "%s", s }'; return 0; }
+PRD_HAY=""; PRD_HAY_DONE=0
+prd_hay() {   # the normalized haystack (one piece per line) — built once
+  if [ "$PRD_HAY_DONE" -eq 0 ]; then
+    PRD_HAY_DONE=1; PRD_HAY=""
+    [ -n "$PRD_PATH" ] || return 0
+    local files; if [ -d "$PRD_PATH" ]; then files=$(find "$PRD_PATH" -name '*.md' -type f 2>/dev/null); else files="$PRD_PATH"; fi
+    [ -n "$files" ] || return 0
+    PRD_HAY=$(printf '%s\n' "$files" | while IFS= read -r f; do [ -f "$f" ] && printf '%s\0' "$f"; done | xargs -0 awk '
+      function strip(s) { gsub(/[`*]/, "", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+      function norm(s) { s = tolower(s); gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
+      FNR == 1 { inled = (FILENAME ~ /input-ledger\.md$/); intab = 0; scol = 0; pcol = 0 }
+      { lc = tolower($0) }
+      $0 !~ /^[ \t]*\|/ && lc ~ /(결정|decision)[ \t]*:/ { i = match(lc, /(결정|decision)[ \t]*:/); print norm(substr($0, i + RLENGTH)) }
+      lc ~ /^#+ / { inled = (FILENAME ~ /input-ledger\.md$/) || (lc ~ /입력 원장|input ledger/); intab = 0; next }
+      $0 !~ /^[ \t]*\|/ { intab = 0; next }
+      $0 ~ /^[ \t|:-]+$/ { next }
+      {
+        n = split($0, c, "|")
+        if (!intab) {
+          intab = 1
+          if (inled) { scol = 0; pcol = 0; for (i = 2; i < n; i++) { h = tolower(strip(c[i]))
+                       if (h ~ /^(처리|handling|disposition|resolution|treatment)/) pcol = i
+                       if (!scol && h ~ /^(출처|source)/) scol = i } }
+          next
+        }
+        if (inled) {
+          si = (scol > 0) ? scol : 3; pi = (pcol > 0) ? pcol : n - 1
+          if (tolower(strip(c[si])) ~ /(대화|사용자|user|conversation)/) { for (i = 2; i < n; i++) if (i != pi) print norm(strip(c[i])) }
+        }
+      }' 2>/dev/null)
+  fi
+  return 0
+}
+basis_quote() {   # $1 `decision YYYY-MM-DD <quote>` -> the characters inside (the first pair of quotation marks)
+  printf '%s' "$1" | sed -E 's/^[^[:space:]]+[[:space:]]+[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]+//' | awk '
+    { s = $0; np = split("「|」|\"|\"|\x27|\x27|“|”|‘|’", P, "|")
+      for (i = 1; i < np; i += 2) { p = index(s, P[i]); if (p == 0) continue; r = substr(s, p + length(P[i])); e = index(r, P[i + 1]); if (e > 1) { printf "%s", substr(r, 1, e - 1); exit } } }'
+  return 0
+}
+# The `- Excluded:` lines (normalized, prefix removed) of the "## Scope" section of tasks.md — the text of a basis `Scope: <text>` must be inside these
+scope_hay() {
+  [ -n "$TASKS" ] && [ -f "$TASKS" ] || return 0
+  awk '
+    function norm(s) { s = tolower(s); gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
+    /^## *(수정 범위|[Ss]cope)/ { on = 1; next }
+    /^## / { on = 0 }
+    on && /^[ \t]*[-*][ \t]*(제외|[Ee]xcluded)[ \t]*:/ { l = $0; sub(/^[^:]*:/, "", l); print norm(l) }' "$TASKS"
+  return 0
+}
+valid_basis() {   # $1 the basis cell -> 0 = a valid shape. Otherwise BASIS_WHY
+  local b id rest left after q qn; BASIS_WHY=""
+  b=$(printf '%s' "$1" | tr -d '`' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  case "$b" in
+    PRD\ *|PRD$'\t'*)
+      id=$(printf '%s' "$b" | awk '{ x = $2; sub(/[.,;:]+$/, "", x); print x }')
+      case "$id" in FR-?*|NFR-?*|D-?*|X-?*) ;; *) BASIS_WHY="an id (FR-… · NFR-… · D-… · X-…) must follow PRD"; return 1 ;; esac
+      find_prd
+      [ -n "$PRD_PATH" ] || { BASIS_WHY="PRD not found, so whether ${id} exists cannot be checked (--prd)"; return 1; }
+      prd_has_row_id "$id" || { BASIS_WHY="${id} is not the first cell (ID) of a PRD table row — a word in the body is not a basis"; return 1; }
+      return 0 ;;
+    결정\ *|[Dd]ecision\ *)
+      grep -qE "^(결정|[Dd]ecision)[[:space:]]+${DATE_RE}[[:space:]]+${QUOTE_RE}" <<< "$b" || {
+        BASIS_WHY="not of the shape decision YYYY-MM-DD \"<quote of user speech>\" (the date or the quotation-marked quote is missing)"; return 1; }
+      find_prd
+      [ -n "$PRD_PATH" ] || { BASIS_WHY="PRD not found, so whether the quote is user speech cannot be checked (--prd)"; return 1; }
+      q=$(basis_quote "$b"); qn=$(norm_s "$q"); prd_hay
+      if [ -z "$qn" ] || ! printf '%s\n' "$PRD_HAY" | grep -qF -- "$qn"; then
+        BASIS_WHY="decision quote not found — \"${q}\" is neither in a user-speech row of the PRD ledger (source: conversation · user) nor in a §6 \`Decision:\` line. Words the user did not say are not a basis"; return 1
+      fi
+      return 0 ;;
+    범위:*|[Ss]cope:*)
+      q=$(norm_s "${b#*:}")
+      [ -n "$q" ] || { BASIS_WHY="the text after Scope: is empty"; return 1; }
+      if ! scope_hay | grep -qF -- "$q"; then
+        BASIS_WHY="scope text \"${q}\" is not inside a \`- Excluded:\` line of the \"## Scope\" section of tasks.md — only what is written as left out of scope is a basis"; return 1
+      fi
+      return 0 ;;
+    불일치:*|[Mm]ismatch:*)
+      rest=${b#*:}; left=${rest%%↔*}; after=${rest#*→}
+      case "$rest" in *↔*→*) ;; *) BASIS_WHY="not of the shape mismatch: <A> ↔ <B> → <chosen>"; return 1 ;; esac
+      [ -n "$(printf '%s' "$left" | tr -d '[:space:]')" ] && [ -n "$(printf '%s' "$after" | tr -d '[:space:]')" ] && return 0
+      BASIS_WHY="the mismatch record has an empty side or an empty choice"; return 1 ;;
+  esac
+  BASIS_WHY="none of the four shapes (PRD <id> · decision YYYY-MM-DD <quote> · Scope: <text> · mismatch: A ↔ B → chosen)"; return 1
+}
+check_exclusions() {
+  local rows pic scr basis nvalid=0 p sid
+  EXCL_FILES=""; EXCL_BAD=0
+  rows=$(excl_rows); [ -n "$rows" ] || return 0
+  sec "Asset exclusions — is there a basis"
+  while IFS=$'\t' read -r pic scr basis; do
+    [ -n "$pic" ] && [ "$pic" != "@table" ] || continue
+    [ "$pic" = "@bad" ] && { EXCL_BAD=1; bad "a row of the \"Asset exclusions\" table does not have three cells (picture · screen id · basis) — the basis could not be read" "$scr"; continue; }
+    if valid_basis "$basis"; then
+      nvalid=$((nvalid+1)); p=$(printf '%s' "$pic" | tr -d '`' | sed -e 's#^\./##' -e 's/[[:space:]]*$//')
+      for sid in $(printf '%s' "$scr" | tr -d '`' | tr ',;' '  '); do EXCL_FILES="$EXCL_FILES"$'\n'"${sid}"$'\t'"${p}"; done   # the screen id cell x the whole bundle path (C2 c)
+    else EXCL_BAD=1; bad "asset exclusion \"${pic}\" — the basis is not valid: ${BASIS_WHY}" "the basis is one of \`PRD <id>\` (the ID of a PRD table row) · \`decision YYYY-MM-DD \"<quote>\"\` (the quote exists in a user-speech row of the PRD ledger · a §6 \`Decision:\` line) · \`Scope: <text>\` (a \`- Excluded:\` line of the tasks.md scope) · \`mismatch: <A> ↔ <B> → <chosen>\`. Without a basis the picture is still an unused asset"; fi
+  done <<< "$rows"
+  [ "$EXCL_BAD" -eq 0 ] && [ "$nvalid" -gt 0 ] && skip "asset exclusions table, ${nvalid} rows — the shape of the basis is valid"
+  return 0
+}
+# ── fields — for every field (F-) of PRD §3.4 there is a component, and the screens that use it import that component ──────────────
+# If the same field is redrawn per screen, one screen blocks input and another does not. Making the screens import one component closes that road.
+prd_fields() {   # the F- ids of the PRD §3.4 field dictionary (header line `ID | Data | Input …`)
+  prd_cat | awk '
+    function cell(s) { gsub(/[`*]/, "", s); gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    !/^[ \t]*\|/ { intab = 0; next }
+    $0 ~ /^[ \t|:-]+$/ { next }
+    {
+      n = split($0, c, "|")
+      if (!intab) { intab = 1; ok = (tolower(cell(c[2])) == "id" && tolower(cell(c[3])) ~ /^(데이터|data)/ && tolower(cell(c[4])) ~ /^(입력 형태|input)/); next }
+      if (!ok) next
+      id = cell(c[2]); sub(/[ \t].*$/, "", id)
+      if (id ~ /^F-[A-Za-z0-9-]+$/ && !(id in seen)) { seen[id] = 1; print id }
+    }'
+  return 0
+}
+# The `.nav` rows of PRD §3.1 -> the names of the shared components needed (back · close). Stacked screen · step flow -> back, modal · sheet -> close. A top-level tab needs none
+prd_nav_needs() {
+  prd_cat | awk '
+    function cell(s) { gsub(/[`*]/, "", s); gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    !/^[ \t]*\|/ { intab = 0; next }
+    $0 ~ /^[ \t|:-]+$/ { next }
+    { n = split($0, c, "|")
+      if (!intab) { intab = 1; ok = (tolower(cell(c[2])) == "id" && tolower(cell(c[5])) ~ /(정체|kind|nature|^type)/); next }
+      if (!ok || tolower(cell(c[2])) !~ /\.nav/) next
+      st = tolower(cell(c[6]))
+      if (st ~ /(쌓인|stack|단계|step|flow|하위|sub)/) b = 1
+      if (st ~ /(모달|modal|시트|sheet|dialog|대화상자)/) x = 1 }
+    END { if (b) print "back"; if (x) print "close" }'
+  return 0
+}
+# Did a screen build its own back button instead of the shared back component — the same file has both a "back-action call" and a "back-looking marker" and does not import the component.
+# A file that only has a call sending to the previous screen after saving is not caught (it has no back-looking marker).
+reimpl_back_files() {   # $1 the absolute path of the component $2 the component stem -> the files (relative to ROOT) that look reimplemented, one per line
+  local dirs d f; dirs=$(src_dirs); [ -n "$dirs" ] || return 0
+  while IFS= read -r d; do
+    [ -n "$d" ] && [ -d "$d" ] || continue
+    find "$d" -type f \( -name '*.tsx' -o -name '*.jsx' -o -name '*.vue' -o -name '*.svelte' -o -name '*.swift' -o -name '*.kt' -o -name '*.dart' \) \
+      -not -path '*/node_modules/*' -not -path '*/dist/*' -not -path '*/build/*' -not -name '*.test.*' -not -name '*.spec.*' -not -path '*/__tests__/*' 2>/dev/null
+  done <<< "$dirs" | while IFS= read -r f; do
+    [ "$f" = "$1" ] && continue
+    grep -qE 'history\.back\(|navigate\(-1\)|router\.back\(|navigation\.goBack\(|navigation\.pop\(|popBackStack\(|Navigator\.pop\(|dismiss\(\)' "$f" 2>/dev/null || continue
+    grep -qiE 'aria-label=["'"'"'{][^>]{0,20}(back|뒤로|kembali|이전)|ChevronLeft|ArrowLeft|chevron-left|arrow-left|chevron\.left|ArrowBack|>[[:space:]]*(‹|←|<)[[:space:]]*<|"(Back|뒤로)"' "$f" 2>/dev/null || continue
+    imports_stem "$f" "$2" && continue
+    printf '%s\n' "${f#"$ROOT"/}"
+  done
+  return 0
+}
+# The tasks.md "## Field components" table -> "field<TAB>component<TAB>screen sources (comma-separated)". Header line `Field | Component | Screen sources`
+field_rows() {
+  [ -n "$TASKS" ] && [ -f "$TASKS" ] || return 0
+  awk '
+    function cell(s) { gsub(/`/, "", s); gsub(/^[ \t*]+|[ \t*]+$/, "", s); return s }
+    /^## *(필드 부품|Field components|공통 부품|Shared components)/ { on = 1; hdr = 0; print "@table\t-\t-"; next }
+    /^## / { on = 0 }
+    on && /^[ \t]*\|/ {
+      if ($0 ~ /^[ \t|:-]+$/) next
+      if (!hdr) { hdr = 1; next }
+      n = split($0, c, "|"); if (n < 5) { print "@bad\t" $0 "\t-"; next }
+      f = cell(c[2]); if (f == "" || f ~ /^\{/ || f ~ /^(없음|none|None|-)$/) next
+      printf "%s\t%s\t%s\n", f, cell(c[3]), cell(c[4])
+    }' "$TASKS"
+  return 0
+}
+resolve_src() {   # $1 a path -> the absolute path of an existing file (relative to the project root -> relative to the tasks.md location). Empty string if none
+  local x="${1#./}"
+  case "$x" in /*) [ -f "$x" ] && { printf '%s' "$x"; return 0; } ;; *)
+    [ -f "$ROOT/$x" ] && { printf '%s' "$ROOT/$x"; return 0; }
+    [ -n "$TASKS" ] && [ -f "$(dirname "$TASKS")/$x" ] && { printf '%s' "$(dirname "$TASKS")/$x"; return 0; } ;; esac
+  printf ''; return 0
+}
+imports_stem() {   # $1 a source file $2 the component stem — does the stem appear as a word (identifier boundary) on a line that has import/from/require
+  # Swift · Kotlin have no per-file import inside the same module — if the stem is used as an identifier on a non-comment line it counts as imported
+  case "$1" in *.swift|*.kt|*.kts) awk -v st="$2" '
+    { l = $0; sub(/\/\/.*$/, "", l); if (l ~ /^[ \t]*\*/) next
+      s = l
+      while ((p = index(s, st)) > 0) {
+        b = (p == 1) ? "" : substr(s, p - 1, 1); a = substr(s, p + length(st), 1)
+        if (b !~ /[A-Za-z0-9_]/ && a !~ /[A-Za-z0-9_]/) { f = 1; exit }
+        s = substr(s, p + 1)
+      }
+    } END { exit !f }' "$1"; return ;; esac
+  awk -v st="$2" '
+    { l = $0
+      if (l !~ /(^|[^A-Za-z0-9_])(import|from|require|include|use)([^A-Za-z0-9_]|$)/) next
+      s = l
+      while ((p = index(s, st)) > 0) {
+        b = (p == 1) ? "" : substr(s, p - 1, 1); a = substr(s, p + length(st), 1)
+        if (b !~ /[A-Za-z0-9_]/ && a !~ /[A-Za-z0-9_]/) { f = 1; exit }
+        s = substr(s, p + 1)
+      }
+    } END { exit !f }' "$1"
+}
+# ── catalog scenario -> test name ──────────────────────────────────────────────────
+catalog_dir() {   # ORANGEKIT_CATALOG_DIR -> CLAUDE_PLUGIN_ROOT/guides/catalog -> the neighbour of this file (skills/design-conformance/scripts ../../../guides/catalog). Empty string if none
+  local d
+  if [ -n "${ORANGEKIT_CATALOG_DIR:-}" ]; then [ -d "$ORANGEKIT_CATALOG_DIR" ] && printf '%s' "$ORANGEKIT_CATALOG_DIR"; return 0; fi
+  if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -d "$CLAUDE_PLUGIN_ROOT/guides/catalog" ]; then printf '%s' "$CLAUDE_PLUGIN_ROOT/guides/catalog"; return 0; fi
+  d=$(cd "$(dirname "$SELF")/../../../guides/catalog" 2>/dev/null && pwd) || d=""
+  printf '%s' "$d"; return 0
+}
+prd_catalog_ids() {   # the ids of `Catalog: a, b` attached to a PRD table row (the reason of the exception `No catalog:` is left out)
+  prd_cat | LC_ALL=C awk '
+    /^[ \t]*\|/ { x = tolower($0)
+      while (match(x, /(카탈로그[ \t]*없음|no[ \t]+catalog)[ \t]*:[^|]*/)) x = substr(x, 1, RSTART - 1) " " substr(x, RSTART + RLENGTH)
+      while (match(x, /(카탈로그|catalog)[ \t]*:[ \t]*[a-z0-9-]+([ \t]*,[ \t]*[a-z0-9-]+)*/)) {
+        seg = substr(x, RSTART, RLENGTH); x = substr(x, RSTART + RLENGTH)
+        sub(/^[^:]*:[ \t]*/, "", seg); gsub(/[ \t]/, "", seg); m = split(seg, a, ",")
+        for (i = 1; i <= m; i++) print a[i] } }' | sort -u
+  return 0
+}
+test_files() {   # the test files of the project (under ROOT). Dependencies · build output · .git are left out
+  find "$ROOT" \( -name node_modules -o -name dist -o -name build -o -name .git \) -prune -o -type f \
+    \( -name '*.test.*' -o -name '*.spec.*' -o -path '*/__tests__/*' -o -path '*/e2e/*' -o -path '*/tests/*' \) -print 2>/dev/null
+  return 0
+}
+excluded_scenarios() {   # an `Excluded: a.1, a.2 — reason` line of tasks.md -> the scenario ids that have a reason
+  [ -n "$TASKS" ] && [ -f "$TASKS" ] || return 0
+  LC_ALL=C awk '
+    { l = tolower($0)
+      if (!match(l, /(제외|excluded)[ \t]*:/)) next
+      r = substr(l, RSTART + RLENGTH)
+      if (!match(r, /[ \t]*(—|–|--|[ \t]-[ \t])/)) next
+      seg = substr(r, 1, RSTART - 1); why = substr(r, RSTART + RLENGTH)
+      if (why !~ /[^ \t]/) next
+      while (match(seg, /[a-z][a-z0-9-]*\.[0-9]+/)) { print substr(seg, RSTART, RLENGTH); seg = substr(seg, RSTART + RLENGTH) } }' "$TASKS"
+  return 0
+}
+check_scenarios() {   # 0 if judged · if not (no catalog · PRD · attached id) it prints nothing. A defect is bad
+  SCEN_JUDGED=0
+  [ -n "$PRD_PATH" ] || return 0
+  local cdir ids id sc all="" n=0 miss="" nmiss=0 nex=0 have ex
+  cdir=$(catalog_dir); [ -n "$cdir" ] || return 0
+  ids=$(prd_catalog_ids); [ -n "$ids" ] || return 0
+  while IFS= read -r id; do
+    [ -f "$cdir/$id.md" ] || continue
+    sc=$(LC_ALL=C grep -oE "\*\*${id}\.[0-9]+" "$cdir/$id.md" 2>/dev/null | sed 's/^\*\*//' | sort -u)
+    [ -n "$sc" ] && all="$all$sc"$'\n'
+  done <<< "$ids"
+  [ -n "$all" ] || return 0
+  SCEN_JUDGED=1
+  have=$(test_files | while IFS= read -r f; do LC_ALL=C grep -IohE '[a-z][a-z0-9-]*\.[0-9]+' "$f" 2>/dev/null; done | sort -u)
+  ex=$(excluded_scenarios | sort -u)
+  while IFS= read -r sc; do
+    [ -n "$sc" ] || continue
+    n=$((n+1))
+    if printf '%s\n' "$have" | grep -qxF -- "$sc"; then continue; fi
+    if printf '%s\n' "$ex" | grep -qxF -- "$sc"; then nex=$((nex+1)); continue; fi
+    nmiss=$((nmiss+1)); [ "$nmiss" -le 30 ] && miss="$miss $sc"
+  done <<< "$(printf '%s' "$all" | sort -u)"
+  sec "Catalog scenarios — is the scenario id in a test name"
+  if [ "$nmiss" -gt 0 ]; then
+    FIELDS_BAD=1; bad "scenario tests missing — ${nmiss}:${miss}$([ "$nmiss" -gt 30 ] && printf ' …')" "for every scenario of a catalog item the PRD attached there must be a test whose name starts with that id (\`phone.3 · violation …\`). A scenario that will not be built goes in tasks.md as \`Excluded: <id>.<n> — <reason>\`"
+  else ok "catalog scenarios: ${n} — all are in test names$([ "$nex" -gt 0 ] && printf ' (excluded %s — with a reason)' "$nex")"; fi
+  return 0
+}
+FIELDS_BAD=0
+check_fields() {   # $1 = standalone says why if there is no PRD · table
+  FIELDS_BAD=0
+  find_tasks; find_prd
+  local ids; ids=""
+  local navneed=""
+  [ -n "$PRD_PATH" ] && { ids=$(prd_fields); navneed=$(prd_nav_needs); }
+  check_scenarios
+  if [ -z "$ids" ] && [ -z "$navneed" ] && ! field_rows | grep -q '^C-'; then
+    [ "${1:-}" = standalone ] && [ "$SCEN_JUDGED" -eq 0 ] && skip "PRD §3.4 has no field dictionary (F- rows), and PRD §3.1 has no sub-screen \`.nav\` row either — nothing to judge (an old format · \`none:\`)"
+    return 0
+  fi
+  sec "Shared · field components — does every screen import one component for the same function"
+  local rows; rows=$(field_rows)
+  local tmp; tmp=$(mktemp -d 2>/dev/null) || die2 "cannot create a temporary directory"
+  : > "$tmp/have"; : > "$tmp/comps"; : > "$tmp/used"
+  local f comp srcs na=0 nbad=0 ntot=0 cp sp sp_abs stem cdir lbl backcp="" backstem=""
+  while IFS=$'\t' read -r f comp srcs; do
+    [ -n "$f" ] || continue
+    if [ "$f" = "@bad" ]; then FIELDS_BAD=1; bad "a row of the \"Field components\" table does not have three cells (field · component · screen source)" "$comp"; continue; fi
+    [ "$f" = "@table" ] && continue
+    printf '%s\n' "$f" >> "$tmp/have"
+    case "$f" in C-*) lbl="shared component" ;; *) lbl="field" ;; esac
+    case "$(printf '%s %s' "$comp" "$srcs" | tr 'A-Z' 'a-z')" in
+      "해당 없음"*|"n/a"*|*" 해당 없음"*|*" n/a"*) na=$((na+1)); continue ;;
+    esac
+    ntot=$((ntot+1))
+    cp=$(resolve_src "$comp")
+    if [ -z "$comp" ] || [ -z "$cp" ]; then FIELDS_BAD=1; bad "${lbl} ${f} has no component file: ${comp:-(blank)}" "make one component file per field and write its path (if no screen uses it, \`n/a: <reason>\`)"; continue; fi
+    printf '%s\n' "$cp" >> "$tmp/comps"
+    stem=$(basename "$cp"); stem=${stem%.*}
+    if [ "$stem" = index ]; then cdir=$(dirname "$cp"); stem=$(basename "$cdir"); fi
+    case "$f" in C-back|C-back-*|C-header|C-header-*) [ -z "$backcp" ] && { backcp="$cp"; backstem="$stem"; } ;; esac
+    [ -n "$srcs" ] || { FIELDS_BAD=1; bad "${lbl} ${f} has an empty screen source list" "write the paths of the screen sources that import the component"; continue; }
+    for sp in $(printf '%s' "$srcs" | tr ',;' '  '); do
+      sp_abs=$(resolve_src "$sp")
+      if [ -z "$sp_abs" ]; then FIELDS_BAD=1; bad "${lbl} ${f} has no screen source file: ${sp}"; continue; fi
+      if imports_stem "$sp_abs" "$stem"; then printf '%s\n' "$cp" >> "$tmp/used"
+      else nbad=$((nbad+1)); FIELDS_BAD=1; bad "${lbl} ${f}: screen ${sp} does not import the component ${stem} — reimplemented per screen" "use the component in that screen with \`import … ${stem}\`. If every screen builds it again, the look · behavior differs from screen to screen"; fi
+    done
+  done <<< "$rows"
+  # An F- of the PRD is not in the table
+  local miss=0 id
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    grep -qxF -- "$id" "$tmp/have" || { miss=$((miss+1)); FIELDS_BAD=1; [ "$miss" -le 40 ] && bad "PRD §3.4 ${id} is not in the tasks.md \"## Field components\" table" "one component row per field (if it does not apply, \`n/a: <reason>\`)"; }
+  done <<< "$ids"
+  [ "$miss" -gt 40 ] && printf "      … and %s more\n" "$((miss - 40))"
+  # If PRD §3.1 has a sub-screen · modal there must be a shared back · close component row
+  if printf '%s\n' "$navneed" | grep -qx back && ! grep -qE '^C-(back|header)' "$tmp/have"; then
+    FIELDS_BAD=1; bad "PRD §3.1 has a sub-screen with a back path (\`.nav\` stacked screen · step flow) but the \"## Shared components\" table has no C-back (or C-header) row" "make the back button · header line one component and have every sub-screen import it — if each screen builds its own, the look · behavior goes its own way"; fi
+  if printf '%s\n' "$navneed" | grep -qx close && ! grep -qE '^C-(close|modal|sheet|dialog)' "$tmp/have"; then
+    FIELDS_BAD=1; bad "PRD §3.1 has a modal · sheet (\`.nav\`) but the \"## Shared components\" table has no C-close (or C-modal · C-sheet) row" "make closing (✕ · tap outside · drag down · Esc) one component and have every modal · sheet import it"; fi
+  if [ -n "$backcp" ]; then
+    local rf
+    while IFS= read -r rf; do
+      [ -n "$rf" ] || continue
+      FIELDS_BAD=1; bad "screen ${rf} builds its own back button instead of the shared back component (${backstem}) — reimplemented per screen" "delete the back button of that screen and import \`${backstem}\` (a call that sends to the previous screen after saving can stay)"
+    done <<< "$(reimpl_back_files "$backcp" "$backstem")"
+  fi
+  # Components that were built and not used
+  local cu
+  while IFS= read -r cu; do
+    [ -n "$cu" ] || continue
+    grep -qxF -- "$cu" "$tmp/used" || { FIELDS_BAD=1; bad "component ${cu#"$ROOT"/} is imported by no screen source — built and not used" "have a screen import this component, or if it will not be used take it out of the table"; }
+  done <<< "$(sort -u "$tmp/comps")"
+  local ncs; ncs=$(grep -c '^C-' "$tmp/have" || true)
+  rm -rf "$tmp"
+  if [ "$FIELDS_BAD" -eq 0 ]; then
+    ok "field components: $(printf '%s\n' "$ids" | grep -c .) · shared components: ${ncs:-0} — the component files exist and the screens import them$([ "$na" -gt 0 ] && printf ' (n/a %s)' "$na")"
+  elif [ "$na" -gt 0 ]; then skip "n/a ${na} — not judged"; fi
+  return 0
+}
+cmd_fields() {
+  need_tasks_only
+  check_fields standalone
+  return 0
+}
+need_tasks_only() {
+  find_tasks
+  [ -n "$TASKS" ] && [ -f "$TASKS" ] || die2 "could not find tasks.md" "pass it with --tasks <path> (default dev/active/*/tasks.md)"
+  return 0
+}
 cmd_assets() {
   need_table; find_bundle; load_manifest
   [ -n "$BUNDLE" ] && [ -d "$BUNDLE/screens" ] || die2 "could not find a design bundle" "pass it with --bundle <directory>"
   local dirs; dirs=$(src_dirs)
   [ -n "$dirs" ] || die2 "could not find an app source directory" "pass it with --src <directory> (it can be given several times)"
-  check_live
+  check_live; check_exclusions; check_fields
   sec "Asset use — bundle assets that screens marked implemented point at"
   local tmp; tmp=$(mktemp -d 2>/dev/null) || die2 "cannot create a temporary directory"
   local id name route cls st file nscreens=0 nodoc=0
@@ -388,7 +866,7 @@ cmd_assets() {
   if [ -n "$LIVE_FILES" ]; then awk -F'\t' -v L="$LIVE_FILES" 'BEGIN { n = split(L, a, "\n"); for (i = 1; i <= n; i++) x[a[i]] = 1 } { b = $3; sub(/.*\//, "", b); if (!(b in x)) print }' "$tmp/req" > "$tmp/req2" && mv "$tmp/req2" "$tmp/req"; fi
   [ "$nodoc" -gt 0 ] && skip "${nodoc} rows with no screen document found — their assets were not judged" "the table's id must equal the Figma id of the bundle manifest · screen document"
   if [ ! -s "$tmp/req" ]; then
-    skip "no asset reference to judge (${nscreens} screens in the implemented state)"; rm -rf "$tmp"; log_assets "$LIVE_BAD"; return 0
+    skip "no asset reference to judge (${nscreens} screens in the implemented state)"; rm -rf "$tmp"; log_assets "$((LIVE_BAD + EXCL_BAD + FIELDS_BAD))"; return 0
   fi
   # Scan the whole source **once** to build the set of "mentioned file names" — rescanning per asset would cost assets x tree size
   cut -f3 "$tmp/req" | sed 's#.*/##' | sort -u > "$tmp/names"
@@ -401,12 +879,22 @@ cmd_assets() {
       --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=build --exclude-dir=.next --exclude-dir=.git 2>/dev/null >> "$tmp/found" || true
   done <<< "$dirs"
   sort -u "$tmp/found" -o "$tmp/found"
-  local kind path sheet base missing=0 sheeted=0 total=0 unsure=0 sid ccrop csheet capp f hit
+  # An exclusion is checked only for the screen in the "Screen id" cell, against the **whole** bundle path — if even one screen that requires the picture has no exclusion row, it is not an exclusion (it is not checked by basename)
+  excl_covers() {   # $1 kind $2 bundle path
+    local sc n=0
+    while IFS= read -r sc; do
+      [ -n "$sc" ] || continue; n=1
+      awk -F'\t' -v s="$sc" -v p="$2" '$1 == s { c = $2; if (c == p || (length(c) > length(p) + 1 && substr(c, length(c) - length(p)) == "/" p)) f = 1 } END { exit !f }' <<< "$EXCL_FILES" || return 1
+    done <<< "$(awk -F'\t' -v k="$1" -v p="$2" '$2 == k && $3 == p { print $1 }' "$tmp/req" | sort -u)"
+    [ "$n" -eq 1 ]
+  }
+  local excl_n=0 kind path sheet base missing=0 sheeted=0 total=0 unsure=0 sid ccrop csheet capp f hit
   : > "$tmp/miss"; : > "$tmp/sheet"
   while IFS=$'\t' read -r kind path sheet; do
     [ -n "$path" ] || continue
     total=$((total+1)); base=${path##*/}
     if ! grep -qxF -- "$base" "$tmp/found"; then
+      if [ -n "$EXCL_FILES" ] && excl_covers "$kind" "$path"; then excl_n=$((excl_n+1)); continue; fi   # an exclusion with a basis — for every screen that requires that picture
       missing=$((missing+1)); printf '%s\t%s\n' "$kind" "$path" >> "$tmp/miss"; continue
     fi
     [ "$kind" = crop ] && [ -n "$sheet" ] && [ "${sheet##*/}" = "$base" ] || continue
@@ -427,11 +915,14 @@ cmd_assets() {
       '')    unsure=$((unsure+1)) ;;
     esac
   done < <(cut -f2-4 "$tmp/req" | sort -u)
-  if [ "$missing" -eq 0 ]; then ok "all ${total} assets the screen documents point at are referenced from the source (${nscreens} screens)"
+  if [ "$missing" -eq 0 ]; then
+    if [ "$excl_n" -gt 0 ]; then ok "${total} assets the screen documents point at: $((total - excl_n)) are referenced from the source (${nscreens} screens) · excluded ${excl_n} — with a basis"
+    else ok "all ${total} assets the screen documents point at are referenced from the source (${nscreens} screens)"; fi
   else
     bad "${missing}/${total} assets are nowhere in the source — the screen was drawn without the design's pictures" "copy them from the bundle into the app (.claude/rules/ui-design.md §0 \"where the assets live\") and use them in that place of the screen document"
     sort -u "$tmp/miss" | head -40 | awk -F'\t' '{ printf "      [%s] %s\n", $1, $2 }'
     [ "$missing" -gt 40 ] && printf "      … and %s more\n" "$((missing - 40))"
+    [ "$excl_n" -gt 0 ] && printf "      (excluded %s — with a basis)\n" "$excl_n"
   fi
   if [ "$sheeted" -gt 0 ]; then
     bad "${sheeted} assets where the original sheet went in whole in place of a crop" "use the image-crop file of the screen document (assets/images/crops/…) — the sheet is for reference only"
@@ -440,20 +931,36 @@ cmd_assets() {
   [ "$unsure" -gt 0 ] && skip "${unsure} where crop and sheet share a name but the app's file differs in content from both — undecidable (it may have been converted or optimized)" "check it by eye in the side-by-side image"
   rm -rf "$tmp"
   # Asset-check evidence — the end-of-turn gate looks at it. 1 if there are defects (missing · sheeted)
-  if [ "$missing" -gt 0 ] || [ "$sheeted" -gt 0 ] || [ "$LIVE_BAD" -gt 0 ]; then log_assets 1; else log_assets 0; fi
+  if [ "$missing" -gt 0 ] || [ "$sheeted" -gt 0 ] || [ "$LIVE_BAD" -gt 0 ] || [ "$EXCL_BAD" -gt 0 ] || [ "$FIELDS_BAD" -gt 0 ]; then log_assets 1; else log_assets 0; fi
   return 0
+}
+
+# Does the verification an unverified row did instead (a test · typecheck path) exist in the repository — true if the status cell has even one path-looking token (one with a `/` or an extension)
+unv_has_path() {
+  local tok td
+  while IFS= read -r tok || [ -n "$tok" ]; do
+    tok=${tok#./}; tok=${tok%%#*}; tok=$(printf '%s' "$tok" | sed -E 's/:[0-9]+(-[0-9]+)?$//')
+    case "$tok" in ''|/*|~*|*://*|..*) continue ;; esac
+    case "$tok" in */*|*.[A-Za-z]*) ;; *) continue ;; esac
+    [ -e "$ROOT/$tok" ] && return 0
+    td=$(dirname "$TASKS"); [ -e "$td/$tok" ] && return 0
+  done < <(printf '%s' "$1" | sed -E 's/^(미검증|[Uu]nverified)//' | tr -s '`,;()[:space:]' '\n' )
+  return 1
 }
 
 # ── status ───────────────────────────────────────────────────────────
 cmd_status() {
   need_table
   local id name route cls st total=0 ev=0 noev=0 open=0 excl=0 norec=0 cmpdef=0 closed=0 es
-  local noev_list="" open_list="" def_list=""
+  local noev_list="" open_list="" def_list="" unv=0 unvbad=0 unv_list="" unvbad_list=""
   while IFS=$'\t' read -r id name route cls st; do
     [ -n "$id" ] || continue
     total=$((total+1))
     case "$cls" in
       excluded) excl=$((excl+1)) ;;
+      unverified)
+        unv=$((unv+1)); unv_list="$unv_list      $id $name  [$st]"$'\n'
+        unv_has_path "$st" || { unvbad=$((unvbad+1)); unvbad_list="$unvbad_list      $id $name  [$st]"$'\n'; } ;;
       closed)
         closed=$((closed+1)); es=$(ev_state "$id")
         if [ "$es" = clean ]; then
@@ -465,7 +972,7 @@ cmd_status() {
     esac
   done <<< "$ROWS"
   sec "Screen comparison status — $(printf '%s' "$TASKS" | sed "s#^$ROOT/##")"
-  printf "  rows %s · with comparison evidence %s · comparison defects left %s · closed as done with no evidence %s · unfinished %s · excluded %s\n" "$total" "$ev" "$cmpdef" "$noev" "$open" "$excl"
+  printf "  rows %s · with comparison evidence %s · comparison defects left %s · closed as done with no evidence %s · unfinished %s · unverified %s · excluded %s\n" "$total" "$ev" "$cmpdef" "$noev" "$open" "$unv" "$excl"
   if [ "$noev" -gt 0 ]; then
     bad "${noev} screens closed as \"done\" with no comparison evidence — drawn != the same as the design" "compare with conformance.sh compare and close only after looking at the composite PNG (with no evidence line it counts as not compared)"
     printf '%s' "$noev_list"; [ "$noev" -gt 12 ] && printf "      … and %s more\n" "$((noev - 12))"
@@ -473,6 +980,14 @@ cmd_status() {
   if [ "$cmpdef" -gt 0 ]; then
     bad "${cmpdef} screens left with defects after comparison — fix and compare again with the same command" "the ui-probe exit code of the latest evidence line is not 0 (a defect report). Fix, run compare again, and the new line must become the latest for it to close"
     printf '%s' "$def_list"; [ "$cmpdef" -gt 12 ] && printf "      … and %s more\n" "$((cmpdef - 12))"
+  fi
+  if [ "$unv" -gt 0 ]; then
+    warn "unverified screens ${unv} — compare where a simulator exists (does not block closing)"
+    printf '%s' "$unv_list"
+  fi
+  if [ "$unvbad" -gt 0 ]; then
+    bad "unverified rows with no verification path written instead — ${unvbad}" "write the status as \`unverified: simulator required — <test · typecheck path>\`. The path must exist in the repository — a screen whose verification was not done instead is not unverified but unfinished"
+    printf '%s' "$unvbad_list"
   fi
   if [ "$noev" -eq 0 ] && [ "$cmpdef" -eq 0 ]; then ok "all ${ev} screens closed as done have defect-free latest comparison evidence"; fi
   [ "$norec" -gt 0 ] && warn "${norec} rows have evidence but no comparison date in the table" "write the status as \`done · compared YYYY-MM-DD\` — the end-of-turn gate looks at the table's record too"
@@ -596,8 +1111,9 @@ EOS
 
   # 6c. The login state · setup · fake device options reach ui-probe
   printf '#!/bin/bash\necho "$*" > "%s/args"\nexit 2\n' "$t" > "$t/probe-args.sh"
-  CLAUDE_PROJECT_DIR="$t/p" ORANGEKIT_STATE_DIR="$t/p/.claude/.orangekit" ORANGEKIT_UI_PROBE="$t/probe-args.sh" bash "$SELF" compare --screen 1:30 --url http://x/ --bundle "$B" --state s.json --setup go.mjs --devices fake >/dev/null 2>&1
+  CLAUDE_PROJECT_DIR="$t/p" ORANGEKIT_STATE_DIR="$t/p/.claude/.orangekit" ORANGEKIT_UI_PROBE="$t/probe-args.sh" bash "$SELF" compare --screen 1:30 --url http://x/ --bundle "$B" --state s.json --setup go.mjs --devices fake --allow-status 401,429 >/dev/null 2>&1
   if grep -q -- '--state s.json --setup go.mjs --devices fake' "$t/args"; then ok "compare --url: passes --state · --setup · --devices to ui-probe"; else bad "the state · setup · device options were not passed on" "$(cat "$t/args")"; fi
+  if grep -q -- '--allow-status 401,429' "$t/args"; then ok "compare --url: passes --allow-status to ui-probe"; else bad "--allow-status was not passed on" "$(cat "$t/args")"; fi
 
   # 7. assets — two planted defects: (a) hero.png is used nowhere in the source (b) the sheet went in whole where a crop belongs (logo.png)
   printf 'import "./img/logo.png";\n' > "$t/p/src/Home.tsx"
@@ -641,6 +1157,296 @@ EOS
     local B0="$B"; cp -R "$B" "$t/blive"; B="$t/blive"; jq '.live = [{"ref":"x","file":"assets/images/viewfinder.png","what":"camera"}]' "$B0/manifest.json" > "$B/manifest.json"
     live '| none | - | - | - |'; want 'not in the table: viewfinder.png' "what the bundle called a live area cannot slip past as \"none\""; B="$B0"
   fi
+  # 7c. Form 2 "Live functions" (the D- rows of the PRD set what it calls) · "Asset exclusions" · identifier check — fixing only the table does not pass
+  local PRDD="$t/p/dev/docs/prd" SCR RH2 AH
+  SCR=$(printf '%s\n' "$keep" | awk '/^## Live functions/ { exit } { print }')
+  RH2='| PRD row (D-nn · task) | Example picture | Proof |'; AH='| Picture (bundle path) | Screen id | Basis |'
+  # tk <rows of the Live functions table (3 cells)> [<rows of the Asset exclusions table>] [en for the other headings] [Scope section body]
+  tk() {
+    if [ "${3:-}" = en ]; then
+      { printf '%s\n' "$SCR"; printf '\n## Live functions\n| PRD row | Example picture | Proof |\n| --- | --- | --- |\n%s\n' "$1"; [ -n "${2:-}" ] && printf '\n## Asset exclusions\n| Picture | Screen | Basis |\n| --- | --- | --- |\n%s\n' "$2"; } > "$T"
+    else
+      { printf '%s\n' "$SCR"; printf '\n## Live functions\n%s\n| --- | --- | --- |\n%s\n' "$RH2" "$1"; [ -n "${2:-}" ] && printf '\n## Asset exclusions\n%s\n| --- | --- | --- |\n%s\n' "$AH" "$2"; } > "$T"
+    fi
+    [ -n "${4:-}" ] && printf '\n## Scope — required\n%s\n' "$4" >> "$T"
+    run assets --bundle "$B"
+  }
+  wantn() { if [ "$rc" -eq 1 ] && <<<"$out" grep -q -- "$1"; then ok "form 2: $2"; else bad "form 2: $2 — missed (exit $rc)" "$(printf '%s' "$out" | head -10)"; fi; }
+  passn() { if [ "$rc" -eq 0 ] && { [ -z "${1:-}" ] || <<<"$out" grep -q -- "$1"; }; then ok "form 2: $2"; else bad "form 2: $2 — blocked (exit $rc)" "$(printf '%s' "$out" | head -10)"; fi; }
+  printf 'navigator.mediaDevices.getUserMedia({ video: true });\n' > "$t/p/src/cam.ts"; printf '<video ref={v} />; const viewfinderSize = 1;\n' > "$t/p/src/Capture.tsx"
+  printf 'await page.getByRole("button").click();\n' > "$t/p/e2e/camera.spec.ts"
+  local N1='| D-01 capture | `assets/images/viewfinder.png` | `e2e/camera.spec.ts` |'
+  # (g) With no PRD it is a defect — the table promises nothing by itself
+  rm -rf "$PRDD"; tk "$N1"; wantn 'PRD not found' "a table in the new form with no PRD is a defect"
+  mkdir -p "$PRDD"
+  cat > "$PRDD/prd.md" <<'EOS2'
+# PRD
+Decision: the hero is not used · drop the hero
+- FR-100 The hero banner is only a word in the body, not a table row
+| ID | Requirement | Priority | Acceptance |
+| --- | --- | --- | --- |
+| FR-100 | The hero banner is replaced by an image the operator uploads | Must | The admin uploads it |
+## Decision log
+| ID | Decision | Date | Calls | Note |
+| --- | --- | --- | --- | --- |
+| D-01 | Share method | 2026-12-01 | `navigator.share` | this table is not §3.2 |
+## 3.2 Device · platform features
+| ID | Task | Screen | Calls | If refused · unsupported | How to verify without a device |
+| --- | --- | --- | --- | --- | --- |
+| D-01 | Capture | 1:20 | `getUserMedia({ audio: true })` · `<video>` | notice | fake camera |
+EOS2
+  # (a) With the table · PRD · code · proof matching it passes. The source has only `getUserMedia({ video: true })` and `<video ref`, so it matches on identifiers alone (f)
+  tk "$N1"; passn 'live functions: 1 rows' "it passes when the PRD row · code · proof match (only identifiers are checked: \`getUserMedia({ audio: true })\` → getUserMedia · \`<video>\` → <video)"
+  # The existing checks stay: proof file · example picture
+  tk '| D-01 capture | - | `e2e/none.spec.ts` |'; wantn 'the proof test file is missing' "a missing proof file is a defect (the path is checked exactly)"
+  printf '<Img name="viewfinder" />;\n' > "$t/p/src/Capture.tsx"; tk "$N1"; wantn 'an example picture is used in the product: viewfinder.png' "an example picture used in the product is a defect"
+  printf '<video ref={v} />; const viewfinderSize = 1;\n' > "$t/p/src/Capture.tsx"
+  # If the source does not call the API the PRD set, it is a defect whatever the table says
+  sed 's/getUserMedia({ audio: true })/navigator.share/' "$PRDD/prd.md" > "$PRDD/prd2.md"; mv "$PRDD/prd2.md" "$PRDD/prd.md"
+  tk "$N1"; wantn 'no product code calls `navigator.share`' "what it calls is set by the PRD row — a defect if the source does not call it"
+  sed 's/navigator.share/getUserMedia({ audio: true })/' "$PRDD/prd.md" > "$PRDD/prd2.md"; mv "$PRDD/prd2.md" "$PRDD/prd.md"
+  # (b) Removing or rewriting it in the table alone is a defect if the PRD still has that row
+  tk '| none | - | - |'; wantn 'PRD §3.2 D-01 is not in the "Live functions" table' "a defect if the PRD has D-01 and the table is changed to \"none\""
+  tk '| capture (replaced by a file picker) | - | `e2e/camera.spec.ts` |'; wantn 'the ID in the table is not in PRD §3.2' "a rewritten row has an ID that is not in the PRD — a defect"; wantn 'PRD §3.2 D-01 is not in the "Live functions" table' "D-01 missing from the table because of the rewritten row is counted too"
+  tk "$N1"$'\n''| D-02 map | - | `e2e/camera.spec.ts` |'; wantn 'the ID in the table is not in PRD §3.2' "putting a D-02 the PRD does not have in the table is a defect"
+  # (c) If the PRD row is an exclusion by a dated decision it passes even if not in the table — an exclusion with no quote is not an exclusion
+  printf '| D-02 | Map | 1:30 | excluded: decision "map is dropped this time" 2026-12-01 | - | - |\n' >> "$PRDD/prd.md"
+  tk "$N1"; passn 'live functions: 1 rows' "if the PRD row is \`excluded: decision … YYYY-MM-DD\` it passes even if not in the table"
+  sed -i.bak 's/ 2026-12-01 | - | - |/ | - | - |/' "$PRDD/prd.md"; rm -f "$PRDD/prd.md.bak"
+  tk "$N1"; wantn 'PRD §3.2 D-02 is not in the "Live functions" table' "an exclusion with no date is not an exclusion"
+  # (e) The old 4-cell table stays as it was even with a PRD — the PRD is not read
+  { printf '%s\n' "$SCR"; printf '\n## Live functions\n| Place | Example picture | What it really calls | Proof |\n| --- | --- | --- | --- |\n| 1:20 capture | - | `getUserMedia` | `e2e/camera.spec.ts` |\n'; } > "$T"; run assets --bundle "$B"
+  passn 'live functions: 1 rows' "the old 4-cell table passes as it was, regardless of the D- rows of the PRD"
+  { printf '%s\n' "$SCR"; printf '\n## Live functions\n| Place | Example picture | What it really calls | Proof |\n| --- | --- | --- | --- |\n| 1:20 capture | - | `navigator.share` | `e2e/camera.spec.ts` |\n'; } > "$T"; run assets --bundle "$B"
+  wantn 'no product code calls `navigator.share`' "a defect of the old 4-cell table is caught for the same reason as before"
+  # (f) The old 4-cell table is not an identifier check but literal as before (C3) — the source has only `getUserMedia({ video: true })` and `<video ref`
+  { printf '%s\n' "$SCR"; printf '\n## Live functions\n| Place | Example picture | What it really calls | Proof |\n| --- | --- | --- | --- |\n| 1:20 capture | - | `getUserMedia({ audio: true })` `<video>` | `e2e/camera.spec.ts` |\n'; } > "$T"; run assets --bundle "$B"
+  wantn 'no product code calls `getUserMedia({ audio: true })`' "the old table does no identifier check — it looks for it literally even if the parentheses differ (as before)"; wantn 'no product code calls `<video>`' "the old table does not shorten \`<video>\` to \`<video\` to look for it"
+  { printf '%s\n' "$SCR"; printf '\n## Live functions\n| Place | Example picture | What it really calls | Proof |\n| --- | --- | --- | --- |\n| 1:20 capture | - | `getUserMedia` | `e2e/camera.spec.ts` |\n'; } > "$T"; run assets --bundle "$B"
+  passn 'live functions: 1 rows' "an API that appears literally in the old table passes"
+  # (a-en) the other headings · the capitalized exclusion token
+  sed -i.bak 's/^| D-02 | Map | 1:30 | .*$/| D-02 | Map | 1:30 | Excluded: decision "no map this time" 2026-12-01 | - | - |/' "$PRDD/prd.md"; rm -f "$PRDD/prd.md.bak"
+  tk "$N1" '' en; passn 'live functions: 1 rows' "the other table headings (Live functions) and \`Excluded: decision … YYYY-MM-DD\`"
+
+  # (d) Asset exclusions — make one unused asset (hero.png) and look at each shape of the basis
+  printf 'import "./img/logo.png"; import "./icons/bell.svg";\n' > "$t/p/src/Home.tsx"; cp "$B/assets/images/crops/logo.png" "$t/p/public/img/logo.png"
+  tk "$N1"; wantn 'assets/images/hero.png' "with no exclusions table the unused asset is a defect (baseline)"
+  tk "$N1" '| assets/images/hero.png | 1:20 | PRD FR-100 |'; passn 'excluded 1 — with a basis' "basis \`PRD <id>\` (the id exists in the PRD) drops it from the unused assets and is reported as a count"
+  tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 "The hero is not used" |'; passn 'excluded 1 — with a basis' "basis \`decision YYYY-MM-DD <quote>\`"
+  tk "$N1" '| assets/images/hero.png | 1:20 | mismatch: spec ↔ figma → spec |'; passn 'excluded 1 — with a basis' "basis \`mismatch: A ↔ B → chosen\`"
+  tk "$N1" '| assets/images/hero.png | 1:20 | Decision 2026-12-01 "drop the hero" |' en; passn 'excluded 1 — with a basis' "the capitalized \`Decision YYYY-MM-DD …\`"
+  tk "$N1" '| assets/images/hero.png | 1:20 | Mismatch: spec ↔ figma → spec |' en; passn 'excluded 1 — with a basis' "the capitalized \`Mismatch: … ↔ … → …\`"
+  tk "$N1" '| assets/images/hero.png | 1:20 | just not used |'; wantn 'the basis is not valid' "a basis of the wrong shape is a defect (the wording says basis)"; wantn 'assets/images/hero.png' "with a wrong basis the picture is still an unused asset"
+  tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 |'; wantn 'the basis is not valid' "a decision with no quote is a defect"
+  tk "$N1" '| assets/images/hero.png | 1:20 | mismatch: spec → spec |'; wantn 'the basis is not valid' "a mismatch with no ↔ is a defect"
+  tk "$N1" '| assets/images/hero.png | 1:20 | PRD FR-999 |'; wantn 'FR-999 is not the first cell' "a defect if \`PRD FR-999\` is not in the PRD"; wantn 'basis' "that wording contains basis"
+  # An asset that is already used may be listed in the exclusions table without defect (the row is ignored)
+  printf 'import "./img/logo.png"; import "./img/hero.png"; import "./icons/bell.svg";\n' > "$t/p/src/Home.tsx"
+  tk "$N1" '| assets/images/hero.png | 1:20 | PRD FR-100 |'; passn '' "listing an asset the source uses in the exclusions table is not a defect (ignored)"
+
+  # (h) C1 — §3.2 reads only a table whose header line is `ID | Task | Screen | Calls …` (the D-01 of the decision table was already ignored in (a) above)
+  mkprd() { { printf '# PRD\nDecision: the hero is not used · drop the hero\n| ID | Requirement | Priority | Acceptance |\n| --- | --- | --- | --- |\n| FR-100 | Hero | Must | x |\n\n%s\n| --- | --- | --- | --- | --- | --- |\n%s\n' "$1" "$2"; } > "$PRDD/prd.md"; rm -f "$PRDD"/prd2.md; }
+  printf 'navigator.mediaDevices.getUserMedia({ video: true });\n' > "$t/p/src/cam.ts"; printf '<video ref={v} />;\n' > "$t/p/src/Capture.tsx"
+  mkprd '| ID | Task | Screen | Calls | If refused | Verify |' '| D-01 | Capture | 1:20 | `getUserMedia` | note | fake camera |'
+  tk "$N1" '' en; passn 'live functions: 1 rows' "C1: a header line like ID | Task | Screen | Calls is read as §3.2"
+  mkprd '| ID | Task | Screen | Note | Refused | Verify |' '| D-01 | Capture | 1:20 | `getUserMedia` | notice | fake camera |'
+  tk "$N1"; wantn 'the ID in the table is not in PRD §3.2' "C1: the D-01 of a table whose header line is not the §3.2 shape is not read"
+  # (i) C3 — angle-bracket tokens: the original text with attributes first · if absent <tag · a replaceable tag like <input only as the original text · </tag> is ignored
+  mkprd '| ID | Task | Screen | Calls | Refused | Verify |' '| D-01 | Capture | 1:20 | `getUserMedia` `<video autoPlay>` `</video>` | notice | fake camera |'
+  tk "$N1"; passn 'live functions: 1 rows' "C3: \`<video autoPlay>\` is looked up as \`<video\` even without the original text, and \`</video>\` is ignored"
+  printf '<input type="file" accept="image/*" />;\n' > "$t/p/src/Pick.tsx"
+  mkprd '| ID | Task | Screen | Calls | Refused | Verify |' '| D-01 | Capture | 1:20 | `<input type="file" capture="environment">` | notice | fake camera |'
+  tk "$N1"; wantn 'no product code calls `<input type="file" capture="environment"`' "C3: a camera row (<input capture>) does not pass on a file picker <input type=file> (a replaceable tag only as the original text)"
+  mkprd '| ID | Task | Screen | Calls | Refused | Verify |' '| D-01 | Pick | 1:20 | `<input type="file">` | notice | fake |'
+  tk "$N1"; passn 'live functions: 1 rows' "C3: it passes if the original text with attributes (<input type=file) is in the source"
+  rm -f "$t/p/src/Pick.tsx"
+  # (j) C2 — the basis of an asset exclusion: the quote · a PRD table row · screen id · the whole bundle path · the shape of an exclusion on a PRD row
+  mkprd '| ID | Task | Screen | Calls | Refused | Verify |' '| D-01 | Capture | 1:20 | `getUserMedia` | notice | fake camera |'
+  printf 'import "./img/logo.png"; import "./icons/bell.svg";\n' > "$t/p/src/Home.tsx"
+  tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 the hero is not used |'; wantn 'the basis is not valid' "C2 a: a decision quote with no quotation marks is a defect"; wantn 'quotation-marked quote is missing' "C2 a: the reason is the missing quotation-marked quote"
+  tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 "" |'; wantn 'the basis is not valid' "C2 a: empty quotation marks are not a quote"
+  tk "$N1" "| assets/images/hero.png | 1:20 | decision 2026-12-01 'The hero is not used' |"; passn 'excluded 1 — with a basis' "C2 a: a single-quoted quote"
+  tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 “The hero is not used” |'; passn 'excluded 1 — with a basis' "C2 a: a curly-quoted quote"
+  tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 「The hero is not used」 |'; passn 'excluded 1 — with a basis' "C2 a: a quote in corner quotation marks"
+  tk "$N1" '| assets/images/hero.png | 1:20 | Decision 2026-12-01 drop the hero |' en; wantn 'the basis is not valid' "C2 a (capitalized): a decision with no quotation marks is a defect"
+  tk "$N1" '| assets/images/hero.png | 1:20 | PRD D-01 |'; passn 'excluded 1 — with a basis' "C2 b: an id in the first cell of a PRD table row (D-01) is a basis"
+  tk "$N1" '| assets/images/hero.png | 1:20 | PRD FR-777 |'; wantn 'the basis is not valid' "C2 b: an id that is not in a table row is a defect"
+  printf '\n- FR-777 is only a word in a body list\n' >> "$PRDD/prd.md"
+  tk "$N1" '| assets/images/hero.png | 1:20 | PRD FR-777 |'; wantn 'is not the first cell' "C2 b: a word somewhere in the body (a list item) is not a PRD row"; wantn 'basis' "C2 b: that wording contains basis"
+  tk "$N1" '| assets/images/hero.png | 1:30 | PRD FR-100 |'; wantn 'assets/images/hero.png' "C2 c: an exclusion in the cell of another screen (1:30) does not take it out of what 1:20 requires"
+  tk "$N1" '| assets/other/hero.png | 1:20 | PRD FR-100 |'; wantn 'assets/images/hero.png' "C2 c: the same basename with a different bundle path is not an exclusion"
+  tk "$N1" '| dev/docs/design/figma/assets/images/hero.png | 1:20 | PRD FR-100 |'; passn 'excluded 1 — with a basis' "C2 c: an exclusion if the whole path matches even with a parent path in front of the bundle path"
+  tk "$N1" '| assets/images/hero.png | 1:20, 1:30 | PRD FR-100 |'; passn 'excluded 1 — with a basis' "C2 c: several ids in the screen id cell"
+  # d An exclusion on a PRD §3.2 row is a decision with a quote + a date (without an unused asset — the app uses hero.png too)
+  printf 'import "./img/logo.png"; import "./img/hero.png"; import "./icons/bell.svg";\n' > "$t/p/src/Home.tsx"
+  mkprd '| ID | Task | Screen | Calls | Refused | Verify |' '| D-01 | Capture | 1:20 | `getUserMedia` | notice | fake camera |
+| D-03 | Vibrate | 1:30 | excluded: vibration is not used 2026-12-01 | - | - |'
+  tk "$N1"; wantn 'PRD §3.2 D-03 is not in the "Live functions" table' "C2 d: an exclusion on a PRD row with only a date and no quote is not an exclusion (a defect if not in the table)"
+  tk "$N1"$'\n''| D-03 vibrate | - | - |'; wantn 'is not of the shape `excluded: decision <quote of user speech> YYYY-MM-DD`' "C2 d: putting it in the table is a defect for the same reason"
+  mkprd '| ID | Task | Screen | Calls | Refused | Verify |' '| D-01 | Capture | 1:20 | `getUserMedia` | notice | fake camera |
+| D-03 | Vibrate | 1:30 | excluded: decision "vibration is dropped this time" 2026-12-01 | - | - |'
+  tk "$N1"; passn 'live functions: 1 rows' "C2 d: \`excluded: decision \"<quote>\" date\` passes even if not in the table"
+  mkprd '| ID | Task | Screen | Calls | If refused | Verify |' '| D-01 | Capture | 1:20 | `getUserMedia` | note | fake |
+| D-03 | Vibrate | 1:30 | Excluded: decision "no haptics this time" 2026-12-01 | - | - |'
+  tk "$N1" '' en; passn 'live functions: 1 rows' "C2 d (capitalized): \`Excluded: decision \"…\" YYYY-MM-DD\`"
+  mkprd '| ID | Task | Screen | Calls | If refused | Verify |' '| D-01 | Capture | 1:20 | `getUserMedia` | note | fake |
+| D-03 | Vibrate | 1:30 | Excluded: decision no haptics 2026-12-01 | - | - |'
+  tk "$N1" '' en; wantn 'PRD §3.2 D-03 is not in the "Live functions" table' "C2 d (capitalized): an Excluded: decision with no quotation marks is not an exclusion"
+  # (k) #41 — the quote of a decision must exist in the user speech of the PRD (a user-speech row of the ledger · a §6 `Decision:` line). Words the user did not say are not a basis
+  mkprd '| ID | Task | Screen | Calls | Refused | Verify |' '| D-01 | Capture | 1:20 | `getUserMedia` | notice | fake camera |'
+  printf 'import "./img/logo.png"; import "./icons/bell.svg";\n' > "$t/p/src/Home.tsx"
+  printf '\n## Input ledger\n| ID | Input | Source | Handling |\n| --- | --- | --- | --- |\n| I-1 | The mascot image is not used this time | conversation | excluded: decision "The mascot image is not used this time" 2026-12-02 |\n| I-2 | The logo gets a transparent background | spec p.3 | FR-100 |\n' >> "$PRDD/prd.md"
+  tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 "The mascot image is not used this time" |'; passn 'excluded 1 — with a basis' "#41: a basis if the quote is in a user-speech row of the ledger (source conversation)"
+  tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 "The mascot   image is not used this time" |'; passn 'excluded 1 — with a basis' "#41: whitespace-folding normalization (the same as prd-lint)"
+  tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 "The logo gets a transparent background" |'; wantn 'decision quote not found' "#41: a defect if the quote is only in a row that is not user speech (source spec) — the reason is a quote that is not found"
+  tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 "a statement that does not exist" |'; wantn 'decision quote not found' "#41: a quote that is nowhere is a defect — the reason is a quote that is not found"; wantn 'assets/images/hero.png' "#41: with a wrong basis the picture is still an unused asset"
+  tk "$N1" '| assets/images/hero.png | 1:20 | Decision 2026-12-01 "DROP THE HERO" |' en; passn 'excluded 1 — with a basis' "#41: case folding, and the speech of a §6 \`Decision:\` line is in the haystack too"
+  rm -rf "$PRDD"; tk "$N1" '| assets/images/hero.png | 1:20 | decision 2026-12-01 "The hero is not used" |'; wantn 'PRD not found, so' "#41: with no PRD the existence of the quote cannot be checked — a defect"
+  mkdir -p "$PRDD"; mkprd '| ID | Task | Screen | Calls | Refused | Verify |' '| D-01 | Capture | 1:20 | `getUserMedia` | notice | fake camera |'
+  # (l) #41 — the fourth basis `Scope: <text>` must be inside a `- Excluded:` line of the tasks.md scope section
+  tk "$N1" '| assets/images/hero.png | 1:20 | Scope: hero banner |' '' '- Included: login screen
+- Excluded: hero banner · marketing screen'; passn 'excluded 1 — with a basis' "#41: a basis if \`Scope: <text>\` is inside a \`- Excluded:\` line of the scope"
+  tk "$N1" '| assets/images/hero.png | 1:20 | Scope: payment screen |' '' '- Included: login screen
+- Excluded: hero banner · marketing screen'; wantn 'scope text "payment screen"' "#41: a text not in the Excluded line is a defect — the reason is a scope mismatch"
+  tk "$N1" '| assets/images/hero.png | 1:20 | Scope: login screen |' '' '- Included: login screen
+- Excluded: hero banner'; wantn 'scope text "login screen"' "#41: a text in the \`- Included:\` line is not a basis for exclusion"
+  tk "$N1" '| assets/images/hero.png | 1:20 | Scope: hero banner |'; wantn 'scope text "hero banner"' "#41: a defect if tasks.md has no scope section"
+  tk "$N1" '| assets/images/hero.png | 1:20 | Scope: Hero Banner |' '' '- Excluded: hero banner and marketing'; sed -i.bak 's/^## Scope — required/## Scope/' "$T"; rm -f "$T.bak"; run assets --bundle "$B"
+  passn 'excluded 1 — with a basis' "#41: \`Scope: <text>\` · the \`## Scope\` heading · the \`- Excluded:\` line (case folding)"
+  tk "$N1" '| assets/images/hero.png | 1:20 | Scope: |' '' '- Excluded: hero banner'; wantn 'the text after Scope: is empty' "#41: an empty text is a defect"
+  # (m) fields — for every F- of PRD §3.4 there is a component, and the screen sources import the component (#fields)
+  local FT="$t/ft"; mkdir -p "$FT" "$t/p/src/components" "$t/p/src/screens"
+  local FH='| ID | Data | Input form | Blocked at input | Immediate notice | Way to fix | Disabled reason | Rule | Screens |' FS='| --- | --- | --- | --- | --- | --- | --- | --- | --- |'
+  { printf '# PRD\n### 3.4 Behavior table\nDisplay language: English\n%s\n%s\n' "$FH" "$FS"
+    printf '| F-phone | Phone number | digits | digits only | immediate | retype | - | - | 1:20, 1:30 |\n| F-email | Email | text | spaces | immediate | retype | - | - | 1:20 |\n| F-audit | Audit record | - | n/a: server | n/a: server | n/a: server | - | - | - |\n'; } > "$FT/prd.md"
+  printf 'export const PhoneField = () => null;\n' > "$t/p/src/components/PhoneField.tsx"; printf 'export const EmailField = () => null;\n' > "$t/p/src/components/EmailField.tsx"
+  printf 'export const Orphan = () => null;\n' > "$t/p/src/components/Orphan.tsx"
+  printf 'import { PhoneField } from "../components/PhoneField";\nimport {\n  EmailField,\n} from "../components/EmailField";\n' > "$t/p/src/screens/Login.tsx"
+  printf 'import { PhoneField } from "../components/PhoneField";\n' > "$t/p/src/screens/Signup.tsx"
+  printf '// drawn directly with the same rules as PhoneField\nconst PhoneInput = () => <input type="tel" />;\n' > "$t/p/src/screens/Reimpl.tsx"
+  printf 'struct LoginView: View {\n  var body: some View { PhoneField(value: $phone) }\n}\n' > "$t/p/src/screens/LoginView.swift"
+  printf '// looks like PhoneField but drawn directly\nstruct SignupView: View { var body: some View { TextField("", text: $p) } }\n' > "$t/p/src/screens/SignupView.swift"
+  printf 'struct PhoneField: View { var body: some View { EmptyView() } }\n' > "$t/p/src/components/PhoneField.swift"
+  ftasks() {   # ftasks <table rows> [en for the other headings]
+    if [ "${2:-}" = en ]; then printf '## Field components\n| Field | Component | Screen sources |\n| --- | --- | --- |\n%s\n' "$1" > "$FT/tasks.md"
+    else printf '## Field components\n| Field | Component file | Screen sources that use it |\n| --- | --- | --- |\n%s\n' "$1" > "$FT/tasks.md"; fi
+    run fields --tasks "$FT/tasks.md" --prd "$FT/prd.md"
+  }
+  local FOK='| F-phone | `src/components/PhoneField.tsx` | `src/screens/Login.tsx`, `src/screens/Signup.tsx` |
+| F-email | `src/components/EmailField.tsx` | `src/screens/Login.tsx` |
+| F-audit | n/a: server only | n/a: no screen |'
+  ftasks "$FOK"; if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'field components: 3' && <<<"$out" grep -q 'n/a 1)'; then ok "fields: it passes if the component exists and the screens import it (a multi-line import too · an n/a row is counted)"
+  else bad "fields: a correct table was blocked (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  # (m2) Catalog scenarios — the scenario id of an item the PRD attached is in a test name (if not, "scenario tests missing" · an exclusion needs a reason)
+  cp "$FT/prd.md" "$FT/prd.keep"; mkdir -p "$t/cat" "$t/p/tests"
+  printf '<!-- orangekit-catalog: phone v1 -->\n# phone\n\n## Acceptance scenarios\n- **phone.1 · normal** a → b\n- **phone.3 · violation** c → d\n' > "$t/cat/phone.md"
+  sed 's/| F-phone | Phone number | digits |/| F-phone | Phone number | digits · Catalog: phone |/' "$FT/prd.keep" > "$FT/prd.md"
+  export ORANGEKIT_CATALOG_DIR="$t/cat"
+  ftasks "$FOK"; if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'scenario tests missing — 2: phone.1 phone.3'; then ok "scenarios: a defect if the PRD attached a catalog and no test name has the scenario id (exit 1 · reason matches)"
+  else bad "scenarios: it did not catch scenarios with no test (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf 'it("phone.1 · normal", () => {});\nit("phone.30 · another scenario", () => {});\n' > "$t/p/tests/phone.test.ts"
+  ftasks "$FOK"; if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'scenario tests missing — 1: phone.3$' && ! <<<"$out" grep -q 'phone.1'; then ok "scenarios: an id that exists passes and only the missing id is counted (phone.30 is not phone.3)"
+  else bad "scenarios: the id boundary · partial satisfaction was judged wrong (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  mkdir -p "$t/p/node_modules/x"; printf 'it("phone.3 · violation", () => {});\n' > "$t/p/node_modules/x/a.test.ts"; printf 'phone.3 is only in a document\n' > "$t/p/src/notes.txt"
+  ftasks "$FOK"; if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'scenario tests missing — 1: phone.3$'; then ok "scenarios: ids in node_modules · in a file that is not a test are not counted"
+  else bad "scenarios: it counted an id in node_modules/a document as a test (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf 'it("phone.3 · violation", () => {});\n' >> "$t/p/tests/phone.test.ts"
+  ftasks "$FOK"; if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'catalog scenarios: 2 — all are in test names'; then ok "scenarios: it passes if all scenario ids are in test names"
+  else bad "scenarios: blocked although all tests exist (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf 'it("phone.1 · normal", () => {});\n' > "$t/p/tests/phone.test.ts"
+  ftasks "$FOK"; printf '\nExcluded: phone.3 — this service has no text input path\n' >> "$FT/tasks.md"; run fields --tasks "$FT/tasks.md" --prd "$FT/prd.md"
+  if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'excluded 1 — with a reason'; then ok "scenarios: \`Excluded: <id>.<n> — <reason>\` in tasks.md passes (reported as a count)"
+  else bad "scenarios: an exclusion with a reason was blocked (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  ftasks "$FOK"; printf '\nExcluded: phone.3 —\n' >> "$FT/tasks.md"; run fields --tasks "$FT/tasks.md" --prd "$FT/prd.md"
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'scenario tests missing — 1: phone.3$'; then ok "scenarios: an exclusion with an empty reason is not an exclusion (exit 1 · reason matches)"
+  else bad "scenarios: an exclusion with no reason was let through (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  sed 's/| F-phone | Phone number | digits |/| F-phone | Phone number | digits · No catalog: phone number only |/' "$FT/prd.keep" > "$FT/prd.md"; rm -f "$t/p/tests/phone.test.ts"
+  ftasks "$FOK"; if [ "$rc" -eq 0 ] && ! <<<"$out" grep -q 'scenario'; then ok "scenarios: with no attached catalog id (the reason of the exception \`No catalog:\` is not an id) nothing is judged"
+  else bad "scenarios: it read an exception reason as an id (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  sed 's/| F-phone | Phone number | digits |/| F-phone | Phone number | digits · Catalog: phone |/' "$FT/prd.keep" > "$FT/prd.md"; export ORANGEKIT_CATALOG_DIR="$t/no-such-catalog"
+  ftasks "$FOK"; if [ "$rc" -eq 0 ] && ! <<<"$out" grep -q 'scenario'; then ok "scenarios: with no catalog directory (undecidable) it does not block"
+  else bad "scenarios: it blocked although there is no catalog (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  export ORANGEKIT_CATALOG_DIR="$t/cat"; ftasks "$FOK"; if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'scenario tests missing — 2'; then ok "scenarios: the capitalized \`Catalog: <id>\` is the same"
+  else bad "scenarios: it could not read the capitalized tag (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  unset ORANGEKIT_CATALOG_DIR; mv "$FT/prd.keep" "$FT/prd.md"; rm -rf "$t/p/tests" "$t/p/node_modules" "$t/p/src/notes.txt"
+  ftasks '| F-phone | `src/components/PhoneField.tsx` | `src/screens/Login.tsx`, `src/screens/Reimpl.tsx` |
+| F-email | `src/components/EmailField.tsx` | `src/screens/Login.tsx` |
+| F-audit | n/a: server only | n/a |'
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'screen src/screens/Reimpl.tsx does not import the component PhoneField — reimplemented per screen' && ! <<<"$out" grep -q 'built and not used'; then ok "fields: a defect if a screen redraws it with no import (exit 1 · reason matches — a name in a comment is not an import · a component another screen uses is not \"unused\")"
+  else bad "fields: it did not catch a per-screen reimplementation (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+  ftasks '| F-phone | `src/components/PhoneField.tsx` | `src/screens/Login.tsx`, `src/screens/Signup.tsx` |
+| F-email | `src/components/Orphan.tsx` | `src/screens/Reimpl.tsx` |
+| F-audit | n/a: server | - |'
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'component src/components/Orphan.tsx is imported by no screen source — built and not used'; then ok "fields: a component no screen imports is a defect (exit 1 · reason matches)"
+  else bad "fields: it did not catch a component built and not used (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+  ftasks '| F-phone | `src/components/PhoneField.tsx` | `src/screens/Login.tsx` |
+| F-audit | n/a: server | - |'
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'PRD §3.4 F-email is not in the tasks.md "## Field components" table'; then ok "fields: a defect if an F- of the PRD is not in the table (exit 1 · reason matches)"
+  else bad "fields: it did not catch an F- missing from the table (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+  ftasks '| F-phone | `src/components/Nope.tsx` | `src/screens/Login.tsx` |
+| F-email | `src/components/EmailField.tsx` | `src/screens/Login.tsx` |
+| F-audit | n/a: server | - |'
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'field F-phone has no component file: src/components/Nope.tsx'; then ok "fields: a defect if the component file does not exist (exit 1 · reason matches)"
+  else bad "fields: it did not catch a missing component file (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+  ftasks '| F-phone | `src/components/PhoneField.tsx` | `src/screens/Login.tsx`, `src/screens/Ghost.tsx` |
+| F-email | `src/components/EmailField.tsx` | `src/screens/Login.tsx` |
+| F-audit | n/a: server | - |'
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'field F-phone has no screen source file: src/screens/Ghost.tsx'; then ok "fields: a defect if the screen source file that uses it does not exist (exit 1 · reason matches)"
+  else bad "fields: it did not catch a missing screen source (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+  ftasks '| F-phone | `src/components/PhoneField.tsx` | `src/screens/Login.tsx`, `src/screens/Signup.tsx` |
+| F-email | `src/components/EmailField.tsx` | `src/screens/Login.tsx` |
+| F-audit | n/a: server only | n/a: no screen |' en
+  if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'n/a 1)'; then ok "fields: the other table headings (Field components) · an \`n/a: <reason>\` row work the same"
+  else bad "fields: the table with other headings was blocked (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  ftasks '| F-phone | `src/components/PhoneField.swift` | `src/screens/LoginView.swift` |
+| F-email | `src/components/EmailField.tsx` | `src/screens/Login.tsx` |
+| F-audit | n/a: server only | n/a |'
+  if [ "$rc" -eq 0 ]; then ok "fields: a Swift screen is in the same module, so using the component with no import counts as importing it"
+  else bad "fields: it misjudged a Swift screen's use of a component as reimplementation (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  ftasks '| F-phone | `src/components/PhoneField.swift` | `src/screens/LoginView.swift`, `src/screens/SignupView.swift` |
+| F-email | `src/components/EmailField.tsx` | `src/screens/Login.tsx` |
+| F-audit | n/a: server only | n/a |'
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'screen src/screens/SignupView.swift does not import the component PhoneField — reimplemented per screen'; then ok "fields: a Swift screen that redraws it with no component is a defect too (a name in a comment is not a use · reason matches)"
+  else bad "fields: it did not catch a Swift screen's reimplementation (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  # Shared components (C-) — if PRD §3.1 has a sub-screen .nav there must be a C-back row, and a screen that builds its own back button is a defect
+  local NH='| ID | Screen | Element | Kind | State | What shows · what happens | Source |' NS='| --- | --- | --- | --- | --- | --- | --- |'
+  cp "$FT/prd.md" "$FT/prd-fields.md"
+  { printf '# PRD\n### 3.1 Screen behavior\n%s\n%s\n' "$NH" "$NS"
+    printf '| FR-001.nav | Home | Way out | Action | tab top level | no back | assumption: default quality standard (navigation) |\n| FR-002.nav | Detail | Way out | Action | stacked screen | back button · edge swipe | assumption: default quality standard (navigation) |\n'
+    printf '### 3.4 Behavior table\nnone: there is no user input\n'; } > "$FT/prd.md"
+  printf 'export const BackHeader = () => <button aria-label="Back" onClick={() => history.back()}>‹</button>;\n' > "$t/p/src/components/BackHeader.tsx"
+  printf 'import { BackHeader } from "../components/BackHeader";\nexport const Detail = () => <BackHeader />;\n' > "$t/p/src/screens/Detail.tsx"
+  printf 'export const Saved = () => { const go = () => navigate(-1); return <button onClick={go}>Save</button>; };\n' > "$t/p/src/screens/Saved.tsx"
+  ftasks '| F-x | n/a: none | n/a |'
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'sub-screen with a back path (`.nav` stacked screen · step flow) but the "## Shared components" table has no C-back'; then ok "shared components: a defect if there is a sub-screen and no C-back row (reason matches)"
+  else bad "shared components: it did not catch a missing C-back (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf '## Shared components\n| Component | Component file | Screen sources |\n| --- | --- | --- |\n| C-back | `src/components/BackHeader.tsx` | `src/screens/Detail.tsx` |\n' > "$FT/tasks.md"; run fields --tasks "$FT/tasks.md" --prd "$FT/prd.md"
+  if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'shared components: 1'; then ok "shared components: it passes if a sub-screen imports C-back (a screen that only does navigate(-1) after saving is not a reimplementation)"
+  else bad "shared components: a correct C-back table was blocked (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf 'export const Other = () => <button aria-label="Back" onClick={() => navigate(-1)}><ChevronLeft /></button>;\n' > "$t/p/src/screens/Other.tsx"
+  run fields --tasks "$FT/tasks.md" --prd "$FT/prd.md"
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'screen src/screens/Other.tsx builds its own back button instead of the shared back component (BackHeader)'; then ok "shared components: a defect if a screen builds its own back button (reason matches)"
+  else bad "shared components: it did not catch a reimplemented back button (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  rm -f "$t/p/src/screens/Other.tsx"
+  sed -i.bak 's/| FR-002.nav | Detail | Way out | Action | stacked screen |/| FR-002.nav | Detail | Way out | Action | sheet |/' "$FT/prd.md"; rm -f "$FT/prd.md.bak"
+  printf '## Shared components\n| Component | Component file | Screen sources |\n| --- | --- | --- |\n| C-x | n/a: none | n/a |\n' > "$FT/tasks.md"; run fields --tasks "$FT/tasks.md" --prd "$FT/prd.md"
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'modal · sheet (`.nav`) but the "## Shared components" table has no C-close'; then ok "shared components: a defect if there is a modal · sheet and no C-close row (reason matches)"
+  else bad "shared components: it did not catch a missing C-close (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  rm -f "$t/p/src/components/BackHeader.tsx" "$t/p/src/screens/Detail.tsx" "$t/p/src/screens/Saved.tsx"; mv "$FT/prd-fields.md" "$FT/prd.md"
+  printf '# PRD\n### 3.4 Behavior table\nnone: there is no user input\n' > "$FT/prd.md"; printf '# tasks\n' > "$FT/tasks.md"; run fields --tasks "$FT/tasks.md" --prd "$FT/prd.md"
+  if [ "$rc" -eq 0 ] && ! <<<"$out" grep -q '✗'; then ok "fields: it skips a PRD with no field dictionary (an old format · \`none:\`) (exit 0)"
+  else bad "fields: it blocked a PRD with no field dictionary (exit $rc)" "$(printf '%s' "$out" | tail -4)"; fi
+  # It also runs together on the assets path, and a defect makes the asset-check evidence 1
+  { printf '# PRD\n### 3.4 Behavior table\nDisplay language: English\n%s\n%s\n| F-phone | Phone number | digits | digits only | immediate | retype | - | - | 1:20 |\n' "$FH" "$FS"; } > "$PRDD/prd.md"
+  printf '\n| ID | Task | Screen | Calls | Refused | Verify |\n| --- | --- | --- | --- | --- | --- |\n| D-01 | Capture | 1:20 | `getUserMedia` | notice | fake |\n' >> "$PRDD/prd.md"
+  printf 'import "./img/logo.png"; import "./img/hero.png"; import "./icons/bell.svg";\n' > "$t/p/src/Home.tsx"
+  tk "$N1"; wantn 'PRD §3.4 F-phone is not in the tasks.md "## Field components" table' "fields: assets runs the same check together (a defect if there is no table)"
+  line=$(tail -1 "$t/p/.claude/.orangekit/conformance.log"); if [ "$(printf '%s' "$line" | cut -d'|' -f2,6)" = "@assets|1" ]; then ok "fields: a defect makes the asset-check evidence (@assets) 1, so the closing path is blocked"; else bad "a fields defect was not carried into the asset-check evidence" "$line"; fi
+  tk "$N1"; printf '\n## Field components\n| Field | Component | Screen sources |\n| --- | --- | --- |\n| F-phone | `src/components/PhoneField.tsx` | `src/screens/Login.tsx` |\n' >> "$T"; run assets --bundle "$B"
+  passn 'field components: 1' "fields: with a correct table assets passes and reports it in one line"
+  unset -f ftasks
+  unset -f mkprd
+  unset -f tk wantn passn; rm -rf "$PRDD"
   printf '%s\n' "$keep" > "$T"; unset -f live want; run assets --bundle "$B"
 
   # 7b. assets leaves an evidence line on every run — @assets · field 6 is the exit code. It is not counted as a screen
@@ -676,6 +1482,30 @@ EOS
   if [ "$rc" -eq 0 ]; then ok "status --closing: a latest asset-check line of 0 passes (exit 0)"
   else bad "blocked although the asset check passed (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
 
+  # 7z. Unverified rows — one with an existing verification path does not block --closing and is counted separately · with no path it is a defect for that reason · the same in the other wording
+  mkdir -p "$t/p/src"; printf 'test\n' > "$t/p/src/a.test.ts"
+  local uh='## Screen map\n| Screen id · name | Route | Status |\n| --- | --- | --- |\n| 1:20 Home | / | done · compared 2026-01-02 |\n'
+  printf "$uh"'| 1:30 Native | /n | unverified: simulator required — `src/a.test.ts` |\n' > "$t/p/dev/active/x/tasks.md"
+  run status --closing
+  if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'unverified 1 ' && <<<"$out" grep -q 'unverified screens 1'; then ok "status --closing: an unverified row with an existing verification path is not blocked and is counted separately (exit 0)"
+  else bad "an unverified row blocked --closing or was not counted (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf "$uh"'| 1:30 Native | /n | unverified: simulator required — src/none.test.ts |\n' > "$t/p/dev/active/x/tasks.md"
+  run status --closing
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'unverified rows with no verification path'; then ok "status: an unverified row with no existing path is a defect (exit 1 · reason matches)"
+  else bad "it did not catch an unverified row with no path (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf "$uh"'| 1:30 Native | /n | unverified: simulator required |\n' > "$t/p/dev/active/x/tasks.md"
+  run status
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'unverified rows with no verification path'; then ok "status: an unverified row that writes no path at all is a defect too"
+  else bad "it did not catch an unverified row with no path (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf "$uh"'| 1:30 Native | /n | unverified: simulator required — src/a.test.ts, tsc --noEmit |\n' > "$t/p/dev/active/x/tasks.md"
+  run status --closing
+  if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'unverified 1 '; then ok "status --closing: a list of several paths and commands is the same (exit 0)"
+  else bad "it did not accept an unverified row with several paths (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf "$uh"'| 1:30 Native | /n | unverified: simulator required — src/none.test.ts |\n' > "$t/p/dev/active/x/tasks.md"
+  run status
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'unverified rows with no verification path'; then ok "status: an unverified row of that wording with no existing path is a defect too"
+  else bad "it did not catch an unverified row with no path in that wording (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+
   # 8. No table → undecidable (not a block)
   printf '# tasks\n\n## Slices\n' > "$t/p/dev/active/x/tasks.md"
   run status
@@ -692,8 +1522,8 @@ CMD="${1:-}"; [ $# -gt 0 ] && shift
 case "$CMD" in
   -h|--help|'') sed -n '2,/^set -uo/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//'; [ -n "$CMD" ] && exit 0 || exit 2 ;;
   --self-test) run_self_test ;;
-  plan|compare|assets|status) ;;
-  *) printf 'unknown command: %s (plan · compare · assets · status · --self-test)\n' "$CMD" >&2; exit 2 ;;
+  plan|compare|assets|fields|status) ;;
+  *) printf 'unknown command: %s (plan · compare · assets · fields · status · --self-test)\n' "$CMD" >&2; exit 2 ;;
 esac
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -711,6 +1541,8 @@ while [ $# -gt 0 ]; do
     --setup)    SETUP="${2:-}"; shift 2 || exit 2 ;;
     --devices)  DEVICES="${2:-}"; shift 2 || exit 2 ;;
     --acted)    ACTED="${2:-}"; shift 2 || exit 2 ;;
+    --allow-status) ALLOW_STATUS="${2:-}"; shift 2 || exit 2 ;;
+    --prd)      PRD_ARG="${2:-}"; shift 2 || exit 2 ;;
     --closing)  CLOSING=1; shift ;;
     *) printf 'unknown option: %s\n' "$1" >&2; exit 2 ;;
   esac
@@ -720,6 +1552,7 @@ case "$CMD" in
   plan)    cmd_plan ;;
   compare) cmd_compare ;;
   assets)  cmd_assets ;;
+  fields)  cmd_fields ;;
   status)  cmd_status ;;
 esac
 [ "$FAIL" -eq 0 ] && exit 0 || exit 1

@@ -54,6 +54,12 @@ the implementation diverge*. "It might be…" is a guess, not an issue. If you c
 #### A. Structural completeness
 
 Do the required sections of the template (`skills/prd-generator/assets/prd-template.md`) actually exist?
+If `Format: 2` is at the top, the script judges the shape first — fix every defect line, and run it again until it reads 0:
+
+```bash
+bash "${CLAUDE_SKILL_DIR}/scripts/prd-lint.sh" <PRD file or modular directory>   # ledger handling cells · 0 / added / admin-path rows of operator data · owner items · seal · §3.4 behavior table (display language · field dictionary · rule table · F-/R- references · numeric rules inside FR prose) · stack pins (no "latest") · missing catalog marking (L7b) · reflection of the CF- ids of the bundle's conflicts.md (L8, point at the location with `--bundle <bundle directory>`)
+```
+
 A section with a heading and an empty body **counts as absent** — a section that pretends to exist is worse.
 
 ```bash
@@ -63,7 +69,7 @@ grep -cE '^\| *FR-([A-Z][A-Z0-9]*[-_])*[0-9]' <PRD>       # number of FR rows (0
 
 - [ ] Are problem definition · goals/non-goals · functional requirements · constraints · open items all present?
 - [ ] Is **non-goals** non-empty? (a PRD that never closes its scope spreads without limit during implementation)
-- [ ] Is there an **input ledger** (§7 or `shared/input-ledger.md`) with 0 blank cells in the handling column? — a blank is an **undecided scope**.
+- [ ] Is there an **input ledger** (§7 or `shared/input-ledger.md`) with 0 blank cells in the handling column? — a blank is an **undecided scope**. **Open the original of every exclusion row** — does the input place it cites really say to drop it, and does the user utterance it quotes actually exist? If not, that row is an FR (build it).
   If a design bundle (`dev/docs/design/**`) exists, 0 of its screen ids may be absent from the ledger (a screen with neither an FR nor an exclusion reason disappears in implementation)
 
 ```bash
@@ -81,7 +87,9 @@ decide pass or fail?"
 - [ ] If there are screens, is there a **§3.1 Screen behavior** — go through the elements that look like controls in the design (an input frame · ▼ · an icon inside a frame · a shutter) one by one, and fill in any with no row. How to judge: `skills/prd-generator/references/behavior-contract.md`
 - [ ] **Is the source an input?** — if a source or basis cell names a document an AI wrote (analysis notes · a decision log) or the build environment (a mock server · offline · no device), reopen the original input and compare. Sentences that narrow or swap an input usually come from there (that function disappears from the implementation)
 - [ ] For each job that needs a device, does **§3.2** say what is actually called · what happens on denial · how it is verified?
-- [ ] Are there numbers where numbers are needed? ("fast" → "p95 within 500ms")
+- [ ] **Is who fills each data element settled?** — for what the operator fills, are there the 0 · after-add rows and the admin-path row? Fix a decision that set the design's operator content as "values that must be there from the start" (reproducing the design scene with seeds) — a demo lives only in the development · test settings of §3.3
+- [ ] **Read the shared decision · overview documents too** — for a modular PRD, the decision table of `prd-overload.md` (decisions that span Phases) and all of `shared/` are in the scope of the diagnosis. If only the Phase files are looked at, a decision that spans Phases gets reviewed by no one (2026-12: two shared decisions based on the environment were implemented as they were)
+- [ ] Are there numbers where numbers are needed? ("fast" → "p95 within 500ms") — and **did the number come from the input?** Counts · limits · list sizes not in the input are written as `Assumption:`, and the acceptance criteria are written from what the input said (matching a count that is not in the input makes something the implementation cannot do)
 
 Raise vague wording **only when it has a real effect on the implementation** (Pitfall 3).
 
@@ -95,6 +103,7 @@ grep -nE 'FR-([A-Z][A-Z0-9]*[-_])*[0-9]+' <PRD> | sort -u                       
 ```
 
 - [ ] Are the numbers the same in every section · are the state transitions free of contradiction?
+- [ ] **Did you find the places where the inputs say different things?** — constraints of the stack · security · privacy documents ("data never leaves the device" · "use only this service") go down from the ledger separately. For every constraint row, find the FRs that handle the same subject (screen · data · function) and read them together. If they differ, write `Conflict:` and first look for a design that satisfies both (moving where it runs · changing what is sent)
 - [ ] Is the terminology unified? — do not stop at one grep; cover **abbreviations, synonyms, and compound-noun variants**
 - [ ] Do the in-document links and section references actually exist?
 
@@ -132,7 +141,8 @@ Does the PRD conflict with the principles declared in the project's `CLAUDE.md` 
 | Finding | What to do |
 | --- | --- |
 | The input (the ledger's source) gives one answer — narrowed · swapped · missing · numbers or terms that contradict · a broken reference | Fix the PRD text right away |
-| The input does not settle it | Put it in §6 as `- [ ] <sentence> — <the two readings> · recommendation`. Ask if the user is there; if not, choose **the side that changes the input least** and close it as `[x] … → <chosen value> (default)` |
+| The input does not settle it | If it is a difference in expression that does not split the implementation, choose **the side that changes the input least** and close it as `[x] … → <chosen value> (default)`. If it splits the implementation (a conflict · two readings), put it in as `- [ ] [question] …` (options · recommendation · until answered) and ask as in the prd-generator "ask a person" table — in a conversation session, in a bundle when the review ends; otherwise leave it open and proceed with the recommendation |
+| A proposal to reduce or drop a function · screen · element the input decided (risk · cost · difficulty · environment) | Do not close it by default — put it in §6 as `- [ ] [owner] …` and leave the body (FR · ledger) on the side that **builds it as the input says**. "Build a substitute path in the meantime" is not building it — if an FR asks for only a substitute path, fix it to the input. Put the risk in the "Pre-launch risks" table. When the user's answer comes, `[x] [owner] … → decision: <words> YYYY-MM-DD` |
 
 - Start with what changes the direction of the implementation. Do not polish sentences
 - If it is large, **the main session hands it out by Phase file** — whoever takes one fixes that file directly and puts anything that belongs to another file in their own §6. They do not delegate again
@@ -141,7 +151,7 @@ Does the PRD conflict with the principles declared in the project's `CLAUDE.md` 
 
 ### Step 4: Change the status
 
-Re-diagnose the axes you fixed once. At 0 `[ ]` in §6, change the top of the document to `Status: Reviewed YYYY-MM-DD` and report a summary of what was fixed and what was settled by default.
+Re-diagnose the axes you fixed once. If the ordinary `[ ]` in §6 are at 0 (open `[question]` · `[owner]` items may remain — until the answer, work proceeds on the recommendation · as the input says) and `prd-lint.sh` has 0 defects, change the top of the document to `Status: Reviewed YYYY-MM-DD · Seal <output of prd-lint.sh --seal file>` (for a modular PRD, per file — the ledger included), and report a summary of what was fixed · what was settled by default · the open `[owner]` items. The seal is the value the stop gate checks for "did it change after review" — if you edit the body after review (even an edit that only closes an owner item), review again and replace the seal with `--seal`.
 If something cannot be closed, leave it `Draft` and report what is left and why.
 
 ## Pitfalls

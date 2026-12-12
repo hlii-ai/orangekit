@@ -15,6 +15,7 @@ Copy this checklist into your response to show progress:
 - [ ] Step 4.5 Self-check (do not archive if it fails)
 - [ ] Step 4 Archive
 - [ ] Step 5 Completion report
+- [ ] Step 6 (work with screens) Ask once about an environment to try it in yourself
 ```
 
 ## Workflow
@@ -49,11 +50,18 @@ if even one check fails, do not archive and report that item instead:
 
 - [ ] Are there zero unchecked items in `tasks.md`, or does every remaining item carry a reason for exclusion?
 - [ ] Was SESSION PROGRESS in `context.md` **appended** to (are the earlier session records still there)?
+- [ ] Has the source stayed unchanged since the last slice's `full verification @ <commit>`? — if it changed, run the full verification again and replace the commit
+- [ ] Did you move the open `[owner]` items of the PRD · the "Pre-launch risks" · the rows of the "Asset exclusions" table into the completion report **as a list**? — even a closed work leaves things for the user to decide
 - [ ] Were the project documents named by the Step 1 table actually updated (or, if no update was needed, is that judgement written down)?
 - [ ] If the implementation diverged from the PRD anywhere, was it reported to the user (no automatic fixes)?
 - [ ] Is every cell of the **FR mapping** in `tasks.md` filled in? — an FR left empty is reported as "not implemented" and the work is not archived (even if the tests are green)
-- [ ] Is **every** FR id the PRD defines present in `tasks.md`? — an id that is missing gets its decision written as a mapping row or `Excluded: FR-nnn — reason` (the closing gate makes the same comparison)
-- [ ] Did you leave the **FR cross-check table as a file** — `dev/active/<feature-name>/fr-check.md`: `| FR | test · demo path | result (pass/fail/not implemented) |`. Copy the result column from the tests · demos **actually run this time**. If even one is a fail or not implemented, do not archive
+- [ ] Is **every** FR id the PRD defines present in `tasks.md`? — an id that is missing gets its decision written as a mapping row or `excluded: FR-nnn — reason` (the closing gate makes the same comparison)
+- [ ] For every **F-/R- of PRD §3.4, is there a test from the user's side** (input -> the visible result)? — "asserts only disabled" is not proof. For every input screen, check **what the user sees and how they fix it when they get it wrong** (the error wording · the way to fix · the reason for a disabled state). If not, "not implemented"
+- [ ] For every screen that is not a tab root, do the visible back button · the iOS edge swipe · the Android system back · closing a modal work? — a web app (added to the home screen · a webview) has no browser back, so the app provides it itself
+- [ ] Is each shared function built once as one component of `## Shared components` (C-) that every screen imports? — if the same function has a different look · behavior from screen to screen, report it as a defect
+- [ ] For every target of the PRD "Stack pins", is the `package.json` declaration the same major version as the pin? — write the list of pins you checked in the report (a target with no declaration is written as "undecidable")
+- [ ] Did you leave the **FR cross-check table as a file** — `dev/active/<feature-name>/fr-check.md`: `| FR | test · demo path | result (pass/fail/not implemented/unverified) |`. Copy the result column from the tests · demos **actually run this time**. If even one is a fail or not implemented, do not archive. `unverified: <reason> · the verification done instead` is for what has code but cannot be confirmed in this environment (a real device · an external account) — if you confirmed it instead by PRD §3.2 "How to verify without a device", it does not block archiving, and it goes into the completion report as a list
+- [ ] If the work has screens, is the latest line per flow of the **usage test report** (`usage-test-report.md` · `.claude/.orangekit/usage-test.log`) a pass, is the hash the same as the current flow file, is the uncovered count 0, and is it later than the last edit of the screen sources? — write the exemption counts (dead-end exemptions · exploration off · PRD exclusions) in the completion report
 - [ ] Does the `Completion evidence` of every Costly-or-above slice (the `Reversibility class` line) carry a review record (`Review: orangekit-reviewer …`)? — if not, report it as "unreviewed". When the record names the plugin reviewer, also look for the **trace of the call** — is there an `agent:…reviewer` line in `.claude/.orangekit/skilluse.log` (`track-skill` leaves one for every subagent call)? If the log exists but the line does not, report "a record exists but the reviewer was not called" (if there is no log file, nothing is judged · the record of a human reviewer is not judged)
 - [ ] If a design bundle or MASTER.md exists, does `design-sync.sh --bundle <bundle> --src <web root> --tasks <tasks.md>` report 0 defects (every screen in the screen map table · token fonts declared · colors outside the tokens not the majority), and does the last `ui-probe` report show 0 defects and 0 fixed-bar occlusions? — if not, report "screens unfinished" and do not archive
 - [ ] If the work has a design bundle, do not trust the text of the screen map table — **count the evidence**: does `conformance.sh status --closing` of the `design-conformance` skill report 0 defects (0 rows closed as `done` with no evidence line · **0 rows whose latest evidence line is a defect code** · 0 unfinished rows · asset-check evidence present), and does `conformance.sh assets` report 0 defects with its evidence line (`@assets … 0`) being the latest? If not, compare with `/design-conformance` and run it again — do not pass by writing only a date in the table. Evidence counts the **result**, not the run: if the last comparison run reported defects, it was not a comparison
@@ -82,6 +90,12 @@ Needs confirmation: <where the implementation diverged from the PRD, or "none">
 
 If "Needs confirmation" is not empty, **stop there and let the user choose** —
 this skill does not decide whether the implementation or the PRD is right.
+
+### Step 6: Ask for an environment to try it in yourself (work with screens)
+
+The team's internal testing (the browser usage test) is done — a person trying the result is the person's job, so ask **once**: in which environment would you like to check it?
+(a desktop browser · a phone browser on the same network · an iOS simulator · an Android emulator · a real-device app build · not needed) When the answer comes, prepare it **on the spot** —
+start the app with the project's run command and give the address, or start the build for the simulator · emulator (the command per stack is in the stack rules · guides). In a headless session with no user, prepare nothing and leave this question as the **last line of the final report**.
 
 ## Pitfalls
 

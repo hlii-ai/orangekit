@@ -23,6 +23,8 @@
 
 ## Verification path
 {How you will know it worked — build/test/manual check commands. If `commands.verify` in `orangekit.config.json` exists, that}
+- Shared run: {the build, start and stop commands, each in backticks, plus the address. "none" if there is nothing to start} — build and start happen once per source state, and subagents use this address (they do not start their own). Only tests that change global state (the clock, production data) use their own DB
+- Intermediate artifacts location: {a path outside the repository that survives a cut session} — generator scripts, logs, comparison results. `/tmp` disappears when the session is cut
 
 ## Rule-placement table
 <!-- For each business rule, which layer enforces it. A rule in two layers means one layer is a copy. If it is empty, the rules get scattered across handlers -->
@@ -55,17 +57,46 @@
 
 ```markdown
 # Tasks: {feature name}
+- Format: 2
 
 ## Scope — required
 - In: {what this work touches}
-- Out: {what it does not touch — prevents scope creep}
+- Excluded: {what it does not touch — prevents scope creep}
 
 ## FR mapping — required when a PRD exists
 <!-- List every FR id in the PRD. Which slice, endpoint (screen), and test satisfies each FR — no cell may be empty for the work to be done — /completion-review cross-checks it.
      "The tests are green" is not a completion condition. Finishing without implementing an FR written in the PRD is a failure observed repeatedly. -->
+<!-- If PRD §3.1 has state rows (FR-316.empty · .added …), each of those ids gets a row too — the evidence is a test that actually produced that state and checked it.
+     For operator data, .empty · .added start from an empty DB with no demo, put the data in through the admin path, and check it on the user screen -->
+<!-- **Every F- (field) and R- (rule) id of the PRD §3.4 behavior table gets a row too**, in the first cell (PRD form 2). Test cell = the path of a test that proves that field or rule **from the user's side** (input -> what the user sees) —
+     "asserts only disabled" is not proof. If it is server-only and has no screen, it is a test that proves the server response. Exclusions are the same `excluded: … — reason` as the other rows. -->
+<!-- If an FR's acceptance criteria in the PRD have two or more numbered items (`1) 2) 3)`), **one row per item** `FR-{id}/{k}` — the test that proves that item is the test cell. A group `FR-119/1,2,3` is accepted only when one row's test cell proves every item; `FR-119/*` is not accepted. An item you will not do: `excluded: FR-119/2 — reason`. build-gate cross-checks it (PRD form 2). -->
 | FR | Slice | Endpoint / screen | Test |
 | --- | --- | --- | --- |
 | FR-{id} | S1 | | |
+| FR-{id}/1 | S1 | | |
+| FR-{id}.empty | S1 | | |
+| F-{id} | S1 | | |
+| R-{nn} | S1 | | |
+
+## Field components — required when the PRD §3.4 has a field dictionary (F- rows)
+<!-- Make one component file per field (F-), and every screen that uses the field **imports that component** — redrawn per screen, one screen blocks the input and another does not.
+     Component = 1 source file path, screens that use it = a list of paths (comma-separated). A field with no screen (server-only) gets `n/a: <reason>`.
+     The 4th column `Catalog` = the catalog item id the component implements (conformance reads only the first three cells). W0 builds the component from the item's guide-pack recipe (the pack's common-fields · common-ui resources) and moves the item's acceptance scenarios (`<id>.<n>`) into tests — **a test name starts with the scenario id** (`phone.3 · violation …`; `conformance.sh fields` checks that the scenario ids of the items the PRD attached are in the test files · a scenario you will not build goes in tasks.md as `excluded: <id>.<n> — <reason>`) — for a stack with no recipe, implement it directly from `${CLAUDE_PLUGIN_ROOT}/guides/catalog/<id>.md`.
+     `conformance.sh fields` (which `assets` runs along with it) cross-checks: is there a row · does the component file exist · does a screen source exist and import the component · is there an unused component. -->
+| Field | Component | Screen sources that use it | Catalog |
+| --- | --- | --- | --- |
+| F-{id} | `{src/…/component.tsx}` | `{src/…/screen.tsx}`, `{…}` | {the PRD's `Catalog: <id>` as it is · - if none} |
+
+## Shared components — required when there are two or more screens
+<!-- An interface shared by several screens is **one component · one look · one behavior** — built per screen, even a back button differs in look and behavior from screen to screen.
+     From the shared elements of behavior-contract "Interaction quality baseline", the ones this product has become C- rows: C-back (header row · back button · edge swipe) · C-close (close a modal · sheet) ·
+     C-tabbar · C-toast (notification) · C-empty (empty state) · C-loading · C-error (error · retry) · C-confirm (leave · delete confirmation) · C-code-input (PIN · OTP) …
+     If PRD §3.1 has a stacked-screen · step-flow `.nav`, C-back (or C-header) is **required**; if it has a modal · sheet `.nav`, C-close (or C-modal · C-sheet) is.
+     `conformance.sh fields` cross-checks it the same way as the field components, and reports a screen that built its own back button instead of importing the shared back component as a defect. -->
+| Component | Component file | Screen sources that use it | Catalog |
+| --- | --- | --- | --- |
+| C-back | `{src/…/BackHeader.tsx}` | `{src/…/screen.tsx}`, `{…}` | back-header |
 
 ## Screen map — required when a design bundle or MASTER.md exists
 <!-- Every bundle screen (manifest.json screens · screens/**.md · MASTER pages/) as a row. Screens you will not build get `excluded: reason`.
@@ -78,12 +109,30 @@
      The first token of the first cell is the screen id (the bundle manifest's / screen document's Figma id as it is) — the evidence line of `/design-conformance` attaches to the row by this id. -->
 
 ## Live functions — required when a design bundle exists
-<!-- What do the device, OS and external functions the design showed as pictures (capture · a map · identity verification · sharing …) open as in the product? Fill it in by going through PRD §3.2 and the screen documents together.
-     `conformance.sh assets` cross-checks it: does product code call the API you wrote · does the proof file exist · is the example picture unused on screen. If none apply, one row `| none | - | - | - |`.
-     To drop one, write `excluded: <reason> (user decision YYYY-MM-DD)` in the third cell — a device missing from the verification environment is not a reason. -->
-| Place (screen id · what it does) | Example picture (bundle file, - if none) | What is actually called | Proof (test file) |
-| --- | --- | --- | --- |
-| {id} {what it does} | `{file}` | `{API}` | `{path}` |
+<!-- One row per row of PRD §3.2 — the first cell is that row's ID. What is called is set by the PRD and this table does not restate it (editing here does not change the promise).
+     `conformance.sh assets` reads that row of the PRD and cross-checks it: does product code call the API written there · does the proof file exist · is the example picture unused on screen.
+     If none apply, one row `| none | - | - |`. Dropping one is done in the PRD row (`Excluded: decision "<user's words>" YYYY-MM-DD`) — a device missing from the verification environment is not a reason.
+     The cross-check is per identifier (`getUserMedia(…)` is looked up as `getUserMedia`, `<video …>` as `<video`). A tag that could stand in for another function (`<input` · `<button` …) must be there exactly as the PRD wrote it, attributes included — so that a file picker cannot replace the camera. -->
+| PRD row (D-nn · what it does) | Example picture (bundle file, - if none) | Proof (test file) |
+| --- | --- | --- |
+| D-01 {what it does} | `{file}` | `{path}` |
+
+## Asset exclusions — only when there are design pictures you do not use
+<!-- A picture a screen document points at but the product does not use. If there is a basis, `conformance.sh assets` counts it as passing — do not write a whole screen as an exclusion (that screen was implemented).
+     The basis takes one of four forms: `PRD <id>` (the ID of the PRD table row that removed that element) · `decision YYYY-MM-DD "<user's words>"` (a quoted quote — the quote must exist in a user-utterance row of the PRD ledger or a §6 `decision:` line) ·
+     `Scope: <text>` (the text is inside the `- Excluded:` line of "Scope" above) · `Mismatch: <A> ↔ <B> → <chosen>` (the inputs disagree with each other).
+     Write the picture as the whole bundle path, and the screen ids for every screen that requires the picture (several, comma-separated) — if any requiring screen is missing, it is still an unused picture on that screen -->
+| Picture (bundle path) | Screen id | Basis |
+| --- | --- | --- |
+| `{assets/…}` | {id} | {basis} |
+
+## Usage test — required when there are screens
+<!-- The flow definition is `usage-flows.json` in the same folder (this document only points at it). One `flows[]` entry per flow of PRD §3.1 (id = the flow's FR id), with mistake paths inserted between the steps of the normal path —
+     mistake paths are derived from the violation · fix scenarios of the `Catalog: <id>` item of the F-/C- rows (if it is not in the catalog, behavior-contract "Interaction quality baseline"). Format · running: ui-ux-design skill real-env-checks.md §2.
+     The end-of-turn gate counts the latest line of usage-test.log per flow — it blocks if a line is missing or is fail, is older than the screen-source edit, the flow file changed, or a PRD id is not covered. -->
+| Flow id | Mistake paths (catalog item · scenario id) | Run |
+| --- | --- | --- |
+| {FR-001} | {phone.3 wrong value · fix …} | usage-test.sh passes |
 
 ## Slices
 <!-- Cut each slice vertically — through schema, API, UI, and tests, so it demonstrates behavior by itself.
@@ -91,9 +140,9 @@
 
 ### W0. Design system (only when a bundle or MASTER.md exists — the first slice)
 - Read first: `tokens.json` (or MASTER.md) · the bundle README · `.claude/rules/ui-design.md` §0
-- What works when it is done: tokens are generated into one theme place, the token fonts load as web fonts, and the icon · image pipeline uses the bundle assets. The input kinds that appear in the design (text · date · select · phone number …) exist as working shared components
+- What works when it is done: tokens are generated into one theme place, the token fonts load as web fonts, and the icon · image pipeline uses the bundle assets. The input kinds that appear in the design (text · date · select · phone number …) exist as working shared components. If the PRD §3.4 has a field dictionary, **one field component per field (F-)** (the component file of the "Field components" table) and **one shared component (C-) per shared interface** (the "Shared components" table) are built here together with the visual components — the screens of later slices import those components and do not build the same thing again
 - Completion evidence: `design-sync.sh --bundle` token · font checks pass · `ui-probe` fonts that fail to load 0
-- [ ] tokens -> theme generation · [ ] font loading · [ ] icon · image paths · [ ] shared input components (the whole frame is the pressable area · an icon inside the frame does its job)
+- [ ] tokens -> theme generation · [ ] font loading · [ ] icon · image paths · [ ] shared input components (the whole frame is the pressable area · an icon inside the frame does its job) · [ ] field components (one per F- — block at input · immediate notice · down to the way to fix it; a `Catalog:` item is built from the recipe and its acceptance scenarios are moved into tests) · [ ] shared components (C- — back header · close · tab bar · notice · empty state · error · confirm. Every screen uses only these)
 
 ### S1. {slice title}
 - Blocked by: none — can start immediately
@@ -113,7 +162,7 @@
 - Blocked by: every slice before it
 - Reversibility class: Reversible (verification) — a fix that comes out of here follows the class of the slice it belongs to
 - What works when it is done: everything is checked again **after** the last fix, anything out of line has been fixed, and the work is closed
-- Completion evidence: the full test suite · a re-run log of the browser journeys (after the last fix) · `/design-conformance` over everything — `conformance.sh status --closing` 0 defects (the **latest** comparison evidence line of every row has exit code 0) · `conformance.sh assets` 0 defects (evidence line `@assets … 0` — including the cross-check of the "Live functions" table) · the composite PNG handed once to `orangekit-reviewer` (design lens), Important and above fixed, then compared again · a build that succeeds without the input bundle · the `/completion-review` result (the FR cross-check table · review records · document cross-check — Step 4.5 of that skill is canonical)
+- Completion evidence: `full verification @ <commit>` (if the source changes after that commit, this cell is unfinished again — the end-of-turn gate cross-checks it) · the full test suite · a re-run log of the browser journeys (after the last fix) · the usage test — the latest `usage-test.sh` line is pass for every flow (after the last edit of the screen sources) · `/design-conformance` over everything — `conformance.sh status --closing` 0 defects (the **latest** comparison evidence line of every row has exit code 0) · `conformance.sh assets` 0 defects (evidence line `@assets … 0` — including the cross-check of the "Live functions" · "Asset exclusions" · "Field components" · "Shared components" tables) · the composite PNG handed once to `orangekit-reviewer` (design lens), Important and above fixed, then compared again · a build that succeeds without the input bundle · the `/completion-review` result (the FR cross-check table · review records · document cross-check — Step 4.5 of that skill is canonical)
 - [ ] re-run the full verification (in an empty environment) · [ ] full screen-map comparison with `/design-conformance` — fix the screens that are out of line · [ ] build without the input bundle · [ ] show plan.md "Check exclusions" to the reviewer · [ ] `/completion-review` — fix the reported unimplemented and unreviewed items and run it again
 ```
 
@@ -126,7 +175,7 @@
 | Blocked by | Name the slices that must be finished before this one starts. If none, write "none" |
 | Read first | Read it **when you start** the slice (not at session start — the closer to the point of writing, the better the rules are kept). If it is empty, the prior-knowledge gate sends the write back once right before the write |
 | Contract | A slice that adds a new endpoint writes five things in its contract row — an idempotency key for side-effect mutations · `limit` + cursor on lists · uniform filter names · every possible 4xx/5xx declared · batch for bulk writes (`.claude/rules/backend-design.md`) |
-| Brief | **The slice block is the subagent brief.** With two or more slices the main session is an orchestrator (routing card P4) — hand each slice's block (read first · contract · reversibility class · completion evidence) to a subagent as it is, and main itself does only contract · integration · verification. Do not write a different brief on the fly |
+| Brief | **The slice block is the subagent brief.** With two or more slices the main session is an orchestrator (routing card P4) — hand the subagent **only the slice id and the path of tasks.md**, and the one who takes it reads the block in its original text. Do not copy or summarize the block (an unverified premise got in where it was copied — 2026-12). Main itself does only contract · integration · verification |
 | Completion evidence | Tick the box **only after the completion-evidence line is filled**. A Costly-or-above slice is finished only when it has a `Review: <reviewer> YYYY-MM-DD` line — without it the end-of-turn gate sends it back as "unreviewed" |
 | Journey tests | The journey tests in the completion evidence follow "The flow seam ends where the user sees the result" in `/test-driven-development` (through to the screen where the result shows · one datum outside the boundary) |
 | Check exclusions | If you drop anything from a lint, accessibility, contrast or render check, write the rule · screen · reason in plan.md "Check exclusions". An exclusion that is not written down does not exist — one run switched off the contrast check itself and let unreadable tab text pass. Dropping one element with a reason is fine, but **dropping the "whole screen comparison" because of the environment (no browser · network) is not** — install the tool, and if that fails leave it open and report it as "blocked" |

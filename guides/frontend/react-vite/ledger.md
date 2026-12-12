@@ -1,4 +1,4 @@
-<!-- orangekit-pack-ledger: frontend/react-vite v3.36.0 -->
+<!-- orangekit-pack-ledger: frontend/react-vite v3.55.0 -->
 
 # react-vite pack — symbol ledger
 
@@ -75,6 +75,8 @@ no other file.
 
 | symbol | defining file | note |
 | --- | --- | --- |
+| `PhoneField` · `EmailField` · `PasswordField` · `CodeInput` | common-fields.md | Component skeletons for the catalog items phone · email · password · code-input — the project may rename them |
+| `BackHeader` · `Modal` · `TabBar` · `notify` · `useCamera` | common-ui.md | Component skeletons for the catalog items back-header · close · tabbar · toast · camera — the project may rename them |
 | `TaskCard` | PACK.md | the example in the hub's Component Template |
 | `CreateTaskForm` | complete-example.md | used only by the list screen |
 | `login` | auth-and-session.md | self-issued variant only — `login(email, password): Promise<void>`, an `ApiError` on failure |

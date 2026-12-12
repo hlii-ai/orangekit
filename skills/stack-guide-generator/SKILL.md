@@ -275,7 +275,7 @@ Measured: two runs that wrote the bridge as prose had every audit `high` on this
 
 ### Step 3-1: Generation delegation — three layers, parallel by coupling cluster
 
-**Read `assets/generation-delegation.md` and follow it exactly.**
+**Read `assets/generation-delegation.md` and follow it exactly.** For frontend · app guides, also create, for each item in `${CLAUDE_PLUGIN_ROOT}/guides/catalog/INDEX.md`, a **component recipe + scenario test skeleton** (the format of the pack's common-fields · common-ui resources — with the scenario id as the test name). A stack without a pack has no recipe, so it gets redesigned every time.
 
 ## Step 4 · 4-1: Machine verification gate · execution verification — the main session runs them itself
 

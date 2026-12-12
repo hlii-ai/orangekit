@@ -5,7 +5,9 @@ description: Turns a briefly stated development request into an implementable in
 
 # Prompt Enhancer
 
-Turns a user's brief development request into an **enhanced prompt** that carries the project context. The depth of enhancement depends on how many of the four entry conditions (intent · context · impact radius · verification path) are unmet.
+Turns a short request whose what-to-build is settled into an **implementable instruction** by enriching it with measurements of the code, and implements it after the user confirms.
+
+The four entry states of a task and the branching are canonical in `templates/operating-contract.md` — they are not redefined here. If the intent is unclear, this skill does not fill it in but asks the user; if two or more are unmet or the impact radius is unclear, hand it to `orangekit-planner`.
 
 ## Core Workflow
 
@@ -26,31 +28,13 @@ this skill's artifact is one prompt, not a survey report.
 What to look at for each request type is set by `references/enhancement-patterns.md`
 (UI component · API endpoint · state management · bug fix, and so on). Read only that section.
 
-### Step 2: Work out the intent and which conditions are unmet
+### Step 2: Enhance
 
-**Choosing the enhancement type:**
+Attach the structure, existing patterns and conventions measured in Step 1 to the request, and make it one instruction that shows the implementation scope and the success criteria.
+If a similar screen or component already exists, reference it as "with an approach similar to the existing X".
+If there is a design `/brainstorming` approved, make it concrete inside that scope and do not widen the scope.
 
-| Situation | Enhancement type | Step 3 behavior |
-|------|----------|------------|
-| Via the planning pipeline (a service-plan exists) | tech-spec | Step 3: technical spec mapping |
-| Ordinary request — at most one condition unmet | Light | Step 3: light enhancement |
-| Ordinary request — two or more conditions unmet | Deep | Step 3: deep enhancement |
-
-### Step 3: Enhance at the chosen depth
-
-#### Technical spec mapping (tech-spec)
-
-Maps service-planner's functional requirements (FR-xxx) onto the project's code context.
-
-#### Light enhancement (at most one condition unmet)
-
-Enhances it into a clear request statement that carries the project context.
-
-#### Deep enhancement (two or more conditions unmet)
-
-Enhances it with project context + implementation scope + detailed requirements and success criteria.
-
-### Step 4: Confirm with the user
+### Step 3: Confirm with the user
 
 Do not implement until the user confirms — this skill's goal is a clear request to hand to the next Phase, not an implementation, and implementing before confirmation locks in a wrong premise.
 
@@ -60,8 +44,3 @@ Do not implement until the user confirms — this skill's goal is a clear reques
 | --- | --- |
 | `references/enhancement-patterns.md` | **In Step 1 only.** Once the request type is settled, read only that type's section |
 | `references/framework-guides.md` | In Step 1, only when the stack is Next.js/React. **If the project has `frontend-guide` or `backend-guide` skills, those win** (they are generated for the actual stack, so they are more accurate) |
-
-## Tips
-
-- If a similar screen or component already exists, reference it as "with an approach similar to the existing X"
-- If it is unclear how many conditions are unmet, enhance at the deep level

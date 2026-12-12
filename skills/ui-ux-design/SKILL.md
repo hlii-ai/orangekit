@@ -251,6 +251,11 @@ side by side at the same width — **open that PNG yourself** — there is no pi
 No browser means exit 2 — **undecidable, not a pass.** If the verification host is http (a name other than localhost), pass
 `--insecure-origin-ok` — so correct code that uses secure-context-only APIs does not break only in verification.
 
+**Measure with the target platform's runtime** — mobile web is run by the engine the user has, not by desktop Chromium: `--platform ios` (WebKit + iPhone device description — input zoom · bottom bar · safe area) · `android` (Chromium + Pixel) · `desktop` (1280 wide). `auto` decides from the PRD `Target platform:` line or from mobile cues, and when the line declares several platforms ("iOS and Android") the usage test runs once for each declared platform.
+Without webkit the result is "unverified: no webkit + the install command" (not a pass). A **flow**, rather than a screen, is looked at in the browser by `usage-test.sh` (happy path + mistake path · dead-end detection) —
+even when the parts and screens pass, using it from start to end turns up where it gets stuck. **The PRD decides what to test**: `usage-test.sh --scaffold --prd <PRD>` makes a slot for a flow per screen in §3.1 and a slot for a mistake path (`wrong` · `fix`) per input field in §3.4, and the model fills in only the selectors and values.
+If no flow covers an FR or input field of the PRD (an exclusion is `excluded`, with a reason), it is blocked as "not covered". Details · arguments · format: [references/real-env-checks.md](references/real-env-checks.md)
+
 If a design bundle (`dev/docs/design/figma/<slug>/`) exists, also run the bundle-to-code cross-check — colors outside the tokens, undeclared fonts, screens missing from the screen map table:
 
 ```bash
@@ -276,7 +281,7 @@ The items `ui-probe` measures in Step 6 are marked *(measured)* — a person loo
 
 ## Reference documents
 
-The scripts (`search.py` · `ui-probe.sh` · `design-sync.sh`) are **run, not read** — `--help` shows usage.
+The scripts (`search.py` · `ui-probe.sh` · `usage-test.sh` · `design-sync.sh`) are **run, not read** — `--help` shows usage.
 Without `python3`, the searches in Steps 2, 3 and 4 cannot run. In that case tell the user and use `references/quick-reference.md` instead.
 
 - Quick reference: [references/quick-reference.md](references/quick-reference.md) — when you need to skim style, palette, and font candidates without searching
@@ -284,6 +289,7 @@ Without `python3`, the searches in Steps 2, 3 and 4 cannot run. In that case tel
 - Design judgement norms: `.claude/rules/ui-design.md` (auto-loaded when editing UI files) — §6 is the canonical source for the render proof
 - Render probe: [scripts/ui-probe.sh](scripts/ui-probe.sh) (`--help` for usage)
 - Token comparison: [scripts/design-sync.sh](scripts/design-sync.sh) (`--help` for usage)
+- Usage test: [scripts/usage-test.sh](scripts/usage-test.sh) (`--help` for usage)
 - Design output: `dev/docs/design/`
 
 ## Project custom resources
