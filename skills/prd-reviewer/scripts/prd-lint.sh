@@ -281,7 +281,8 @@ _scan() {
           sub(/^[^:]*:/, "", seg); gsub(/[ \t`*]/, "", seg); hasopt = 1
           if (seg != "" && seg != "-" && seg !~ /^<[^>]*>$/) orsn = 1
         }
-        while (match(x, /(카탈로그|catalog)[ \t]*:[ \t]*[a-z0-9-]+([ \t]*,[ \t]*[a-z0-9-]+)*/)) {
+        gsub(/[ \t]*,[ \t]*/, ",", x)   # remove the spaces around commas first — mawk cannot match a `(…)*` repeated group
+        while (match(x, /(카탈로그|catalog)[ \t]*:[ \t]*[a-z0-9-]+(,[a-z0-9-]+)*/)) {
           seg = substr(x, RSTART, RLENGTH); x = substr(x, RSTART + RLENGTH); ntag++
           sub(/^[^:]*:[ \t]*/, "", seg); gsub(/[ \t]/, "", seg); cm = split(seg, CI, ",")
           for (i = 1; i <= cm; i++) if (CATN > 0 && !(CI[i] in CATOK))
@@ -654,6 +655,8 @@ run_self_test() {
   # L7 — catalog marking
   f="$tmp/l7a.md"; _fx_ko | sed 's/ · 카탈로그 없음: 예시 픽스처 |/ · 카탈로그: phone |/;s#| 공지 보기 | Must | 보인다 |#| 공지 보기 | Must | 12:34 와 /login 에서 보인다 |#' > "$f"; expect "L7 existing catalog id + screens exist in the PRD" pass "" "$f"
   f="$tmp/l7b.md"; _fx_ko | sed 's/ · 카탈로그 없음: 예시 픽스처 |/ · 카탈로그: nope |/;s#| 공지 보기 | Must | 보인다 |#| 공지 보기 | Must | 12:34 와 /login 에서 보인다 |#' > "$f"; expect "L7 nonexistent catalog id" fail "Catalog item does not exist (L7) — \`Catalog: nope\`" "$f"
+  f="$tmp/l7d.md"; _fx_ko | sed 's/ · 카탈로그 없음: 예시 픽스처 |/ · 카탈로그 : phone ,email,  code-input |/;s#| 공지 보기 | Must | 보인다 |#| 공지 보기 | Must | 12:34 와 /login 에서 보인다 |#' > "$f"; expect "L7 all three ids mixed with spaces around the commas exist" pass "" "$f"
+  f="$tmp/l7e.md"; _fx_ko | sed 's/ · 카탈로그 없음: 예시 픽스처 |/ · 카탈로그 : phone ,email,  nope3 |/;s#| 공지 보기 | Must | 보인다 |#| 공지 보기 | Must | 12:34 와 /login 에서 보인다 |#' > "$f"; expect "L7 a missing third id is read to the end and caught (no cut-off under mawk)" fail "Catalog item does not exist (L7) — \`Catalog: nope3\`" "$f"
   f="$tmp/l7c.md"; _fx_ko | sed 's/ · 카탈로그 없음: 예시 픽스처 |/ · 카탈로그: phone |/' > "$f"; expect "L7 screens appear nowhere in the PRD (element the product does not have)" fail "appear nowhere in the PRD (L7)" "$f"
   # L7b — catalog marking missing (the cues are read from the `Keywords` cell of INDEX.md)
   f="$tmp/l7b1.md"; _fx_ko | sed 's/ · 카탈로그 없음: 예시 픽스처//' > "$f";                        expect "L7b phone field with neither tag nor exception" fail "Catalog marking missing (L7b) — F-phone is a candidate for catalog \`phone\`" "$f"

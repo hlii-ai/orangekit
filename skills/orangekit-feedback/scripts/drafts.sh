@@ -146,13 +146,13 @@ self_test() {
     printf '## [category: interaction-default]\n- Correction: no line\n\n'
     printf '## [category: validation]\n- Element type: email\n\n'
   } > "$ls"
-  for loc in C C.UTF-8 en_US.UTF-8; do
+  for loc in C C.UTF-8 $(locale -a 2>/dev/null | grep -i -m1 'utf-\?8' | grep -vix 'C.UTF-8'); do   # a UTF-8 locale this machine has (with none, only C and C.UTF-8)
     o2=$(LC_ALL=$loc ORANGEKIT_CATALOG_INDEX="$cat" bash "$0" classify "$ls" 2>&1 | tr '\n\t' ';,')
     chk "$([ "$o2" = 'id,phone;id,phone;new,new: amount input;unknown,phone-number-typo;none,;' ] && echo 0 || echo 1)" "classify under LC_ALL=$loc: alias→id · new: · typo→unknown · no line→none (got $o2)"
   done
   out=$(ORANGEKIT_CATALOG_INDEX="$cat" run lessons-draft "$ls"); n=$(ls "$t/state dir/feedback-drafts"/*.md 2>/dev/null | wc -l | tr -d ' ')
   chk "$([ "$n" = 3 ] && echo 0 || echo 1)" "drafts only for id/new lessons, none for unknown or no type line (got $n)"
-  chk "$(cat "$t/state dir/feedback-drafts"/*.md | grep -q 'SECRET' && echo 1 || echo 0)" "the Situation line and the title are not copied into a draft"
+  chk "$(grep -q 'SECRET' "$t/state dir/feedback-drafts"/*.md && echo 1 || echo 0)" "the Situation line and the title are not copied into a draft"
   chk "$(grep -q '^Proposed default:$' "$t/state dir/feedback-drafts"/*.md && grep -q '^Proposed exploration item:$' "$t/state dir/feedback-drafts"/*.md && grep -q 'paste failed' "$t/state dir/feedback-drafts"/*.md && echo 0 || echo 1)" "draft carries the Correction/Lesson lines and the empty proposal slots"
   ORANGEKIT_CATALOG_INDEX="$cat" run lessons-draft "$ls" > "$t/again.txt"
   chk "$([ ! -s "$t/again.txt" ] && [ "$(ls "$t/state dir/feedback-drafts"/*.md | wc -l | tr -d ' ')" = 3 ] && echo 0 || echo 1)" "a second run drafts nothing and prints nothing"

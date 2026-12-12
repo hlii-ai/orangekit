@@ -41,20 +41,11 @@ jobs:
           crlf=$(git ls-files '*.sh' | while IFS= read -r f; do [ "$(tr -dc '\r' < "$f" | wc -c)" -gt 0 ] && echo "$f"; done || true)
           [ -z "$crlf" ] || { echo "CRLF in: $crlf"; exit 1; }
 
-      - name: doctor --default
-        if: ${{ !cancelled() }}   # keep going after a failure so every OS reports every step
-        run: bash scripts/doctor.sh --default
-      - name: doctor --self-test
-        if: ${{ !cancelled() }}   # keep going after a failure so every OS reports every step
-        run: bash scripts/doctor.sh --self-test
-      - name: doctor --consumer
-        if: ${{ !cancelled() }}   # keep going after a failure so every OS reports every step
-        run: bash scripts/doctor.sh --consumer
-      - name: skill-lint
-        if: ${{ !cancelled() }}   # keep going after a failure so every OS reports every step
-        run: |
-          bash skills/skill-enhancer/scripts/skill-lint.sh --self-test
-          bash skills/skill-enhancer/scripts/skill-lint.sh skills/*/ marketing/skills/*/ harness/skills/*/
+      - name: npm run test:host
+        if: ${{ !cancelled() }}   # the same chain as `npm test` (which adds the Linux container lane locally) — CI cannot drift from it
+        env:
+          npm_config_script_shell: bash   # Windows: npm runs scripts in cmd.exe, which would not expand the skills/*/ globs
+        run: npm run test:host
       - name: orangekit-update --self-test
         if: ${{ !cancelled() }}   # keep going after a failure so every OS reports every step
         run: bash skills/orangekit-update/scripts/orangekit-update.sh --self-test
@@ -73,9 +64,6 @@ jobs:
       - name: pack-refresh --self-test
         if: ${{ !cancelled() }}   # keep going after a failure so every OS reports every step
         run: bash harness/skills/pack-refresh/scripts/pack-refresh.sh --self-test
-      - name: routing-eval --self-test
-        if: ${{ !cancelled() }}   # keep going after a failure so every OS reports every step
-        run: bash harness/skills/harness-evaluation/scripts/routing-eval.sh --self-test
 
       # Windows only: scripts/fixtures/session-warmup.py proves the SessionStart warm-up lifecycle on POSIX and skips under native
       # Windows Python. This is its Git Bash half: the hook returns while the worker runs, and the worker's 20 s group kill

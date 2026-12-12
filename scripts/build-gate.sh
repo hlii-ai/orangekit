@@ -122,7 +122,7 @@ fi
 # dart is the Flutter app axis — leave it out and a session that only edited .dart passes with no verification
 [ -z "$CHANGED" ] && { _gate_note "not judged: no changed files"; exit 0; }   # = SRC_CHANGED empty below, without its three greps
 SRC_CHANGED=$(grep <<<"$CHANGED" -E '\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|dart|rb|php|vue|svelte)$' \
-  | grep -vE '\.(config|test|spec)\.' | grep -vE '^\s*$' || true)
+  | grep -vE '\.(config|test|spec)\.' | grep -vE '(^|/)dev/docs/|^\s*$' || true)   # design / doc helper scripts under dev/docs are not product source
 
 # PRD documents are judged too. While only source counted, a design-only session was outside the gate altogether — a PRD review raised
 # serious findings, none was applied, and this gate let it through as "no changed source" (2026-12).
@@ -146,7 +146,11 @@ WORK_CHANGED=$(printf '%s\n%s\n' "$SRC_CHANGED" "$PRD_CHANGED" | grep -v '^$' ||
 # cwd a relative target matches as a path suffix — an unclear case counts as this session's, so a real edit is never missed.
 # Known limit: a generator that changes files without naming them in the command is not counted.
 # A transcript that cannot be read is undecidable — do not block (the three-state rule below).
-{ [ -n "$TRANSCRIPT" ] && [ -r "$TRANSCRIPT" ] && command -v jq >/dev/null 2>&1; } || exit 0
+if ! { [ -n "$TRANSCRIPT" ] && [ -r "$TRANSCRIPT" ] && command -v jq >/dev/null 2>&1; }; then
+  _gate_note "not judged: transcript unreadable or jq missing"
+  orangekit_emit_notice "Stop" "Unverified: source / PRD files changed, but the transcript could not tell whether this session changed them (the transcript is unreadable or jq is missing) — the verification and plan gates were not evaluated. Not blocking — check it yourself." 2>/dev/null || true
+  exit 0
+fi
 
 # The three transcript passes below (files touched · verification commands · render traces) read **one** shared index
 # (common.sh orangekit_transcript_index): it carries each pass's own jq program verbatim and is cached per session, so only
@@ -506,6 +510,11 @@ _verify_cmd_ran() {   # is there a V line that actually ran ${VERIFY_CMD}? — i
   [ -n "$VERIFY_CMD" ] || return 1
   r=$(ORANGEKIT_VERIFY_CMD="$VERIFY_CMD" awk '
     function squash(s) { gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $/, "", s); return s }
+    # if a piece is `cd <path>`, it is the same when the end of the path actually moved to matches (cd with an absolute path is the same directory)
+    function has_cd(s, d,   k, tok, w2) {
+      while ((k = index(s, "cd ")) > 0) { s = substr(s, k + 3); split(s, w2, " "); tok = w2[1]; gsub(/[()"\047;&|]/, "", tok)
+        if (tok == d || (length(tok) > length(d) && substr(tok, length(tok) - length(d)) == "/" d)) return 1 }
+      return 0 }
     BEGIN { want = squash(ENVIRON["ORANGEKIT_VERIFY_CMD"]); if (want == "") exit 1
       m = split(want, raw, /&&|;/); k = 0
       for (i = 1; i <= m; i++) { q = squash(raw[i]); if (q != "") part[++k] = q }
@@ -516,7 +525,9 @@ _verify_cmd_ran() {   # is there a V line that actually ran ${VERIFY_CMD}? — i
       t = s; sub(/^([A-Za-z_][A-Za-z0-9_]*=[^ ]* )*/, "", t); sub(/^(time|env|nice|sudo|command) /, "", t)
       split(t, w, " "); c = w[1]; sub(/.*\//, "", c)
       if (c ~ /^(echo|printf|grep|cat)$/) next      # mentioning the string is not running it
-      for (i = 1; i <= k; i++) if (index(s, part[i]) > 0) {
+      # right **after** the piece (before the next `;` · background `&` — `&&` chains · redirections `2>&1` · `&>` · a closing `)` are skipped: `a && b || true` also masks the failure of a) a line that masks failure with `|| true` · `; true` is not evidence —
+      # an earlier cleanup (`pkill x || true; npm test`) or a later other command (`npm test; kill %1 || true`) does not mask that piece
+      for (i = 1; i <= k; i++) if (((p = index(s, part[i])) > 0 && substr(s, p + length(part[i])) !~ /^([^;&]|&&|>&[0-9]|&>)*(\|\||;) ?(true|:)( |;|\)|$)/) || (part[i] ~ /^cd / && has_cd(s, substr(part[i], 4)))) {
         if (ts != "" && ts > last[i]) last[i] = ts
         seen[i] = 1 } }
     END { for (i = 1; i <= k; i++) if (!seen[i]) exit 0
@@ -554,13 +565,17 @@ _last_edit_ts() {   # $1 target file list (newline-separated) — if absent, eve
           if (pre !~ /[A-Za-z0-9_.-]/ && post !~ /[A-Za-z0-9_.-]/) return 1
           k2 = index(substr(s, k + 1), p); k = (k2 > 0) ? k + k2 : 0 } }
       return 0 }
+    # a redirection is a write only when its **target** is a changed file — `2>/dev/null` · `=>` · `> /tmp/x` · `2>&1` are not edits
+    function redir_hits(s,   t) {
+      while (match(s, /[^<>=]>>?[ \t]*[^ \t&|;<>]+/)) { t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); sub(/^[^>]*>>?[ \t]*/, "", t); if (mentions(t)) return 1 }
+      return 0 }
     BEGIN { n = split(ENVIRON["ORANGEKIT_SRC_LIST"], w, "\n"); for (i = 1; i <= n; i++) { b[i] = w[i]; sub(/.*\//, "", b[i]) } }
     substr($0, 1, 2) == "Z\t" { ts = substr($0, 3); next }
     substr($0, 1, 2) != "T\t" { next }
     { l = substr($0, 3) }
     l ~ /^E\t/ { if (is_src(substr(l, 3))) { if (ts == "") miss = 1; else if (ts > last) last = ts } ; next }
     l ~ /^B\t/ { c = l; sub(/^B\t[^\t]*\t/, "", c); gsub(/\037/, " ", c)
-      if (c ~ /(^|[ \t;&|(])(sed|gsed)[ \t]+-[A-Za-z]*i|(^|[ \t;&|(])tee[ \t]|[^<>]>>?[ \t]*[^ \t&|;]|(^|[ \t;&|(])(cp|mv|install)[ \t]/ && mentions(c)) {
+      if ((c ~ /(^|[ \t;&|(])(sed|gsed)[ \t]+-[A-Za-z]*i|(^|[ \t;&|(])tee[ \t]|(^|[ \t;&|(])(cp|mv|install)[ \t]/ && mentions(c)) || redir_hits(c)) {
         if (ts == "") miss = 1; else if (ts > last) last = ts } }
     END { if (miss) print "?"; else print last }' "$ORANGEKIT_TI"
 }
@@ -605,6 +620,8 @@ _missing_tables() {   # stdout: "FR" · "SCREEN" lines — tables that should ex
 }
 # An FR id is either `FR-101` or carries module prefixes (`FR-AUTH-001`) — a large modular PRD restarts the numbering per module. While prefixes were not read, a 506-row
 # mapping table was blocked as "no table"; dropping the prefix and comparing numbers alone would make FR-AUTH-001 and FR-PAY-001 the same id.
+# takes one file per line and runs `"$@" <file>` — `xargs -I{}` on BSD fails silently (no stderr) when the substituted result exceeds 255 bytes, and the gate read empty input and passed
+_each() { local _f; while IFS= read -r _f; do [ -f "$_f" ] || continue; "$@" "$_f" || true; done; return 0; }
 _FR_ID_AWK='function fr_num(x) { sub(/^.*[^0-9]/, "", x); return x + 0 }
     function fr_mod(x) { sub(/^FR[-_ ]?/, "", x); if (x !~ /^[A-Z]/) return ""; sub(/[0-9]+$/, "", x); gsub(/_/, "-", x); return x }'
 _fr_unmapped() {   # stdout: one unresolved FR id per line, last line "BLANK <number of rows with a blank cell>"
@@ -620,12 +637,12 @@ _fr_unmapped() {   # stdout: one unresolved FR id per line, last line "BLANK <nu
   [ -n "$pfiles" ] || pfiles=$(find "$ORANGEKIT_ROOT/dev/docs/prd" "$ORANGEKIT_ROOT/docs/prd" -name '*.md' 2>/dev/null | grep -vE '(^|/)input-text/' || true)
   [ -n "$pfiles" ] || return 0
   local defined mentioned
-  defined=$(printf '%s\n' "$pfiles" | xargs -I{} awk '
+  defined=$(printf '%s\n' "$pfiles" | _each awk '
     '"$_FR_ID_AWK"'
-    match($0, /^\|[[:space:]]*\**FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+\**[[:space:]]*\|/) || match($0, /^#{1,6}[[:space:]]+\**FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+/) {
-      s = substr($0, RSTART, RLENGTH); match(s, /FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+/); s = substr(s, RSTART, RLENGTH); print "FR-" fr_mod(s) fr_num(s) }' {} 2>/dev/null | sort -u)
+    match($0, /^\|[[:space:]]*\**FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+\**[[:space:]]*\|/) || match($0, /^#+[[:space:]]+\**FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+/) {
+      s = substr($0, RSTART, RLENGTH); match(s, /FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+/); s = substr(s, RSTART, RLENGTH); print "FR-" fr_mod(s) fr_num(s) }' 2>/dev/null | sort -u)
   [ -n "$defined" ] || return 0
-  mentioned=$(grep <<<"$tfiles"$'\n'"$(ls "$ORANGEKIT_ROOT"/dev/archive/*/tasks.md 2>/dev/null || true)" -v '^$' | xargs -I{} awk '
+  mentioned=$(grep <<<"$tfiles"$'\n'"$(ls "$ORANGEKIT_ROOT"/dev/archive/*/tasks.md 2>/dev/null || true)" -v '^$' | _each awk '
     '"$_FR_ID_AWK"'
     # read one id, then its abbreviations (`·002` · `, 003` · `~010`) piece by piece — folded into one regex, mawk (the Debian default) fails to match
     { s = $0
@@ -636,12 +653,12 @@ _fr_unmapped() {   # stdout: one unresolved FR id per line, last line "BLANK <nu
           if (index(tok, "~") && bb >= a && bb - a <= 500) for (j = a + 1; j <= bb; j++) print "FR-" mod j
           else print "FR-" mod bb
           a = bb
-        } } }' {} 2>/dev/null | sort -u)
+        } } }' 2>/dev/null | sort -u)
   comm -23 <(printf '%s\n' "$defined") <(printf '%s\n' "$mentioned")
-  printf 'BLANK %s\n' "$(printf '%s\n' "$tfiles" | xargs -I{} awk -F'|' '
+  printf 'BLANK %s\n' "$(printf '%s\n' "$tfiles" | _each awk -F'|' '
     /^\|[[:space:]]*\**FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+/ { sub(/^\|/, ""); sub(/\|[[:space:]]*$/, ""); n = split($0, c, "|")
       for (i = 2; i <= n; i++) { v = c[i]; gsub(/[[:space:]]/, "", v); if (v == "") { blank++; break } } }
-    END { print blank + 0 }' {} 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
+    END { print blank + 0 }' 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
 }
 # PRD file list — the prd paths plan.md · tasks.md point at, else all of dev/docs/prd · docs/prd (the same reading as _fr_unmapped)
 _prd_files() {
@@ -663,20 +680,20 @@ _fx_unmapped() {
   local tfiles pfiles defined mentioned
   tfiles=$(ls "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true); [ -n "$tfiles" ] || return 0
   pfiles=$(_prd_files); [ -n "$pfiles" ] || return 0
-  defined=$(printf '%s\n' "$pfiles" | xargs -I{} awk '
+  defined=$(printf '%s\n' "$pfiles" | _each awk '
     /^#+[[:space:]]/ { match($0, /^#+/); lv = RLENGTH
       if ($0 ~ /^#+[[:space:]]+\**3\.4([[:space:]]|$)/) { in34 = 1; l34 = lv } else if (in34 && lv <= l34) in34 = 0
       next }
     in34 && /^\|/ { c = $0; sub(/^\|[[:space:]]*[*`]*/, "", c); sub(/[*`[:space:]]*\|.*$/, "", c)
-      if (c ~ /^F-[a-z0-9]+(-[a-z0-9]+)*$/ || c ~ /^R-[0-9]+$/) print c }' {} 2>/dev/null | sort -u)
+      if (c ~ /^F-[a-z0-9]+(-[a-z0-9]+)*$/ || c ~ /^R-[0-9]+$/) print c }' 2>/dev/null | sort -u)
   [ -n "$defined" ] || return 0
-  mentioned=$(grep <<<"$tfiles"$'\n'"$(ls "$ORANGEKIT_ROOT"/dev/archive/*/tasks.md 2>/dev/null || true)" -v '^$' | xargs cat 2>/dev/null \
+  mentioned=$(grep <<<"$tfiles"$'\n'"$(ls "$ORANGEKIT_ROOT"/dev/archive/*/tasks.md 2>/dev/null || true)" -v '^$' | _each cat 2>/dev/null \
     | grep -oE '(^|[^A-Za-z0-9-])(F-[a-z0-9]+(-[a-z0-9]+)*|R-[0-9]+)' | sed -E 's/^[^FR]//' | sort -u || true)
   comm -23 <(printf '%s\n' "$defined") <(printf '%s\n' "$mentioned")
-  printf 'BLANK %s\n' "$(printf '%s\n' "$tfiles" | xargs -I{} awk -F'|' '
+  printf 'BLANK %s\n' "$(printf '%s\n' "$tfiles" | _each awk -F'|' '
     /^\|[[:space:]]*[*`]*(F-[a-z0-9]+(-[a-z0-9]+)*|R-[0-9]+)[*`]*[[:space:]]*\|/ { sub(/^\|/, ""); sub(/\|[[:space:]]*$/, ""); n = split($0, c, "|")
       for (i = 2; i <= n; i++) { v = c[i]; gsub(/[[:space:]]/, "", v); if (v == "") { blank++; break } } }
-    END { print blank + 0 }' {} 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
+    END { print blank + 0 }' 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')"
 }
 # 3.55.0 (E2) — an acceptance-criteria **item** inside an FR (the `1) 2) 3)` numbered items in the "Acceptance criteria" cell of a PRD FR row) must also have, in tasks.md, the test that proves it.
 # Item id = `FR-<n>/<k>`. Only FRs with two or more numbered items are covered (`1)` is present and at least one other number). An old form with no section 3.4 in the PRD is not judged.
@@ -706,7 +723,7 @@ _fi_unmapped() {
   done <<<"$pfiles"
   defined=$({ grep <<<"$defined" -v '^$' || true; } | sort -u)
   [ -n "$defined" ] || return 0
-  mentioned=$(grep <<<"$tfiles"$'\n'"$(ls "$ORANGEKIT_ROOT"/dev/archive/*/tasks.md 2>/dev/null || true)" -v '^$' | xargs -I{} awk '
+  mentioned=$(grep <<<"$tfiles"$'\n'"$(ls "$ORANGEKIT_ROOT"/dev/archive/*/tasks.md 2>/dev/null || true)" -v '^$' | _each awk '
     '"$_FR_ID_AWK"'
     # read every `FR-n/k(,m)*` token out of one string — including numbers chained after the number with `,` or `·` (mawk cannot match it as a single regex)
     function emit(s,   tok, mod, a, r) {
@@ -719,7 +736,7 @@ _fi_unmapped() {
       for (i = 3; i < n; i++) { v = c[i]; gsub(/[[:space:]]/, "", v); if (v == "") ok = 0 }
       if (n < 4) ok = 0
       if (ok) { f = c[2]; gsub(/[`*]/, "", f); emit(f) } }
-    { i = index(tolower($0), "excluded:"); if (i == 0) i = index($0, "제외:"); if (i > 0) emit(substr($0, i)) }' {} 2>/dev/null | sort -u)
+    { i = index(tolower($0), "excluded:"); if (i == 0) i = index($0, "제외:"); if (i > 0) emit(substr($0, i)) }' 2>/dev/null | sort -u)
   comm -23 <(printf '%s\n' "$defined") <(printf '%s\n' "$mentioned")
   return 0
 }
@@ -729,13 +746,13 @@ _stack_pin_check() {
   command -v jq >/dev/null 2>&1 || return 0
   local pfiles pins pkgs t pin f spec pk sk
   pfiles=$(_prd_files); [ -n "$pfiles" ] || return 0
-  pins=$(printf '%s\n' "$pfiles" | xargs -I{} awk '
+  pins=$(printf '%s\n' "$pfiles" | _each awk '
     /^#+[[:space:]]/ { match($0, /^#+/); lv = RLENGTH
       if ($0 ~ /^#+[[:space:]]+(스택 고정|Stack pins)/) { ins = 1; ls = lv } else if (ins && lv <= ls) ins = 0
       next }
     ins && /^\|/ { n = split($0, c, "|"); t = c[2]; p = c[3]; gsub(/[`*[:space:]]/, "", t); gsub(/[`*[:space:]]/, "", p)
       if (t == "" || t ~ /^-+$/ || t ~ /^(대상|Target)$/ || p == "") next
-      print t "\t" p }' {} 2>/dev/null | sort -u)
+      print t "\t" p }' 2>/dev/null | sort -u)
   [ -n "$pins" ] || return 0
   pkgs=$({ find "$ORANGEKIT_ROOT" \( -name node_modules -o -name dist -o -name build -o -name .git -o -name .next -o -name out -o -name coverage -o -path "$ORANGEKIT_ROOT/.claude" \) -prune -o -name package.json -type f -print 2>/dev/null || true; } | head -100)
   # "major", or "0.minor" for 0.x — an empty string when the digits cannot be read
@@ -792,10 +809,10 @@ _screen_stale_since() {
 # Exemptions (dead-end screen exemption · screen exploration off · PRD exclusion) do not block but **show the count** — when the count is large it is the place to read the reasons.
 _prd_has_screens() {   # does the PRD section 3.1 table have a data row (the first cell shaped like an ID)?
   local pf; pf=$(_prd_files); [ -n "$pf" ] || return 1
-  local y; y=$(printf '%s\n' "$pf" | xargs -I{} awk '
+  local y; y=$(printf '%s\n' "$pf" | _each awk '
     /^#+[[:space:]]+3\.1([[:space:].]|$)/ { s = 1; next }
     /^#+[[:space:]]/ { s = 0 }
-    s && /^\|/ { n = split($0, c, "|"); t = c[2]; gsub(/[`*[:space:]]/, "", t); if (t ~ /^[A-Za-z]+[-_][A-Za-z0-9._-]*$/ && t !~ /^(ID|id)$/) { print "Y"; exit } }' {} 2>/dev/null || true)
+    s && /^\|/ { n = split($0, c, "|"); t = c[2]; gsub(/[`*[:space:]]/, "", t); if (t ~ /^[A-Za-z]+[-_][A-Za-z0-9._-]*$/ && t !~ /^(ID|id)$/) { print "Y"; exit } }' 2>/dev/null || true)
   [ -n "$y" ]
 }
 _decl_platforms() {   # every platform the PRD declared (ios · android · desktop) — the same rule as ui-probe.sh (canonical). When it cannot be read, desktop (= does not distinguish platforms)
@@ -808,7 +825,7 @@ _decl_platforms() {   # every platform the PRD declared (ios · android · deskt
 }
 # No stdout · globals: _UG_WEB (blocking items) · _UG_ZERO (flow ids for the 0/0 notice) · _UG_NOTE (the exemption-count line — attached to the notice · block text)
 _usage_gate() {
-  _UG_WEB=""; _UG_ZERO=""; _UG_NOTE=""
+  _UG_WEB=""; _UG_ZERO=""; _UG_NOTE=""; _UG_UNV=""
   command -v jq >/dev/null 2>&1 || return 0
   [ -n "$({ find "$ORANGEKIT_ROOT/dev/active" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true; } | head -1)" ] || return 0
   local ui_changed=0 sd ulog f h ids id tsv="" plats pl lat lbl ts res dead mist rt memo hs wv so unc ex min_ts="" w_n=0 s_n=0 e_n=0 any
@@ -836,8 +853,10 @@ _usage_gate() {
       # the latest line of (flow, platform) **with the same hash as the current flow file** (on equal times, the later line). If none: NONE · WRONGPLAT <platforms that exist> · STALE
       lat=$(awk -F'|' -v k="$id" -v p="$pl" -v h="$h" '
         NF >= 9 && $2 == k { anyid = 1; split($8, a, ":")
-          if (p == "any" || a[1] == p) { anyp = 1; if ($10 == h && $1 >= t) { t = $1; l = $0 } } else other = other " " a[1] }
-        END { if (l != "") print l; else if (anyp) print "STALE"; else if (anyid) print "WRONGPLAT" other; else print "NONE" }' "$ulog" 2>/dev/null || true)
+          # an unverified (undecidable) line does not cover a real test line (fail included) of the same hash — a fail must not clear because the tool went away
+          if ($3 == "unverified") { anyp = 1; if ($10 == h && $1 >= tu) { tu = $1; u = $0 } }
+          else if (p == "any" || a[1] == p) { anyp = 1; if ($10 == h && $1 >= t) { t = $1; l = $0 } } else other = other " " a[1] }
+        END { if (l != "") print l; else if (u != "") print u; else if (anyp) print "STALE"; else if (anyid) print "WRONGPLAT" other; else print "NONE" }' "$ulog" 2>/dev/null || true)
       [ -n "$lat" ] || lat=NONE
       case "$lat" in
         NONE) _UG_WEB="${_UG_WEB}  - ${lbl}: no usage-test line (not tested)"$'\n'; continue ;;
@@ -845,6 +864,8 @@ _usage_gate() {
         STALE) _UG_WEB="${_UG_WEB}  - ${lbl}: not run again after the flow file changed (the line's hash differs from the current flow file — stale evidence)"$'\n'; continue ;;
       esac
       IFS='|' read -r ts _ res _ dead mist rt _ memo hs wv so unc ex <<<"$lat"
+      # a line that could not be tested for lack of a tool (usage-test.sh undecidable) — not blocked, but **made visible**. It is not counted as a pass (nor in min_ts · the exemption tally)
+      if [ "$res" = unverified ]; then _UG_UNV="${_UG_UNV}${lbl}(${memo}) "; continue; fi
       if [ -z "$min_ts" ] || [[ "$ts" < "$min_ts" ]]; then min_ts="$ts"; fi
       w_n=$((w_n + $(orangekit_num "${wv:-0}"))); s_n=$((s_n + $(orangekit_num "${so:-0}"))); e_n=$((e_n + $(orangekit_num "${ex:-0}")))
       # ── B2 the latest line is fail · not covered
@@ -978,7 +999,7 @@ _norevpath() {   # stdout: "NOREVPATH n" · "REVPATH <path>" (at most 5)
   else
     # if any reviewer line is not in the time format it is undecidable · if there is even one line since this session started, pass
     # awk exit code: 1 = no reviewer call in this session (proceed to judgement) · anything else (0 = pass · undecidable, 2 = awk error) passes
-    awk -F'|' -v s="$st" '$2 ~ /^agent:.*reviewer$/ { if ($1 !~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/) bad = 1; else if ($1 >= s) ok = 1 } END { exit (ok || bad) ? 0 : 1 }' "$sl" 2>/dev/null
+    awk -F'|' -v s="$st" '$2 ~ /^agent:.*reviewer$/ { if ($1 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/) bad = 1; else if ($1 >= s) ok = 1 } END { exit (ok || bad) ? 0 : 1 }' "$sl" 2>/dev/null
     [ "$?" -eq 1 ] || return 0
   fi
   cp=$(printf '%s\n' "$CHANGED" | _costly_paths); [ -n "$cp" ] || return 0
@@ -1020,7 +1041,7 @@ _plan_open() {   # stdout: "BOX n" · "SCREEN n" · "SLICE <title>" (a slice wit
   # Evidence of a review call — is there an `agent:…reviewer` line in skilluse.log? If the file itself is missing, nothing is judged (undecidable != block)
   local _sl; _sl="$(orangekit_state_dir)/skilluse.log"
   if [ -f "$_sl" ] && ! grep -qE '\|agent:[^|]*reviewer$' "$_sl" 2>/dev/null; then _noagent=1; fi
-  _ao=$(printf '%s\n' "$tfiles" | xargs -I{} cat {} 2>/dev/null | ORANGEKIT_CONF_EV="$_ev" ORANGEKIT_ASSET_STATE="$_as" ORANGEKIT_NO_REVIEWER_AGENT="$_noagent" awk '
+  _ao=$(printf '%s\n' "$tfiles" | _each cat 2>/dev/null | ORANGEKIT_CONF_EV="$_ev" ORANGEKIT_ASSET_STATE="$_as" ORANGEKIT_NO_REVIEWER_AGENT="$_noagent" awk '
     BEGIN { k = split(ENVIRON["ORANGEKIT_CONF_EV"], e, "\n"); for (i = 1; i <= k; i++) if (e[i] != "") { split(e[i], kv, "\t"); ev[kv[1]] = kv[2] } }
     function flush_slice(   j) {   # a finished slice (has checks, none unchecked) of Costly or higher with no dated review record is unreviewed
       # G2 — emit the path-like tokens from the "Completion evidence" line of a finished slice (the shell checks whether they exist). With no such token nothing is judged
@@ -1258,13 +1279,14 @@ _stack_undec_notice() {
 # Blocking would make people put in a flow with an empty definition on purpose · once per session
 _usage_zero_notice() {
   local stamp msg=""
-  [ -n "${_UG_ZERO:-}" ] || [ -n "${_UG_NOTE:-}" ] || return 0
+  [ -n "${_UG_ZERO:-}" ] || [ -n "${_UG_NOTE:-}" ] || [ -n "${_UG_UNV:-}" ] || return 0
   stamp="$(orangekit_state_dir)/usagezero-notice.${SESSION_ID:-nosession}.stamp"
   [ -f "$stamp" ] && return 0
   find "$(orangekit_state_dir)" -maxdepth 1 -name 'usagezero-notice.*.stamp' ! -name "$(basename "$stamp")" -delete 2>/dev/null || true
   : > "$stamp" 2>/dev/null || true
   [ -z "${_UG_ZERO:-}" ] || msg=$(printf 'The usage test passed, but there is a **flow with no mistake path at all** (mistake paths 0/0): %s\n\nOnly the normal path was tested — put mistake paths such as a wrong value · going back · pressing twice into the flow (derived from the behavior-contract "interaction quality criteria" · the common-feature catalog). This does not block.' "$_UG_ZERO")
   [ -z "${_UG_NOTE:-}" ] || msg="${msg:+$msg"$'\n\n'"}$_UG_NOTE"
+  [ -z "${_UG_UNV:-}" ] || msg="${msg:+$msg"$'\n\n'"}Unverified: the usage test could not be run in this environment — $_UG_UNV"$'\n'"The usage test has NOT passed. Run \`usage-test.sh\` in an environment where a browser is available, or hand the test to the user. Not blocking."
   orangekit_emit_notice "Stop" "$msg" 2>/dev/null || true
   return 0
 }

@@ -75,7 +75,7 @@ PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && p
 PROJECT_ROOT="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 G="$PLUGIN_ROOT/guides"
 
-STALE_TSV="$(mktemp)"; VGAP_TSV="$(mktemp)"; trap 'rm -f "$STALE_TSV" "$VGAP_TSV"' EXIT
+STALE_TSV="$(mktemp)"; VGAP_TSV="$(mktemp)"; trap 'rm -f "$STALE_TSV" "$VGAP_TSV" "$STALE_TSV.card"' EXIT
 FE=""; BE=""; SEAM=""; DRY=0; FORCE=0; SAVE_SEAM=""; NO_CACHE=0; CHECK_FRESH=1
 GATE=0; NOTES=""; AXIS_STATE=""; FE_STATE=skip; BE_STATE=skip; SELFTEST=0
 APP=""; APP_STATE=skip; RULES_ONLY=0
@@ -346,7 +346,32 @@ put_rules_card() { # $1=axis $2=pack $3=pack directory
   [ -f "$3/RULES.md" ] || return 0
   printf '  [%s-guide]  core card → .claude/rules/stack-%s-%s.md\n' "$1" "$1" "$2"
   [ "$DRY" -eq 0 ] && mkdir -p "$PROJECT_ROOT/.claude/rules"
-  put "$3/RULES.md" "$PROJECT_ROOT/.claude/rules/stack-$1-$2.md"
+  # If the axis has a directory (config techStack.<axis>.sourceDir), narrow the generic source paths (src·app·apps·lib·services) to that
+  # directory — if not narrowed, all three cards cover apps/** and a single line of SQL raises three stack cards together (measured in run10)
+  local src="$3/RULES.md" dir=""
+  if [ -f "$PROJECT_ROOT/orangekit.config.json" ] && command -v jq >/dev/null 2>&1; then   # a broken config · an axis that is not an object = not narrowed
+    dir=$(jq -r --arg a "$1" '(.techStack[$a]? | objects | .sourceDir) // empty | strings' "$PROJECT_ROOT/orangekit.config.json" 2>/dev/null) || dir=""
+  fi
+  dir="${dir%/}"
+  if [ -n "$dir" ] && [ "$dir" != "." ]; then
+    src="$STALE_TSV.card"
+    awk -v d="$dir" '
+      NR == 1 && $0 == "---" { fm = 1; print; next }
+      fm && $0 == "---" { fm = 0; print; next }
+      fm && /^  - "(src|app|apps|lib|services)\/\*\*"$/ { if (!done) print "  - \"" d "/**\""; done = 1; next }
+      { print }' "$3/RULES.md" > "$src"
+  fi
+  # If an already-installed card has the pack's body (after the front matter) unchanged and only the paths differ, align it to the config's axis path — whether it is the
+  # wide original or one narrowed to an old sourceDir. At the same stamp, put would keep it as a "user-edited copy". A card whose body was edited is left alone by put
+  local dst="$PROJECT_ROOT/.claude/rules/stack-$1-$2.md"
+  _card_body() { awk 'NR == 1 && $0 == "---" { fm = 1; next } fm && $0 == "---" { fm = 0; next } !fm' "$1"; }
+  if [ "$src" != "$3/RULES.md" ] && [ -f "$dst" ] && ! cmp -s "$src" "$dst" \
+     && [ "$(_card_body "$3/RULES.md")" = "$(_card_body "$dst")" ]; then
+    printf '    ~ %-30s paths narrowed to %s\n' "$(basename "$dst")" "$dir"
+    [ "$DRY" -eq 0 ] && cp "$src" "$dst"
+    updated=$((updated+1)); return 0
+  fi
+  put "$src" "$dst"
 }
 
 # ── Assembling one axis ───────────────────────────────────────────────
@@ -853,6 +878,54 @@ run_self_test() {
   else
     printf '  ✗   …the card is missing, or a skill or guide-job.json appeared\n'; fail=$((fail+1))
   fi
+  # If the axis has a directory, the card paths are narrowed to it — so this card does not appear over code of another axis
+  rm -rf "$proj"; mkdir -p "$proj"
+  printf '{"techStack":{"frontend":{"sourceDir":"apps/web/"}}}\n' > "$proj/orangekit.config.json"
+  CLAUDE_PLUGIN_ROOT="$t" CLAUDE_PROJECT_DIR="$proj" bash "$0" --frontend full --no-freshness --no-cache --rules-only >/dev/null 2>&1 || true
+  if grep -qx '  - "apps/web/\*\*"' "$proj/.claude/rules/stack-frontend-full.md" \
+     && ! grep -q '"src/\*\*"' "$proj/.claude/rules/stack-frontend-full.md"; then
+    printf '  ✓ the card paths are narrowed to the axis sourceDir\n'; pass=$((pass+1))
+  else
+    printf '  ✗ the card paths were not narrowed to the axis sourceDir\n'; fail=$((fail+1))
+  fi
+  # A project that already has the wide card (config written later) is narrowed on a re-run too — a card the human edited is left alone
+  rm -rf "$proj"; mkdir -p "$proj/.claude/rules"; cp "$t/guides/frontend/full/RULES.md" "$proj/.claude/rules/stack-frontend-full.md"
+  printf '{"techStack":{"frontend":{"sourceDir":"apps/web"}}}\n' > "$proj/orangekit.config.json"
+  CLAUDE_PLUGIN_ROOT="$t" CLAUDE_PROJECT_DIR="$proj" bash "$0" --frontend full --no-freshness --no-cache --rules-only >/dev/null 2>&1 || true
+  if grep -qx '  - "apps/web/\*\*"' "$proj/.claude/rules/stack-frontend-full.md"; then
+    printf '  ✓ an already-installed original card is narrowed on a re-run\n'; pass=$((pass+1))
+  else
+    printf '  ✗ an already-installed original card stayed on the wide paths\n'; fail=$((fail+1))
+  fi
+  # When sourceDir changes, an already-narrowed card follows to the new path — the old path does not stay as a "user-edited copy"
+  printf '{"techStack":{"frontend":{"sourceDir":"apps/site"}}}\n' > "$proj/orangekit.config.json"
+  CLAUDE_PLUGIN_ROOT="$t" CLAUDE_PROJECT_DIR="$proj" bash "$0" --frontend full --no-freshness --no-cache --rules-only >/dev/null 2>&1 || true
+  out=$(CLAUDE_PLUGIN_ROOT="$t" CLAUDE_PROJECT_DIR="$proj" bash "$0" --frontend full --no-freshness --no-cache --rules-only 2>&1) || true
+  if grep -qx '  - "apps/site/\*\*"' "$proj/.claude/rules/stack-frontend-full.md" && ! grep -q 'apps/web' "$proj/.claude/rules/stack-frontend-full.md" \
+     && grep <<<"$out" -q 'same — skipped'; then
+    printf '  ✓ when sourceDir changes the narrowed card follows, and running again leaves it as is\n'; pass=$((pass+1))
+  else
+    printf '  ✗ after a sourceDir change the card stayed on the old path, or the re-run changed it again\n'; fail=$((fail+1))
+  fi
+  # A card whose body was edited is not overwritten to align its paths
+  printf '\n- a rule the project added\n' >> "$proj/.claude/rules/stack-frontend-full.md"
+  printf '{"techStack":{"frontend":{"sourceDir":"apps/web"}}}\n' > "$proj/orangekit.config.json"
+  CLAUDE_PLUGIN_ROOT="$t" CLAUDE_PROJECT_DIR="$proj" bash "$0" --frontend full --no-freshness --no-cache --rules-only >/dev/null 2>&1 || true
+  if grep -q 'a rule the project added' "$proj/.claude/rules/stack-frontend-full.md"; then
+    printf '  ✓ a card whose body was edited is not overwritten by path alignment\n'; pass=$((pass+1))
+  else
+    printf '  ✗ a card whose body was edited was overwritten\n'; fail=$((fail+1))
+  fi
+  # A broken config · a config whose axis is a string is installed as is, without narrowing — the install must not stop silently
+  for bad in '{"techStack":' '{"techStack":{"frontend":"react-vite"}}'; do
+    rm -rf "$proj"; mkdir -p "$proj"; printf '%s\n' "$bad" > "$proj/orangekit.config.json"
+    out=$(CLAUDE_PLUGIN_ROOT="$t" CLAUDE_PROJECT_DIR="$proj" bash "$0" --frontend full --no-freshness --no-cache --rules-only 2>&1) || true
+    if cmp -s "$t/guides/frontend/full/RULES.md" "$proj/.claude/rules/stack-frontend-full.md" && grep <<<"$out" -q 'state: frontend=rules'; then
+      printf '  ✓ an unreadable config (%s) is not narrowed and the install runs to the end\n' "$bad"; pass=$((pass+1))
+    else
+      printf '  ✗ the install stopped on an unreadable config (%s)\n' "$bad"; fail=$((fail+1))
+    fi
+  done
   _st nopack "generate" "--rules-only installs nothing for an axis with no pack" --rules-only
   if [ ! -e "$proj/.orangekit/guide-job.json" ] && [ ! -e "$proj/.claude/skills" ]; then
     printf '  ✓   …it is not recorded as a generation target (the detailed guide is opt-in)\n'; pass=$((pass+1))

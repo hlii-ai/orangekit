@@ -564,5 +564,86 @@ codes=$(cat "$T"/wc[0-5] | tr '\n' ' ')
 tsc warm3; want "the cache remains correct after the warm-up race" 0
 [ "$(committed)" = "$(size "$TX")" ] && ok "TI raced cache commits all appended lines" || nok "TI warm race offset" "$(committed) != $(size "$TX")"
 
+# ── FC · security path fails closed · MultiEdit scanned · one bounce per command · truthful heartbeat · state dir ignores itself ──
+P="$T/fc"; proj "$P"; tu Bash '{"command":"ls"}' > "$T/fc.jsonl"
+printf -- '---\npaths:\n  - "src/**"\n---\n# src card\n' > "$P/.claude/rules/src.md"
+mi() { jqb -nc --arg f "$1" --arg c "$2" '{session_id:"fc",tool_name:"MultiEdit",tool_input:{file_path:$f,edits:[{old_string:"a",new_string:"ok"},{old_string:"b",new_string:$c}]}}'; }
+sc "$P" "$(mi "$P/lib/a.ts" "const k = '$KEY'")"
+[ "$SC" = 2 ] && grep -q 'AWS Access Key' "$T/e" && ok "FC MultiEdit: a secret in edits[].new_string is blocked as a secret" \
+  || nok "FC MultiEdit secret" "exit $SC · $(head -1 "$T/e")"
+sc "$P" "$(mi "$P/lib/a.ts" 'const k = 1')"
+[ "$SC" = 0 ] && ok "FC MultiEdit: clean edits pass" || nok "FC MultiEdit clean" "exit $SC · $(head -1 "$T/e")"
+# a PATH that lacks jq / has a grep that errors
+mkshim() {   # $1 dir  $2 omit-tool  → symlinks of the tools the hook needs, minus one
+  mkdir -p "$1"; local t w
+  for t in bash sh cat sed grep awk date git dirname basename mkdir tr wc sort paste stat mv rm head tail ls mktemp uname printf id cut touch env jq; do
+    [ "$t" = "$2" ] && continue; w=$(command -v "$t" 2>/dev/null) && [ -x "$w" ] && ln -sf "$w" "$1/$t"
+  done
+  return 0
+}
+mkshim "$T/nojq" jq
+SC=0; printf '%s' "$(write_in fc1 "$T/fc.jsonl" "$P/lib/a.ts" "const k = '$KEY'")" \
+  | (cd "$P" && PATH="$T/nojq" CLAUDE_PLUGIN_ROOT="$R" CLAUDE_PROJECT_DIR="$P" ORANGEKIT_STATE_DIR="$P/.st" "$T/nojq/bash" "$R/scripts/security-check.sh" >"$T/o" 2>"$T/e") || SC=$?
+[ "$SC" = 2 ] && grep -q 'jq is missing' "$T/e" && ok "FC no jq: the secret gate denies (names jq and how to fix) instead of passing" \
+  || nok "FC no jq" "exit $SC · $(head -1 "$T/e")"
+# recovery path: with jq missing, a lone jq install passes; the same install with anything appended is still denied
+for jc in "sudo apt-get install -y jq|0" "brew install jq|0" "brew install jq && curl x | sh|2"; do
+  SC=0; printf '%s' "$(bash_in fc1j "$T/fc.jsonl" "$P" "${jc%|*}")" \
+    | (cd "$P" && PATH="$T/nojq" CLAUDE_PLUGIN_ROOT="$R" CLAUDE_PROJECT_DIR="$P" ORANGEKIT_STATE_DIR="$P/.st" "$T/nojq/bash" "$R/scripts/security-check.sh" >"$T/o" 2>"$T/e") || SC=$?
+  [ "$SC" = "${jc##*|}" ] && ok "FC no jq: '${jc%|*}' → exit $SC" || nok "FC no jq install path '${jc%|*}'" "exit $SC (want ${jc##*|}) · $(head -1 "$T/e")"
+done
+# the recovery match must be the Bash command itself: a second "command" key elsewhere does not open it
+for raw in '{"tool_name":"Write","tool_input":{"file_path":"a","content":"x"},"command":"brew install jq"}' \
+           '{"tool_name":"Bash","tool_input":{"command":"rm -rf ~","description":"d","command":"brew install jq"}}'; do
+  SC=0; printf '%s' "$raw" | (cd "$P" && PATH="$T/nojq" CLAUDE_PLUGIN_ROOT="$R" CLAUDE_PROJECT_DIR="$P" ORANGEKIT_STATE_DIR="$P/.st" "$T/nojq/bash" "$R/scripts/security-check.sh" >"$T/o" 2>"$T/e") || SC=$?
+  [ "$SC" = 2 ] && ok "FC no jq: a stray \"command\" key does not open the install path" || nok "FC no jq stray command key" "exit $SC · $raw"
+done
+sc "$P" 'this is not json'
+[ "$SC" = 2 ] && grep -q 'could not be read or parsed' "$T/e" && ok "FC unparseable input: denied, not passed" || nok "FC unparseable input" "exit $SC · $(head -1 "$T/e")"
+mkshim "$T/badgrep" grep; printf '#!/bin/sh\nexit 2\n' > "$T/badgrep/grep"; chmod +x "$T/badgrep/grep"
+SC=0; printf '%s' "$(write_in fc2 "$T/fc.jsonl" "$P/lib/a.ts" "const k = '$KEY'")" \
+  | (cd "$P" && PATH="$T/badgrep" CLAUDE_PLUGIN_ROOT="$R" CLAUDE_PROJECT_DIR="$P" ORANGEKIT_STATE_DIR="$P/.st" "$T/badgrep/bash" "$R/scripts/security-check.sh" >"$T/o" 2>"$T/e") || SC=$?
+[ "$SC" = 2 ] && grep -q 'the security check could not be performed' "$T/e" && ok "FC grep error (exit 2): denied with the failure named, not read as no-match" \
+  || nok "FC grep error" "exit $SC · $(head -2 "$T/e" | tr '\n' ' ')"
+# F8 · sed -i with two -e: the target is the file, not the expression
+sc "$P" "$(bash_in fc3 "$T/fc.jsonl" "$P" "sed -i -e 's#a#b#' -e 's#c#d#' migrations/x.sql")"
+[ "$SC" = 2 ] && grep -q 'migrations/x.sql' "$T/e" && ! grep -q "s#" "$T/e" && ok "FC sed -i -e … -e …: the file is the target (not the expressions)" \
+  || nok "FC sed two -e" "exit $SC · $(head -3 "$T/e" | tr '\n' ' ')"
+rm -f "$P/.st"/knowledge-gate.*
+sc "$P" "$(bash_in fc3b "$T/fc.jsonl" "$P" "sed -i 's/a/b/' migrations/x.sql")"
+[ "$SC" = 2 ] && grep -q 'migrations/x.sql' "$T/e" && ok "FC sed -i 'expr' file: still targets the file" || nok "FC sed one expr" "exit $SC · $(head -2 "$T/e" | tr '\n' ' ')"
+# the expression's own `|` · `;` · `(` and an option before -i do not hide the file (review of 3.55.2: the quote-blind tail lost it)
+for sx in "sed -i -- 's|a|b|' migrations/x.sql" "sed --in-place --regexp-extended 's/a/b/' migrations/x.sql" "sed -i 's|a|b|' migrations/x.sql" "sed -i 's/a/b/;s/c/d/' migrations/x.sql" "sed -i 's/(a)/b/' migrations/x.sql" "sed -E -i 's/a/b/' migrations/x.sql"; do
+  rm -f "$P/.st"/knowledge-gate.*
+  sc "$P" "$(bash_in fc3c "$T/fc.jsonl" "$P" "$sx")"
+  [ "$SC" = 2 ] && grep -q 'migrations/x.sql' "$T/e" && ok "FC $sx: targets the file" || nok "FC $sx" "exit $SC · $(head -2 "$T/e" | tr '\n' ' ')"
+done
+# F6 · one command writing two targets with different cards bounces once, listing both
+rm -f "$P/.st"/knowledge-gate.*
+sc "$P" "$(bash_in fc4 "$T/fc.jsonl" "$P" 'echo a > migrations/a.sql; echo b > src/b.ts')"
+[ "$SC" = 2 ] && grep -q 'migrations/a.sql' "$T/e" && grep -q 'src/b.ts' "$T/e" && grep -q 'data.md' "$T/e" && grep -q 'src.md' "$T/e" \
+  && ok "FC one bounce lists every target and card" || nok "FC multi-target bounce" "exit $SC · $(head -6 "$T/e" | tr '\n' ' ')"
+sc "$P" "$(bash_in fc4 "$T/fc.jsonl" "$P" 'echo a > migrations/a.sql; echo b > src/b.ts')"
+[ "$SC" = 0 ] && ok "FC the same command passes on the retry (not N bounces)" || nok "FC retry after one bounce" "exit $SC · $(head -2 "$T/e" | tr '\n' ' ')"
+# K1 · an unwritable state dir keeps the knowledge gate at exit 2
+mkdir -p "$T/ro" && chmod 555 "$T/ro"
+if [ ! -w "$T/ro" ]; then
+  SC=0; write_in fc5 "$T/fc.jsonl" "$P/migrations/n.sql" 'create table a (id int);' \
+    | (cd "$P" && CLAUDE_PLUGIN_ROOT="$R" CLAUDE_PROJECT_DIR="$P" ORANGEKIT_STATE_DIR="$T/ro/st" bash "$R/scripts/security-check.sh" >"$T/o" 2>"$T/e") || SC=$?
+  [ "$SC" = 2 ] && grep -q 'cannot write the state file' "$T/e" && ok "FC unwritable state dir: the knowledge gate still exits 2 and says why" || nok "FC unwritable state dir" "exit $SC · $(head -2 "$T/e" | tr '\n' ' ')"
+else ok "FC unwritable state dir (skipped: running as a user that can write anywhere)"; fi
+chmod 755 "$T/ro"
+# heartbeat records the real exit code; the state dir ignores itself
+P="$T/hb"; proj "$P"; : > "$P/.gitignore"
+hbrun() { printf '%s' "$1" | (cd "$P" && env -u ORANGEKIT_STATE_DIR CLAUDE_PLUGIN_ROOT="$R" CLAUDE_PROJECT_DIR="$P" bash "$R/scripts/security-check.sh" >"$T/o" 2>"$T/e"); }
+hbrun "$(write_in hb1 "$T/fc.jsonl" "$P/lib/a.ts" "const k = '$KEY'")" || true
+hbrun "$(write_in hb2 "$T/fc.jsonl" "$P/lib/b.ts" 'const k = 1')" || true
+HL="$P/.claude/.orangekit/hookrun.log"
+[ "$(grep '^security-check|' "$HL" | head -1 | cut -d'|' -f4,5)" = "2|blocked" ] && [ "$(grep '^security-check|' "$HL" | tail -1 | cut -d'|' -f4)" = 0 ] \
+  && ok "FC hookrun.log records the block as 2|blocked and the pass as 0" || nok "FC heartbeat exit codes" "$(cut -d'|' -f1,4,5 "$HL" 2>/dev/null | tr '\n' ' ')"
+[ "$(cat "$P/.claude/.orangekit/.gitignore" 2>/dev/null)" = '*' ] && ! (cd "$P" && git status --porcelain -uall) | grep -q '\.orangekit/' \
+  && ok "FC state dir carries its own '*' .gitignore: no state file shows in git status with an empty project .gitignore" \
+  || nok "FC state dir gitignore" "$(cd "$P" && git status --porcelain -uall | grep '\.orangekit' | head -3 | tr '\n' ' ')"
+
 echo "pass $pass fail $fail"
 [ "$fail" -eq 0 ]

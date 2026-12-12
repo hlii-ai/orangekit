@@ -40,7 +40,7 @@
 #       fail = any of those. A flow with 0 mistake paths is pass but the mistake-path cell of the summary line is `0/0` (H5 only reports it).
 # Coverage (PRD basis): a required PRD id that is in no flow's covers and not in excluded · an input field with no mistake-path slot is "not covered" — this run is exit 1 and the not-covered cell of the summary line is that count. A skeleton with values still starting with `TODO` is not run.
 # Platform: auto (default) runs once per platform the PRD declares (`ui-probe.sh --print-platforms` — "iOS and Android" is both). Desktop is 1280x800, ios · android are a device description + 390x844.
-# Undecidable: if node · jq · playwright (or webkit) is missing, or the flow file is missing, or there are 0 flows, exit 2 — "unverified: reason + install command" and no summary line is left (not folded into a pass).
+# Undecidable: if node · jq · playwright (or webkit) is missing, or the flow file is missing, or there are 0 flows, exit 2 — "unverified: reason + install command". A summary line is left per flow with the result `unverified` + the reason (neither a pass nor a defect — the gate takes it as a notice. With no line the gate reads "not tested" and blocks).
 #
 # Summary line (tallied by the H5 exit gate) — `<state dir>/usage-test.log`, one line per (flow · platform), `|` 14 cells (10~14 are appended cells — an old reader reads only the first 9):
 #     ISO8601(UTC)|flow id|pass or fail|screen count|dead-end count|mistake paths failed/total|runtime error count|platform:engine|unverified memo (- if none)|flow file hash|dead-end waiver count|sweep-off screen count|not-covered count|PRD exclusion count
@@ -96,6 +96,14 @@ done
 
 undecidable() {   # $1 reason $2 path (install command etc.) — unverified (neither a pass nor a defect)
   printf 'undecidable — %s\n' "$1" >&2
+  # When the flows can be read, leave one `unverified` line per flow — with no line the gate reads "not tested" (block). When they cannot be read (no flows · no jq) there is no line to leave
+  if [ "$MODE" = run ] && [ -f "$FLOWS" ] && command -v jq >/dev/null 2>&1; then
+    local _fh _id; _fh=$(cksum < "$FLOWS" 2>/dev/null | awk '{ print $1 }')
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    jq -r '.flows[]?.id // empty' "$FLOWS" 2>/dev/null | while IFS= read -r _id; do
+      printf '%s|%s|unverified|0|0|0/0|0|%s:-|%s|%s|0|0|0|0\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_id" "${PLATFORM:-any}" "$(printf '%s' "$1" | tr '|\n' '  ')" "${_fh:-0}" >> "$LOG" 2>/dev/null
+    done
+  fi
   [ -n "${2:-}" ] && printf 'unverified: %s\n' "$2" >&2
   exit 2
 }
@@ -295,7 +303,12 @@ run_self_test() {
   printf '{"flows":[]}' > "$t/empty.json"; rc=0; ro=$(bash "$SELF_ABS" --flows "$t/empty.json" --base file:///x 2>&1) || rc=$?
   if [ "$rc" -eq 2 ] && <<<"$ro" grep -q 'there are no flows at all'; then ok "0 flows → exit 2 (nothing was tested, so it is not reported as a pass)"; else bad "an empty flow set passed (exit $rc)" "$ro"; fi
   rc=0; ro=$(ORANGEKIT_STATE_DIR="$t/s0" bash "$SELF_ABS" --flows "$t/empty.json" --base file:///x 2>&1) || rc=$?
-  [ ! -s "$t/s0/usage-test.log" ] && ok "an undecidable run leaves no summary line" || bad "it was undecidable but a summary line was left" "$(cat "$t/s0/usage-test.log")"
+  [ ! -s "$t/s0/usage-test.log" ] && ok "an undecidable run with no flows leaves no line (there is no flow id to leave)" || bad "there are no flows but a summary line was left" "$(cat "$t/s0/usage-test.log")"
+  # Flows exist but the tool is missing (node is not on PATH) -> one `unverified` line per flow + the reason. It must not fold into a pass
+  printf '{"flows":[{"id":"F-x","name":"x","steps":[]}]}' > "$t/one.json"; mkdir -p "$t/nb"
+  local _c; for _c in bash jq awk sed grep cksum date tr find sort cat head tail dirname basename rm mkdir ls uname mktemp cut wc; do ln -sf "$(command -v "$_c")" "$t/nb/$_c" 2>/dev/null; done
+  rc=0; ro=$(PATH="$t/nb" ORANGEKIT_STATE_DIR="$t/s1" "$t/nb/bash" "$SELF_ABS" --flows "$t/one.json" --base file:///x 2>&1) || rc=$?
+  if [ "$rc" -eq 2 ] && [ "$(awk -F'|' '$2=="F-x"{print $3}' "$t/s1/usage-test.log" 2>/dev/null)" = unverified ] && awk -F'|' '$2=="F-x"{print $9}' "$t/s1/usage-test.log" | grep -q 'node'; then ok "tool missing → exit 2 + summary line unverified (reason node) — it does not fold into a pass"; else bad "a missing tool did not leave an unverified line (exit $rc)" "$ro $(cat "$t/s1/usage-test.log" 2>/dev/null)"; fi
 
   sec "PRD coverage (no browser — a planted omission must be blocked for the intended reason)"
   local cj="$t/cov.json" cr

@@ -371,7 +371,7 @@ check_symbols() {
   local s cnt
   while read -r s; do
     [ -z "$s" ] && continue
-    cnt=$(num "$(grep -rhow "$s" $(guide_files "$G") 2>/dev/null | grep -c . | tr -d ' ')")
+    cnt=$(num "$(LC_ALL=C grep -rhow "$s" $(guide_files "$G") 2>/dev/null | grep -c . | tr -d ' ')")
     [ "$cnt" -gt 1 ] && continue
     case "$s" in [A-Z]*) printf '%s\n' "$s" >> "$TMP/ghost_comp.txt";; *) printf '%s\n' "$s" >> "$TMP/ghost_fn.txt";; esac
   done < "$TMP/exports.txt"
@@ -629,7 +629,7 @@ check_pack_iface() {
         skipped=$((skipped+1)); continue ;;
       library)
         if grep -qhE "import[^\n]*\b$sym\b|from '[^']+'" $(guide_files "$G") 2>/dev/null \
-           && grep -qhw "$sym" $(guide_files "$G") 2>/dev/null; then :; else
+           && LC_ALL=C grep -qhw "$sym" $(guide_files "$G") 2>/dev/null; then :; else
           bad "the binding for pack requires '$sym' (library) is not in the assembly"; miss=$((miss+1)); fi ;;
       *)
         if ! grep -hqE "^export[[:space:]]+(async[[:space:]]+)?(function|const|let|class|type|interface|enum)[[:space:]]+$sym\b" $(guide_files "$G") 2>/dev/null; then
@@ -1596,7 +1596,7 @@ check_fence_imports() {
       # (`process.env` used to be caught as the ledger symbol `env` — a false positive measured during development).
       # A name after a dot (property access) and before a colon (object key·type annotation) is not a module binding use.
       # `process.env` · `env: { ... }` used to be caught as the ledger symbol `env` (a false positive measured during development).
-      printf '%s\n' "$body" | grep -qE "(^|[^.[:alnum:]_$])$sym([^A-Za-z0-9_:]|$)" || continue
+      printf '%s\n' "$body" | LC_ALL=C grep -qE "(^|[^.[:alnum:]_$])$sym([^A-Za-z0-9_:]|$)" || continue
       # Is it defined or imported inside this fence?
       printf '%s\n' "$body" | grep -qE "$(_defpat "$sym")" && continue
       # **`from X import Y` is procurement too.** A rule that looked only at `^import` judged all 12 legitimate
@@ -1893,7 +1893,7 @@ check_pack_contract() {
   local t miss="" n=0
   while read -r t; do
     [ -z "$t" ] && continue
-    grep -rqw -- "$t" $(guide_files "$P") 2>/dev/null || { miss="$miss $t"; n=$((n+1)); }
+    LC_ALL=C grep -rqw -- "$t" $(guide_files "$P") 2>/dev/null || { miss="$miss $t"; n=$((n+1)); }
   done < "$TMP/ctok.txt"
   [ "$n" -eq 0 ] && ok "all $(num "$(wc -l < "$TMP/ctok.txt")") contract tokens appear" \
     || warn "${n} contract tokens missing from the pack:$miss" "normal while the seam still owns the envelope and code table — raise it to FAIL once the slots move into the pack"
@@ -2132,8 +2132,8 @@ run_pair() {
     else
       local vmiss=""
       for v in $vocab; do
-        grep -rqw -- "$v" "$FE" 2>/dev/null || vmiss="$vmiss FE:$v"
-        grep -rqw -- "$v" "$BE" 2>/dev/null || vmiss="$vmiss BE:$v"
+        LC_ALL=C grep -rqw -- "$v" "$FE" 2>/dev/null || vmiss="$vmiss FE:$v"
+        LC_ALL=C grep -rqw -- "$v" "$BE" 2>/dev/null || vmiss="$vmiss BE:$v"
       done
       if [ -n "$vmiss" ]; then bad "domain vocabulary mismatch:$vmiss" "a resource name only one side knows — the complete examples become unrunnable against each other"
       else ok "domain vocabulary: $(printf '%s' "$vocab" | wc -w | tr -d ' ') terms match on both sides"; fi
@@ -2170,11 +2170,11 @@ run_pair() {
   local t nf=0 nb=0 mf="" mb=""
   while read -r t; do
     [ -z "$t" ] && continue
-    grep -rqw "$t" $(guide_files "$FE") 2>/dev/null || { mf="$mf $t"; nf=$((nf+1)); }
+    LC_ALL=C grep -rqw "$t" $(guide_files "$FE") 2>/dev/null || { mf="$mf $t"; nf=$((nf+1)); }
   done < "$TMP/tok_fe.txt"
   while read -r t; do
     [ -z "$t" ] && continue
-    grep -rqw "$t" $(guide_files "$D2") 2>/dev/null || { mb="$mb $t"; nb=$((nb+1)); }
+    LC_ALL=C grep -rqw "$t" $(guide_files "$D2") 2>/dev/null || { mb="$mb $t"; nb=$((nb+1)); }
   done < "$TMP/tok_be.txt"
 
   [ "$nf" -gt 0 ] && bad "${nf} contract tokens are absent from frontend:$mf" "the frontend does not handle this part of the contract" || ok "every frontend contract token appears"

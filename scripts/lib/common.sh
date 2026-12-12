@@ -331,11 +331,26 @@ orangekit_snapshot_paths() { cut -f1; }
 # One `date` per hook call, shared by the heartbeat and the edge line (a fork + exec each, which Windows pays for most)
 _orangekit_now() { [ -n "${_OK_NOW:-}" ] || _OK_NOW=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true); }
 
+# When a state directory is created, a one-line `*` .gitignore goes in it — even if the project .gitignore is rewritten and loses this entry, the state files are not committed
+_orangekit_mkstate() { [ -d "$1" ] || mkdir -p "$1" 2>/dev/null || return 1; [ -e "$1/.gitignore" ] || printf '*\n' > "$1/.gitignore" 2>/dev/null || true; }
+
+# The start line (code 0, no reason) is not written; at exit it is written with the **real exit code** — writing 0 at start left blocks, errors and timeouts all as 0.
+# An intended block (exit 2) is recorded with the reason "blocked", and orangekit_recent_failures does not count it as a failure. A line with a reason (error · verdict reached) is written immediately.
+_OK_HB_PENDING=0
+_orangekit_on_exit() { local rc=$?; _orangekit_ti_publish 2>/dev/null || true; _orangekit_hb_exit "$rc"; }
+_orangekit_hb_exit() { [ "$_OK_HB_PENDING" = 1 ] || return 0; _OK_HB_PENDING=0; if [ "$1" = 2 ]; then _orangekit_hb_write 2 blocked; else _orangekit_hb_write "$1"; fi; }
 orangekit_heartbeat() {
-  local code="${1:-0}" detail="${2:-}" dir
+  local code="${1:-0}" detail="${2:-}"
   [ -z "${ORANGEKIT_ROOT:-}" ] && return 0
+  if [ "$code" = 0 ] && [ -z "$detail" ] && [ "$_OK_HB_PENDING" = 0 ]; then _OK_HB_PENDING=1; trap '_orangekit_on_exit' EXIT; return 0; fi
+  [ "$code" = 0 ] || _OK_HB_PENDING=0   # a failure line replaces the exit line
+  _orangekit_hb_write "$code" "$detail"
+}
+_orangekit_hb_write() {
+  local code="${1:-0}" detail="${2:-}" dir
+  [ -n "${ORANGEKIT_ROOT:-}" ] || return 0
   dir=${ORANGEKIT_STATE_DIR:-${ORANGEKIT_ROOT:-.}/.claude/.orangekit}   # = orangekit_state_dir, without the subshell
-  [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || return 0
+  _orangekit_mkstate "$dir" || return 0
   _orangekit_now
   # A '|' or newline inside the detail would split the row, so both become '/'. Readers use fields 1–4 only; 5 is optional
   detail=${detail//[|$'\n'$'\r']//}
@@ -352,7 +367,7 @@ orangekit_edge() {
   local from="${1:-}" to="${2:-}" dir
   [ -z "${ORANGEKIT_ROOT:-}" ] && return 0
   dir=${ORANGEKIT_STATE_DIR:-${ORANGEKIT_ROOT:-.}/.claude/.orangekit}
-  [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || return 0
+  _orangekit_mkstate "$dir" || return 0
   _orangekit_now
   printf '%s|%s|%s\n' "$_OK_NOW" "$from" "$to" \
     >> "$dir/graph.log" 2>/dev/null || true
@@ -410,7 +425,7 @@ orangekit_recent_failures() { # $1=hookrun.log
   [ -f "${1:-}" ] || return 0
   awk -F'|' '
     { name[NR] = $1; code[NR] = $4; det[NR] = $5; if ($1 == "session-brief") { prev = cur; cur = NR } }
-    END { for (i = prev + 1; i <= NR; i++) if (code[i] != "" && code[i] != "0")
+    END { for (i = prev + 1; i <= NR; i++) if (code[i] != "" && code[i] != "0" && !(code[i] == 2 && det[i] == "blocked"))
             printf "%s (exit %s%s)\n", name[i], code[i], (det[i] != "" ? ": " det[i] : "") }
   ' "$1" 2>/dev/null || true
 }
@@ -427,7 +442,7 @@ orangekit_begin() {
   if [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -d "$CLAUDE_PROJECT_DIR" ]; then orangekit_slashes_v ORANGEKIT_ROOT "$CLAUDE_PROJECT_DIR"
   else ORANGEKIT_ROOT=$(orangekit_root "$input"); fi
   export ORANGEKIT_HOOK_NAME ORANGEKIT_ROOT
-  orangekit_heartbeat 0
+  _orangekit_hb_write 0   # write the start line immediately: session-brief's "already 1 own record" invariant leans on this line, and these hooks are not judged by exit code
 }
 
 # Extract a field from stdin JSON (empty string if jq is absent)
@@ -572,7 +587,7 @@ orangekit_transcript_index() {
   sid=${sid//[^A-Za-z0-9._-]/}
   dir=${ORANGEKIT_STATE_DIR:-${ORANGEKIT_ROOT:-.}/.claude/.orangekit}
   cache="$dir/transcript-index.${sid:-nosession}"
-  { [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null; } && [ -w "$dir" ] && tmp="$cache.$$" || tmp=""
+  _orangekit_mkstate "$dir" && [ -w "$dir" ] && tmp="$cache.$$" || tmp=""
   case "${OSTYPE:-}" in
     darwin*|*bsd*) st=$(stat -f '%i %z' "$tp" 2>/dev/null || stat -c '%i %s' "$tp" 2>/dev/null || true) ;;
     *) st=$(stat -c '%i %s' "$tp" 2>/dev/null || stat -f '%i %z' "$tp" 2>/dev/null || true) ;;
@@ -615,6 +630,6 @@ orangekit_transcript_index() {
   else
     _OK_TI_PUB=$tmp; _OK_TI_DEST=""
   fi
-  trap '_orangekit_ti_publish' EXIT
+  trap '_orangekit_on_exit' EXIT
   return 0
 }

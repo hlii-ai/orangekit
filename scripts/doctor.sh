@@ -874,6 +874,17 @@ run_fast() {
           grep -qF "$stem" "$rf" 2>/dev/null && { hit=1; break; }
           grep -qF "$base" "$rf" 2>/dev/null && { hit=1; break; }
         done <<< "$reach"
+        # a name assembled from a variable — `sweep-device-$k.html` appears literally in no file.
+        # In the files reached, "3+ characters + $variable + the rest" is turned into a glob and compared.
+        if [ "$hit" -eq 0 ]; then
+          local g
+          while IFS= read -r g; do
+            [ -z "$g" ] && continue
+            # shellcheck disable=SC2254
+            case "$stem" in $g) hit=1; break ;; esac
+          done < <(printf '%s\n' "$reach" | tr '\n' '\0' | xargs -0 grep -ohE '[A-Za-z0-9_.-]{3,}\$\{?[A-Za-z_][A-Za-z0-9_]*\}?[A-Za-z0-9_.-]*' 2>/dev/null \
+                     | sed -E 's/\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/*/g' | sort -u)
+        fi
         [ "$hit" -eq 1 ] && newreach="$newreach
 $c"
       done <<< "$cand"
@@ -885,7 +896,7 @@ $c"
       case $'\n'"$reach"$'\n' in *$'\n'"$c"$'\n'*) continue;; esac
       stem=$(basename "$c"); base=${stem%.*}
       outside=$(grep -rlF "$base" . --exclude-dir=.git --exclude-dir=node_modules \
-                  --exclude-dir=.ua --exclude-dir=dev 2>/dev/null | grep -v "^\./${od}/" | head -1)
+                  --exclude-dir=.ua --exclude-dir=.orangekit --exclude-dir=dev 2>/dev/null | grep -v "^\./${od}/" | head -1)
       [ -n "$outside" ] && continue
       warn "orphan resource: $c" "unreachable transitively from SKILL.md and from the repo — rewire it or drop it"
       orphan=$((orphan+1))
@@ -2512,6 +2523,8 @@ CASES
     _gcase 2 "The shared run is empty" Agent x none "sr-4" "[shared run] delegating a slice while that line is a placeholder -> blocked"
     printf '## Verification path\n- Shared run: `pnpm build` · `pnpm start` · http://localhost:3000\n' > "$srp/dev/active/feat/plan.md"
     _gcase 0 - Agent x none "sr-4" "[shared run] a delegation in the same session after filling the line -> passes even inside the window (the reason is gone)"
+    printf '## Verification path\n- Shared run: `pnpm build` · `PORT=${PORT:-3000} pnpm start` · http://localhost:3000\n' > "$srp/dev/active/feat/plan.md"
+    _gcase 0 - Agent x none "sr-7" "[shared run] a filled line holding the shell variable \${PORT} is not a placeholder -> passes"
     nd="$srn"
     _gcase 0 - Agent x none "sr-5" "[shared run] a plan that wrote \"none\" -> pass"
     nd="$dgd"; gprompt='S1 — dev/active/feat/tasks.md'
@@ -2707,6 +2720,25 @@ FXP
       _fx_static_case "$sfx" orphan-res 'skills/sample/references/dead.md' 'orphan' \
         'orphan resource' \
         'mkdir -p "$T/skills/sample/references" && printf "# orphan\n" > "$T/skills/sample/references/dead.md"'
+
+      # A fixture reached through a variable-assembled name (`fx-dev-$k.html`) is not an orphan — and that glob
+      # must not swallow a real orphan either. ui-probe.sh's sweep-device-* was a false positive in the public edition (upstream
+      # it was hidden because a session-state file inside the repo happened to hold that name).
+      local TV="$sfx/orphan-var"; rm -rf "$TV"; cp -R "$sfx/base" "$TV" 2>/dev/null
+      mkdir -p "$TV/skills/sample/scripts" "$TV/skills/sample/assets" "$TV/skills/sample/references" "$TV/.claude/.orangekit"
+      printf '\n`scripts/run.sh`\n' >> "$TV/skills/sample/SKILL.md"
+      printf '#!/bin/bash\nfor k in a b; do echo "$fx/fx-dev-$k.html"; done\n' > "$TV/skills/sample/scripts/run.sh"
+      printf 'x\n' > "$TV/skills/sample/assets/fx-dev-a.html"; printf 'x\n' > "$TV/skills/sample/assets/fx-dev-b.html"
+      printf '# orphan\n' > "$TV/skills/sample/references/stale-note.md"
+      printf 'stale-note\n' > "$TV/.claude/.orangekit/transcript-index.x"   # session state is not "reached"
+      local ov; ov=$(bash "$0" --fast --root "$TV" 2>&1)
+      if grep -q 'orphan resource: skills/sample/assets/fx-dev' <<<"$ov"; then
+        bad "orphan-var → a fixture with a variable-assembled name was reported as an orphan (false positive)"
+      elif ! grep -q 'orphan resource: skills/sample/references/stale-note.md' <<<"$ov"; then
+        bad "orphan-var → a real orphan (a file whose name is only in session state) was not detected" "the glob or the state directory hid the orphan — a miss"
+      else
+        ok "orphan-var → a variable-assembled name is reached · a name only in session state is an orphan"
+      fi
 
       _fx_static_case "$sfx" phase-dup     'templates/CLAUDE.md.hbs' '^| P0' \
         "Phase table reappeared" 'printf "\n| Phase | Condition |\n| --- | --- |\n| P0 | x |\n" >> "$T/templates/CLAUDE.md.hbs"'
@@ -3579,10 +3611,16 @@ run_consumer() {
     # Two verify values are used: ① a common form where the existing table recognises a fragment (npm run build) ② a bare script the table does not know —
     # the block case can be proven only with ②. `echo "a && npm run build"` is passed by the existing table anyway, because segment splitting
     # does not know quotes (a known limit, not the target of this case).
-    local vcfg="$up/orangekit.config.json" vcfg_bak="" vcmd_v='npm run db:migrate && npm run build && curl -fsS http://localhost:3000/readyz' vcmd_s='bash scripts/verify.sh' vcase vwant
+    local vcfg="$up/orangekit.config.json" vcfg_bak="" vcmd_v='npm run db:migrate && npm run build && curl -fsS http://localhost:3000/readyz' vcmd_s='bash scripts/verify.sh' vcmd_c='npm run build && cd apps/mobile && npx expo-doctor' vver vcase vwant
     [ -f "$vcfg" ] && { vcfg_bak="$tmp/verify-cfg.bak"; cp "$vcfg" "$vcfg_bak"; }
-    for vcase in "$vcmd_v|$vcmd_v|pass" "$vcmd_s|$vcmd_s|pass" "$vcmd_s|echo $vcmd_s|block"; do
-      jq -n --arg v "${vcase%%|*}" '{techStack:{commands:{build:"npm run build",test:"npm test",verify:$v}}}' > "$vcfg"
+    # a cd piece is the same when the end of the path actually moved to matches (cd with an absolute path) · a line that masks failure with `|| true` · `; true` is not evidence (even when the command holds a `|`, it is split only into first field = verify · last field = expectation)
+    for vcase in "$vcmd_v|$vcmd_v|pass" "$vcmd_s|$vcmd_s|pass" "$vcmd_s|echo $vcmd_s|block" \
+                 "$vcmd_c|npm run build && (cd /work/apps/mobile && npx expo-doctor)|pass" "$vcmd_c|npm run build; cd apps/mobile; npx expo-doctor || true|block" "$vcmd_c|npm run build; cd apps/mobile; npx expo-doctor; true|block" \
+                 "$vcmd_s|pkill -f vite || true; bash scripts/verify.sh|pass" \
+                 "$vcmd_s|bash scripts/verify.sh; docker compose down || true|pass" \
+                 "$vcmd_s|bash scripts/verify.sh 2>&1 || true|block" "$vcmd_s|(bash scripts/verify.sh) &>/dev/null || true|block"; do
+      vver="${vcase%%|*}"
+      jq -n --arg v "$vver" '{techStack:{commands:{build:"npm run build",test:"npm test",verify:$v}}}' > "$vcfg"
       vcase="${vcase#*|}"; vcmd="${vcase%|*}"; vwant="${vcase##*|}"
       printf '%s\n' "$(jq -nc --arg c "$vcmd" '{type:"assistant",message:{content:[{type:"tool_use",name:"Edit",input:{file_path:"src/Card.tsx"}},{type:"tool_use",name:"Bash",input:{command:$c}}]}}')" > "$vt"
       printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
@@ -3591,12 +3629,12 @@ run_consumer() {
               bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
       if <<<"$out" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         if [ "$vwant" = "block" ]; then
-          <<<"$out" grep -q 'verify\.sh' && ok "build-gate: only a mention of verify (echo) → blocked, guidance is the verify command" \
+          <<<"$out" grep -qF -- "$vver" && ok "build-gate: only a mention of verify (echo) · a run with its failure masked (|| true) → blocked, guidance is the verify command" \
             || bad "build-gate: blocked a verify mention but the guidance lacks the verify command" "when config has verify, that must be the guidance"
         else bad "build-gate: blocked a session that ran the config verify command" "a false positive that blocks a session which ran the prescribed verification — it makes hooks get turned off"; fi
       else
         [ "$vwant" = "pass" ] && ok "build-gate: config verify command run → recognised as verification" \
-          || bad "build-gate: counted 'echo <verify>' as an execution" "string containment became grounds for passing — the failure of the v2 stop-guard"
+          || bad "build-gate: counted 'echo <verify>' · a run masked with '|| true' as an execution" "string containment became grounds for passing — the failure of the v2 stop-guard"
       fi
     done
     if [ -n "$vcfg_bak" ]; then cp "$vcfg_bak" "$vcfg"; else rm -f "$vcfg"; fi
@@ -3710,7 +3748,9 @@ run_consumer() {
     # The transcript and the subagent file are built per case in the case clause below
     for gcase in "Edit+tsc in the same entry|g1|pass|" "Edit after tsc|g2|block|last edit" "tsc after Edit|g3|pass|" \
                  "only a subagent edits, no verification|g4|block|were not run" "subagent edits, main runs tsc afterwards|g5|pass|" \
-                 "subagent edits after main tsc|g6|block|last edit" "old tsc in a subagent, main runs tsc again after its edit|g13|pass|"; do
+                 "subagent edits after main tsc|g6|block|last edit" "old tsc in a subagent, main runs tsc again after its edit|g13|pass|" \
+                 "a read after verification (2>/dev/null · a pipe) is not an edit|g14|pass|" "a redirect to another file after verification is not an edit|g15|pass|" \
+                 "a redirect to a changed file after verification is an edit|g16|block|last edit" "a session that edited only a design helper script under dev/docs|g17|pass|"; do
       IFS='|' read -r glabel gsid gwant gneed <<< "$gcase"
       rm -rf "$tmp/$gsid"
       case "$gsid" in
@@ -3722,6 +3762,12 @@ run_consumer() {
         g6) { gline 1 "$(gB 'ls')"; gline 3 "$(gB 'npx tsc --noEmit')"; } > "$vt"; gline 7 "$(gE)" | gsub g6 ;;
         # the index appends subagents after main — picked by line order, the old verification at second 2 hides the new one at second 9
         g13) { gline 5 "$(gE)"; gline 9 "$(gB 'npx tsc --noEmit')"; } > "$vt"; gline 2 "$(gB 'npx tsc --noEmit')" | gsub g13 ;;
+        # a command (9) after verification (5) — even if it names a changed file, it is not stale verification unless it **writes** to that file (run10: blocked 6 times by grep · 2>/dev/null · > /tmp)
+        g14) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB 'cat src/Card.tsx 2>/dev/null | head -5')"; } > "$vt" ;;
+        g15) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB 'wc -l src/Card.tsx > /tmp/orangekit-g15.txt')"; } > "$vt" ;;
+        g16) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB 'echo x > src/Card.tsx')"; } > "$vt" ;;
+        g17) gline 1 "$(printf '{"type":"tool_use","name":"Edit","input":{"file_path":"%s/dev/docs/design/merge.py"}}' "$up")" > "$vt"
+             mkdir -p "$up/dev/docs/design"; printf 'x = 1\n' > "$up/dev/docs/design/merge.py" ;;
       esac
       printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
       gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"%s"}' "$vt" "$gsid" \
@@ -3735,7 +3781,7 @@ run_consumer() {
         [ "$gwant" = pass ] && ok "build-gate: $glabel → passes" \
           || bad "build-gate: $glabel → passed (miss)" "it cannot see subagent edits or an edit after verification — the cause of 0 blocks in the OT26 3 runs"
       fi
-      rm -rf "$tmp/$gsid"
+      rm -rf "$tmp/$gsid"; [ "$gsid" != g17 ] || rm -rf "$up/dev"
     done
     # ⓑ-2 Committed edits · waiting · repeats — 3.51.0 (measured 2026-12: in a session that committed per slice the tree was clean so the gate bailed out at step 1,
     #      the "block" was continue:false so it could not send the model back, and the hook could not read its input on Linux — all three are proved here)
@@ -3827,10 +3873,13 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     printf '# Tasks\n\n## FR mapping\n| FR | Slice | Endpoint | Test |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n| FR-4 | S1 | /d | t |\n\nExcluded: FR-3 — out of scope\n\n### S1\n- [x] a\n' > "$up/dev/active/feat/tasks.md"
     # Leave a closing trace so only the FR gate is looked at — a passing case whose items are all done would otherwise be blocked by the unfinished-close gate (e) as "not closed"
     mkdir -p "$up/.claude/.orangekit"; rm -f "$up/.claude/.orangekit/closure-seen"; printf '2026-12-05T00:00:00Z|orangekit-product:completion-review\n' > "$up/.claude/.orangekit/skilluse.log"
-    for gcase in "FR-2 unresolved|block|FR-2" "FR-2 added|pass|" "blank-cell row|block|blank cell" "abbreviation FR-101·102·104~110|pass|"; do
+    for gcase in "FR-2 unresolved|block|FR-2" "FR-2 added|pass|" "heading-shaped FR-9 unresolved (mawk interval expression)|block|FR-9" "blank-cell row|block|blank cell" "abbreviation FR-101·102·104~110|pass|" "PRD at a path over 255 bytes (BSD xargs -I)|block|FR-777"; do
       IFS='|' read -r glabel gwant gneed <<< "$gcase"
       case "$glabel" in
         "FR-2 added") printf '| FR-2 | S1 | /b | t |\n' >> "$up/dev/active/feat/tasks.md" ;;
+        "heading-shaped"*) printf '\n## FR-9\n' >> "$up/dev/docs/prd/prd-x.md" ;;
+        "PRD at a path"*) rm -f "$up/dev/docs/prd/prd-x.md"; mkdir -p "$up/dev/docs/prd/$(printf 'd%.0s' $(seq 1 120))"
+                 printf '| FR-777 | e |\n' > "$up/dev/docs/prd/$(printf 'd%.0s' $(seq 1 120))/$(printf 'f%.0s' $(seq 1 120)).md" ;;
         "blank-cell row") printf '| FR-5 | e |\n' >> "$up/dev/docs/prd/prd-x.md"; printf '| FR-5 | S1 |  | t |\n' >> "$up/dev/active/feat/tasks.md" ;;
         "abbreviation"*) printf '| FR-101 | a |\n| FR-102 | a |\n| FR-105 | a |\n| FR-110 | a |\n' > "$up/dev/docs/prd/prd-x.md"
                  printf '| FR | S |\n| --- | --- |\n| FR-101·102·104~110 | S1 |\n' > "$up/dev/active/feat/tasks.md" ;;
@@ -4376,7 +4425,9 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
               "(d) the new lines are all pass · mistake paths present|pass||h14" \
               "B7 passed but mistake paths are 0/0 -> notice only|pass||h13" "exemption counts (dead-end exempt 1 · exploration off 3 · PRD excluded 2) show in the notice even on pass|pass||h15" \
               "with fail + exemptions, the exemption status is attached to the block text too|block|F-02: the latest line§Exemption status§1 dead-end screen exemption|h16" \
-              "not a subject (no UI source changed and the PRD has no screens) · no log|pass||h12" "(e) no flow definition + no PRD screens (undecidable)|pass||h17"; do
+              "not a subject (no UI source changed and the PRD has no screens) · no log|pass||h12" "(e) no flow definition + no PRD screens (undecidable)|pass||h17" \
+              "(f) could not be tested for lack of a tool (unverified line) -> not blocked, announced as unverified|pass||h18" \
+              "(g) the tool vanished after a fail, giving an unverified line -> the fail does not clear|block|F-02: the latest line§fail|h19"; do
       IFS='|' read -r hlabel hwant hneed hsid <<< "$hc"
       gkreset; mkdir -p "$up/dev/active/feat" "$up/dev/docs/prd"; hid="$up/.claude/.orangekit"
       printf '%s\n' "$sk_close" > "$hid/skilluse.log"
@@ -4406,6 +4457,8 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
         h15) { hul "$hts_ok" F-01 pass 0 0/2 0 desktop:chromium - "$hh" 0 1 3 2; hul "$hts_ok" F-02 pass 0 0/2 0; } > "$hid/usage-test.log" ;;
         h16) { hul "$hts_ok" F-01 pass 0 0/2 0 desktop:chromium - "$hh" 0 1 3 2; hul "$hts_ok" F-02 fail 1 0/2 0; } > "$hid/usage-test.log" ;;
         h17) rm -f "$up/dev/docs/prd/p.md" "$up/dev/active/feat/usage-flows.json" ;;
+        h18) { hul "$hts_ok" F-01 unverified 0 0/0 0 any:- "node is missing"; hul "$hts_ok" F-02 unverified 0 0/0 0 any:- "node is missing"; } > "$hid/usage-test.log" ;;
+        h19) { hul "$hts_ok" F-01 pass 0 0/2 0; hul "$hts_ok" F-02 fail 2 1/3 4; hul "$hts_ok" F-02 unverified 0 0/0 0 any:- "node is missing"; } > "$hid/usage-test.log" ;;
       esac
       if [ "$hsid" = h12 ] || [ "$hsid" = h17 ]; then printf 'export const u = %s;\n' "$RANDOM$RANDOM" > "$up/src/util.ts"; gline 30 '{"type":"tool_use","name":"Edit","input":{"file_path":"'"$up"'/src/util.ts"}}' > "$vt"
       else gline 30 "$(gE)" > "$vt"; fi
@@ -4415,6 +4468,7 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
       gkcheck "H5 usage test — $hlabel" "$hwant" "$hneed" "$hout"
       case "$hsid" in
         h13) <<<"$hout" grep -q 'flow with no mistake path at all' && ok "build-gate: H5 B7 — 0/0 sends a notice (F-01)" || bad "build-gate: H5 B7 — passed but there is no 0/0 notice" "$(printf '%s' "$hout" | head -c 200)" ;;
+        h18) <<<"$hout" grep -q 'Unverified: the usage test' && <<<"$hout" grep -q 'F-01' && ok "build-gate: H5 — unverified is not blocked but shows as an \"unverified\" notice (not folded into a pass)" || bad "build-gate: H5 — an unverified line passed silently" "$(printf '%s' "$hout" | head -c 300)" ;;
         h14) <<<"$hout" grep -qE 'flow with no mistake path at all|Exemption status' && bad "build-gate: H5 — a notice went out although mistake paths exist and there is no exemption" "false positive" || ok "build-gate: H5 — no notice when mistake paths exist and there is no exemption" ;;
         h15) <<<"$hout" grep -q '1 dead-end screen exemption(s) · 3 screen(s) with exploration off · 2 PRD exclusion(s)' && ok "build-gate: H5 — the exemption counts show in the notice (dead-end 1 · exploration off 3 · excluded 2)" || bad "build-gate: H5 — there is no exemption-count notice" "$(printf '%s' "$hout" | head -c 300)" ;;
       esac
@@ -4725,9 +4779,9 @@ run_usage() {
     # Written with if/else. In `[ ... ] && warn "..." || ok "..."`, warn returns 1 (when the detail argument $2 is
     # absent) so **both** branches run — right after reporting a failure it cancels it with "none" on the same
     # screen and even bumps the PASS counter (evaluation v3 · E-10).
-    local fails; fails=$(num "$(awk -F'|' '$4!="0"' "$d/hookrun.log" 2>/dev/null | wc -l | tr -d ' ')")
+    local fails; fails=$(num "$(awk -F'|' '$4!="0" && !($4=="2" && $5=="blocked")' "$d/hookrun.log" 2>/dev/null | wc -l | tr -d ' ')")
     if [ "$fails" -gt 0 ]; then
-      warn "${fails} abnormal exits" "$(awk -F'|' '$4!="0" {printf "%s(exit %s) ", $1, $4}' "$d/hookrun.log" 2>/dev/null | head -c 160)"
+      warn "${fails} abnormal exits" "$(awk -F'|' '$4!="0" && !($4=="2" && $5=="blocked") {printf "%s(exit %s) ", $1, $4}' "$d/hookrun.log" 2>/dev/null | head -c 160)"
     else
       ok "no abnormal exits"
     fi

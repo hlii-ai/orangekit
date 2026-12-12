@@ -31,11 +31,29 @@ orangekit_slashes_v ORANGEKIT_ROOT "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show
 
 # Every field this hook reads, with one jq call (one per field used to cost a fork and an exec each, on every tool call)
 orangekit_fields "$INPUT" TOOL_NAME '.tool_name' FILE_PATH '.tool_input.file_path' CONTENT '.tool_input.content' \
-  NEW_STRING '.tool_input.new_string' F_CMD '.tool_input.command' F_TP '.transcript_path' F_SID '.session_id' F_CWD '.cwd' F_AID '.agent_id'
+  NEW_STRING '.tool_input.new_string' EDITS_NEW '([.tool_input.edits[]?.new_string] | join("\n"))' F_CMD '.tool_input.command' F_TP '.transcript_path' F_SID '.session_id' F_CWD '.cwd' F_AID '.agent_id'
 orangekit_slashes_v FILE_PATH "$FILE_PATH"   # C:\…\a.ts → C:/…/a.ts (Windows)
 # The heartbeat comes right after the field read, which also gives it its timestamp (no `date` exec)
 [ -n "$ORANGEKIT_ROOT" ] && [ "${1:-}" != "--owning" ] && [ "${1:-}" != "--scratch-db" ] && orangekit_heartbeat 0
-[ "$ORANGEKIT_BLIND" = 1 ] && [ -n "$ORANGEKIT_ROOT" ] && orangekit_heartbeat 3 "hook input unreadable — this call judged nothing (the blocking device did not work)"
+# On an ordinary call, a read failure is recorded as a single line by _blind below (the same incident is not counted twice)
+case "${1:-}" in --owning|--scratch-db) [ "$ORANGEKIT_BLIND" = 1 ] && [ -n "$ORANGEKIT_ROOT" ] && orangekit_heartbeat 3 "hook input unreadable — this call judged nothing (the blocking device did not work)" ;; esac
+
+# A call the security gate could not evaluate is not let through — for the secret / destructive-command verdict, "could not see" blocks rather than reading as "no problem" (unlike the procedure gates).
+_blind() {   # recorded as a device failure, not as an intended block (2|blocked) — it must show in the session brief's "recent failures"
+  [ -n "$ORANGEKIT_ROOT" ] && orangekit_heartbeat 3 "security check unavailable — $1"
+  printf '❌ Blocked: the security check could not be performed — %s\nFix: %s\n' "$1" "$2" >&2; exit 2; }
+case "${1:-}" in --owning|--scratch-db) ;; *)
+  if [ -z "$TOOL_NAME" ]; then
+    if command -v jq >/dev/null 2>&1; then _blind "the hook input could not be read or parsed" "try again (if it repeats, it is a hook stdin/JSON problem)"
+    else
+      # Open exactly one recovery path: pass if the whole command is a single jq-install line (if another command is attached, that command cannot be seen, so block)
+      # only when tool_name is Bash and the "command" key appears exactly once in the whole input — a "command" elsewhere must not let it through
+      [ "$(grep <<<"$INPUT" -o '"command"' | wc -l | tr -d ' ')" = 1 ] && grep <<<"$INPUT" -qE '"tool_name"[[:space:]]*:[[:space:]]*"Bash"' &&
+      grep <<<"$INPUT" -qE '"command"[[:space:]]*:[[:space:]]*"(sudo )?(apt-get|apt|brew|winget|choco|scoop|dnf|yum|apk|pacman)( -y)? (install|add|-S)( -y| --noconfirm)? (jq|jqlang\.jq)( -y)?"' && exit 0
+      _blind "jq is missing, so the hook input cannot be read" "run only the jq install command on its own (e.g. brew install jq · sudo apt-get install -y jq · winget install jqlang.jq) — that single line is let through"
+    fi
+  fi ;;
+esac
 
 # Avoid self-reference when this hook itself is being handled (the pattern strings match themselves)
 [[ "$FILE_PATH" =~ security-check\.sh$ ]] && exit 0
@@ -112,7 +130,30 @@ _bash_targets() {   # $1 command → the file paths it writes (one per line). He
       | sed -E 's/[0-9]*>{1,2}[[:space:]]*\/dev\/null//g; s/&>[[:space:]]*\/dev\/null//g; s/[0-9]*>&[0-9]+//g')
   { grep <<<"$t" -oE '(^|[^-<>=0-9A-Za-z_])>{1,2}[[:space:]]*[^[:space:];&|<>()]+' | sed -E 's/^.?>{1,2}[[:space:]]*//' || true
     grep <<<"$t" -oE '(^|[;&|[:space:]])tee([[:space:]]+-a)?[[:space:]]+[^-[:space:];&|<>()][^[:space:];&|<>()]*' | awk '{print $NF}' || true
-    grep <<<"$t" -oE "(^|[;&|[:space:]])sed[[:space:]]+(-[A-Za-z]*i[^[:space:]]*|--in-place[^[:space:]]*)([[:space:]]+(''|\"\"))?([[:space:]]+-e)?[[:space:]]+('[^']*'|\"[^\"]*\"|[^[:space:]]+)[[:space:]]+[^-[:space:];&|<>()][^[:space:];&|<>()]*" | awk '{print $NF}' || true
+    # sed -i: read tokens while respecting quotes (do not cut at a `;` · `|` · `(` inside the expression). -i may come after other options (-E -i).
+    # skip the arguments of -e/-f/--expression/--file (expression · script). If the expression came via -e/-f, files start at the first non-option argument; otherwise at the second
+    awk <<<"$t" '
+      { line = $0
+        while (match(line, /(^|[;&|( \t])g?sed[ \t]+/)) {
+          s = substr(line, RSTART + RLENGTH); line = s; n = 0; ef = 0; skip = 0; inpl = 0; files = ""
+          while (s != "") {
+            sub(/^[ \t]+/, "", s); if (s == "") break
+            c = substr(s, 1, 1); if (index(";&|<>)", c) > 0) break
+            if (!match(s, /^(\047[^\047]*\047|"[^"]*"|[^ \t;&|<>()\047"])+/)) break
+            t = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+            if (skip) { skip = 0; continue }
+            if (t == "-e" || t == "-f" || t == "--expression" || t == "--file") { skip = 1; ef = 1; continue }
+            if (t ~ /^--(expression|file)=/) { ef = 1; continue }
+            if (t ~ /^--in-place/) { inpl = 1; continue }
+            if (t ~ /^--/) continue      # `--` (end of options) · other long options (--regexp-extended etc.) are not files
+            if (t ~ /^-[A-Za-z]/) { if (t ~ /^-[A-Za-z]*i/) inpl = 1
+              if (t ~ /^-[ef]./) ef = 1; else if (t ~ /^-[A-Za-z]*[ef]$/ && t !~ /^-[A-Za-z]*i/) { skip = 1; ef = 1 }
+              continue }
+            if (t == "\047\047" || t == "\"\"") continue
+            n++; if (ef || n > 1) files = files t "\n"
+          }
+          if (inpl) printf "%s", files
+        } }' || true
   } | sed -E "s/^[\"']//; s/[\"']$//" | { grep -vE '^(/dev/|&)|[$`~*]' || true; } | sort -u
 }
 _gate_rel() {   # $1 path (absolute or relative) $2 base directory → the project-relative path, or an empty string if outside
@@ -264,7 +305,17 @@ _clean_sid() {
 }
 KG_NOTES=""
 _kg_note() { KG_NOTES+="${KG_NOTES:+$'\n\n'}$1"; }   # collect, do not print one JSON per target — hook stdout must be a single JSON object
-_kg_flush() { [ -z "$KG_NOTES" ] || orangekit_emit_context PreToolUse "$KG_NOTES"; KG_NOTES=""; }
+KG_BT=""; KG_BI=""
+_kg_flush() {
+  if [ -n "$KG_BI" ]; then
+    printf '⏸ Load these first: the write targets below are subject to the rules and procedures below, but they have not been loaded in this session yet.\nWrite targets:\n%sTo load:\n%s' "$KG_BT" "$KG_BI" >&2
+    printf '\nA rule card loads only when a file is *read*, and a skill applies only when it is *called* — writing from judgement in your head alone skips both.\n' >&2
+    printf 'Load the items above, then redo this work to that standard. (Each item stops you only once)\n' >&2
+    printf 'To avoid this stop next time: read the cards listed under "Read first" in the plan (tasks.md) slice when you start the slice.\n' >&2
+    exit 2
+  fi
+  [ -z "$KG_NOTES" ] || orangekit_emit_context PreToolUse "$KG_NOTES"; KG_NOTES=""
+}
 _knowledge_gate() {   # $1 project-relative path  $2 1=new file 0=existing  → exit 2 if it blocks
   local rel="$1" isnew="$2" n re names=() kinds=() res=() unread=() again=() undec=() _k _v _l seen _ok _on _or
   _owner_table
@@ -327,16 +378,15 @@ $list"
     if [ -f "$state" ] && grep -qxF "${kinds[$i]}:$n" "$state"; then again+=("$i"); else unread+=("$i"); fi
   done
   if [ ${#unread[@]} -gt 0 ]; then
-    mkdir -p "$(dirname "$state")" 2>/dev/null && for i in "${unread[@]}"; do printf '%s:%s\n' "${kinds[$i]}" "${names[$i]}"; done >> "$state"
-    printf '⏸ Load these first: `%s` is subject to the rules and procedures below, but they have not been loaded in this session yet.\n' "$rel" >&2
+    # Even if the state directory cannot be written, the block stays exit 2 (a write failure must not become exit 1 = non-blocking via the ERR trap) — instead we say that "only once" is not remembered
+    { mkdir -p "$(dirname "$state")" && for i in "${unread[@]}"; do printf '%s:%s\n' "${kinds[$i]}" "${names[$i]}"; done >> "$state"; } 2>/dev/null \
+      || printf '(cannot write the state file %s, so this stop is not remembered as once — check the directory permissions)\n' "$state" >&2
+    # when one command writes several targets, we do not bounce per target — they are gathered and _kg_flush emits them once
+    KG_BT+="  - $rel"$'\n'
     for i in "${unread[@]}"; do
-      if [ "${kinds[$i]}" = card ]; then printf '  - Read to the end with the Read tool: .claude/rules/%s\n' "${names[$i]}" >&2
-      else printf '  - Call with the Skill tool: /%s\n' "${names[$i]}" >&2; fi
+      if [ "${kinds[$i]}" = card ]; then _kl="  - Read to the end with the Read tool: .claude/rules/${names[$i]}"; else _kl="  - Call with the Skill tool: /${names[$i]}"; fi
+      case "$KG_BI" in *"$_kl"$'\n'*) ;; *) KG_BI+="$_kl"$'\n' ;; esac
     done
-    printf '\nA rule card loads only when a file is *read*, and a skill applies only when it is *called* — writing from judgement in your head alone skips both.\n' >&2
-    printf 'Load the items above, then redo this work to that standard. (Each item stops you only once)\n' >&2
-    printf 'To avoid this stop next time: read the cards listed under "Read first" in the plan (tasks.md) slice when you start the slice.\n' >&2
-    exit 2
   fi
   if [ ${#again[@]} -gt 0 ]; then
     list=$(for i in "${again[@]}"; do printf '  - %s\n' "${names[$i]}"; done)
@@ -557,7 +607,7 @@ _delegation_gate() {
     for f in "${tfa[@]}"; do p="${f%/tasks.md}/plan.md"; if [ -f "$p" ]; then ppa+=("$p"); fi; done
     if [ "${#ppa[@]}" -gt 0 ]; then
       und=$(LC_ALL=C awk '/^[ \t]*-[ \t]*(공용 실행|Shared run)[^:]*:/ { s = $0; sub(/^[^:]*:/, "", s)
-              if (s ~ /\{/ || (s !~ /`/ && s !~ /(없음|[Nn]one|N\/A)/)) { print FILENAME; exit } }' "${ppa[@]}" 2>/dev/null) || und=""
+              if (s ~ /(^|[^$])\{/ || (s !~ /`/ && s !~ /(없음|[Nn]one|N\/A)/)) { print FILENAME; exit } }' "${ppa[@]}" 2>/dev/null) || und=""
     fi
     if [ -n "$und" ]; then
       _deleg_bounce shared-undeclared || return 0
@@ -591,7 +641,7 @@ _shared_run_gate() {
           return s }
         FILENAME == "-" { if (!here) cmd = cmd "\n" $0; if ($0 ~ /<</) here = 1; next }
         /^[ \t]*-[ \t]*(공용 실행|Shared run)[^:]*:/ {
-          s = $0; sub(/^[^:]*:/, "", s); if (s ~ /\{/) next
+          s = $0; sub(/^[^:]*:/, "", s); if (s ~ /(^|[^$])\{/) next   # placeholder `{…}` — not a shell variable `${PORT}`
           while (match(s, /`[^`]+`/)) { d = norm(substr(s, RSTART + 1, RLENGTH - 2)); s = substr(s, RSTART + RLENGTH)
             if (d ~ /^[A-Za-z.\/]/ && d !~ /^(https?:|localhost|[0-9])/) decl[++n] = d } }
         END {
@@ -618,7 +668,7 @@ _kg_run() {
   # command with none of the three has no target, and the ~10 processes of the extraction are skipped
   case "$F_CMD" in *'>'*|*tee*|*sed*) ;; *) return 0 ;; esac
   if [ "$TOOL_NAME" = "Bash" ] && [ -n "$ORANGEKIT_ROOT" ]; then
-    local _gcwd _gcmd _gt _gabs _gbase _pfa _pfr
+    local _gcwd _gcmd _gt _gabs _gbase _pfa _pfr; local -a _gabss=()
     # cwd in the same form as ORANGEKIT_ROOT — on Windows it arrives as C:\… and a target under it never matched the root (S1)
     orangekit_slashes_v _gcwd "$F_CWD"; _gcmd=$F_CMD
     while IFS= read -r _gt; do
@@ -629,9 +679,13 @@ _kg_run() {
         *) _cd_base_v _gbase "${_gcmd%%"$_gt"*}" "${_gcwd:-$ORANGEKIT_ROOT}" || continue
            _norm_v _gabs "$_gbase/${_gt#./}" ;;
       esac
+      _gabss+=("$_gabs")
       _norm_v _pfa "$_gabs"; _pfr=$(_gate_rel "$_pfa"); [ -z "$_pfr" ] || _prd_first_gate "$_pfr"   # a Bash write shaped like an analysis note gets the same judgement
-      if [ -e "$_gabs" ]; then _knowledge_gate "$(_gate_rel "$_gabs")" 0; else _knowledge_gate "$(_gate_rel "$_gabs")" 1; fi
     done < <(_bash_targets "$_gcmd")
+    # the knowledge gate comes after the PRD verdict has passed every target — if blocked in between, only the "announced" record was left and the announcement never went out
+    for _gabs in ${_gabss[@]+"${_gabss[@]}"}; do
+      if [ -e "$_gabs" ]; then _knowledge_gate "$(_gate_rel "$_gabs")" 0; else _knowledge_gate "$(_gate_rel "$_gabs")" 1; fi
+    done
     _kg_flush
   fi
   return 0
@@ -2106,7 +2160,7 @@ $_b
 
 case "$TOOL_NAME" in
   Edit|Write|MultiEdit)
-    TEXT="${CONTENT}${NEW_STRING}"
+    TEXT="${CONTENT}${NEW_STRING}${EDITS_NEW}"
     ;;
   Bash)
     CMD=$F_CMD
@@ -2145,8 +2199,12 @@ warn() { printf '⚠️  %s\n%s\n' "$1" "$2" >&2; }
 # A here-string is required: in `printf | grep -q`, when grep stops at its first match printf dies of SIGPIPE, and under
 # pipefail that 141 reads as "no match". A secret near the **top** of a Write larger than the pipe buffer (~64KB) went
 # through (consumer report). Every `grep <<<"$x"` in this file is there for the same reason.
-has()  { grep <<<"$TEXT" -Eq  -e "$1"; }
-hasi() { grep <<<"$TEXT" -Eqi -e "$1"; }
+# grep exit codes: 0 match · 1 no match · 2 or more = error. An error (including a here-string temp-file creation failure — grep does not run at all then) is a block, not "no match"
+_gt() { local r=0 _ran=; { _ran=1; grep "$1" -e "$2"; } <<<"$TEXT" || r=$?
+  { [ -n "$_ran" ] && [ "$r" -lt 2 ]; } || _blind "the text search (grep) failed (exit $r)" "check free disk space and write permission on TMPDIR"
+  return "$r"; }
+has()  { _gt -Eq  "$1"; }
+hasi() { _gt -Eqi "$1"; }
 # One grep for the literal every secret pattern below must contain (AKIA · gh?_ · sk_ (also in _sk_) · sk- · AIza · sb_secret_ ·
 # the JWT header · -----BEGIN · "service_account" · dangerouslySetInnerHTML · kakao). It runs case-insensitively — a superset of
 # each case-sensitive pattern's literal, and the same matching as the KakaoPay `hasi` — so on a miss every `hass`/`hassi` is false
@@ -2195,7 +2253,7 @@ case "$TOOL_NAME" in
 esac
 
 # ── Blocked: obvious secrets ──────────────────────────────────────────
-grep <<<"$TEXT" -Eqi -e 'AKIA|gh[pousr]_|sk_|sk-|AIza|sb_secret_|eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9|-----BEGIN|"service_account"|dangerouslySetInnerHTML|kakao' || _SEC_ANY=0
+_gt -Eqi 'AKIA|gh[pousr]_|sk_|sk-|AIza|sb_secret_|eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9|-----BEGIN|"service_account"|dangerouslySetInnerHTML|kakao' || _SEC_ANY=0
 
 hass 'AKIA[0-9A-Z]{16}' \
   && block "hardcoded AWS Access Key ID" "pattern: AKIA + 16 uppercase letters/digits"

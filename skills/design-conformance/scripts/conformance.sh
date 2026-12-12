@@ -694,7 +694,8 @@ prd_catalog_ids() {   # the ids of `Catalog: a, b` attached to a PRD table row (
   prd_cat | LC_ALL=C awk '
     /^[ \t]*\|/ { x = tolower($0)
       while (match(x, /(카탈로그[ \t]*없음|no[ \t]+catalog)[ \t]*:[^|]*/)) x = substr(x, 1, RSTART - 1) " " substr(x, RSTART + RLENGTH)
-      while (match(x, /(카탈로그|catalog)[ \t]*:[ \t]*[a-z0-9-]+([ \t]*,[ \t]*[a-z0-9-]+)*/)) {
+      gsub(/[ \t]*,[ \t]*/, ",", x)   # remove the spaces around commas first — mawk cannot match a `(…)*` repeated group
+      while (match(x, /(카탈로그|catalog)[ \t]*:[ \t]*[a-z0-9-]+(,[a-z0-9-]+)*/)) {
         seg = substr(x, RSTART, RLENGTH); x = substr(x, RSTART + RLENGTH)
         sub(/^[^:]*:[ \t]*/, "", seg); gsub(/[ \t]/, "", seg); m = split(seg, a, ",")
         for (i = 1; i <= m; i++) print a[i] } }' | sort -u
@@ -863,7 +864,7 @@ cmd_assets() {
       }' "$BUNDLE/$file" >> "$tmp/req"
   done <<< "$ROWS"
   # An example picture is not a required asset
-  if [ -n "$LIVE_FILES" ]; then awk -F'\t' -v L="$LIVE_FILES" 'BEGIN { n = split(L, a, "\n"); for (i = 1; i <= n; i++) x[a[i]] = 1 } { b = $3; sub(/.*\//, "", b); if (!(b in x)) print }' "$tmp/req" > "$tmp/req2" && mv "$tmp/req2" "$tmp/req"; fi
+  if [ -n "$LIVE_FILES" ]; then LIVE_FILES="$LIVE_FILES" awk -F'\t' 'BEGIN { n = split(ENVIRON["LIVE_FILES"], a, "\n"); for (i = 1; i <= n; i++) x[a[i]] = 1 } { b = $3; sub(/.*\//, "", b); if (!(b in x)) print }' "$tmp/req" > "$tmp/req2" && mv "$tmp/req2" "$tmp/req"; fi
   [ "$nodoc" -gt 0 ] && skip "${nodoc} rows with no screen document found — their assets were not judged" "the table's id must equal the Figma id of the bundle manifest · screen document"
   if [ ! -s "$tmp/req" ]; then
     skip "no asset reference to judge (${nscreens} screens in the implemented state)"; rm -rf "$tmp"; log_assets "$((LIVE_BAD + EXCL_BAD + FIELDS_BAD))"; return 0
@@ -1149,6 +1150,12 @@ EOS
   live "$lv"; if [ "$rc" -eq 0 ]; then ok "live functions: calls it · has proof · does not use the picture passes (a similar identifier is not a false positive)"; else bad "live functions: the fixed app was blocked (exit $rc)" "$(printf '%s' "$out" | head -8)"; fi
   live '| 1:20 biometrics | - | excluded: no device in the environment | - |'; want 'the exclusion has no user decision date' "a function cannot be dropped for environment reasons alone"
   live '| none | - | - | - |'; if [ "$rc" -eq 0 ]; then ok "live functions: one \"none\" row passes"; else bad "live functions: \"none\" was blocked (exit $rc)" "$(printf '%s' "$out" | head -5)"; fi
+  # With two or more example pictures the file-name list holds a newline — BSD awk's -v could not take that value, and the filtering silently dropped out
+  printf 'import "./img/logo.png"; import "./icons/bell.svg";\n' > "$t/p/src/Home.tsx"
+  live '| 1:20 capture | `assets/images/viewfinder.png` | `getUserMedia` | `e2e/camera.spec.ts` |
+| 1:20 map | `assets/images/hero.png` | `getUserMedia` | `e2e/camera.spec.ts` |'
+  if [ "$rc" -eq 0 ]; then ok "live functions: with two or more example pictures, both leave the required assets"; else bad "live functions: two example pictures did not leave the required assets (exit $rc)" "$(printf '%s' "$out" | head -8)"; fi
+  printf 'import "./img/logo.png"; import "./img/hero.png"; import "./icons/bell.svg";\n' > "$t/p/src/Home.tsx"
   # Listing hero.png as an example picture turns it from "an asset missing from the source" into "a picture that must not be used"
   live '| 1:20 map | `hero.png` | `getUserMedia` | `e2e/camera.spec.ts` |'; want 'an example picture is used in the product: hero.png' "an example picture leaves the required assets and its use becomes a defect"
   live '| 1:20 capture | - | `getUserMedia`'; want 'does not have four cells' "a row it could not read is not silently dropped"
@@ -1368,6 +1375,13 @@ EOS2
   else bad "scenarios: it blocked although there is no catalog (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
   export ORANGEKIT_CATALOG_DIR="$t/cat"; ftasks "$FOK"; if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'scenario tests missing — 2'; then ok "scenarios: the capitalized \`Catalog: <id>\` is the same"
   else bad "scenarios: it could not read the capitalized tag (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf '# email\n\n## Acceptance scenarios\n- **email.1 · normal** a → b\n' > "$t/cat/email.md"; printf '# code-input\n\n## Acceptance scenarios\n- **code-input.1 · normal** a → b\n' > "$t/cat/code-input.md"
+  sed 's/| F-phone | Phone number | digits |/| F-phone | Phone number | digits · Catalog : phone ,email,  code-input |/' "$FT/prd.keep" > "$FT/prd.md"
+  ftasks "$FOK"; if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'phone.1 phone.3' && <<<"$out" grep -q 'email.1' && <<<"$out" grep -q 'code-input.1'; then ok "scenarios: it reads all three ids mixed with spaces around the commas (no cut-off under mawk either)"
+  else bad "scenarios: it did not read a multi-id tag to the end (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  sed 's/| F-phone | Phone number | digits |/| F-phone | Phone number | digits · Catalog: email |/' "$FT/prd.keep" > "$FT/prd.md"
+  ftasks "$FOK"; if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'email.1' && ! <<<"$out" grep -q 'phone.1'; then ok "scenarios: a single-id tag is read too"
+  else bad "scenarios: it could not read a single-id tag (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
   unset ORANGEKIT_CATALOG_DIR; mv "$FT/prd.keep" "$FT/prd.md"; rm -rf "$t/p/tests" "$t/p/node_modules" "$t/p/src/notes.txt"
   ftasks '| F-phone | `src/components/PhoneField.tsx` | `src/screens/Login.tsx`, `src/screens/Reimpl.tsx` |
 | F-email | `src/components/EmailField.tsx` | `src/screens/Login.tsx` |

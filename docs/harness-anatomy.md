@@ -1197,7 +1197,7 @@ The version is bumped simultaneously in `plugin.json` · `package.json` · the R
 | Step | Without it |
 | --- | --- |
 | ① commit | the tag has nothing to point at |
-| ② `claude plugin validate .` **+ a local install rehearsal** | you discover a load rejection after installing |
+| ② `npm test` (including the Linux container) · `claude plugin validate .` **+ a local install rehearsal** | a regex that only ran on macOS breaks on the consumer's Linux, and you discover a load rejection after installing |
 | ③ `claude plugin tag --push` | there is no tag — doctor warns "not distributed" |
 | ④ merge to main | **the marketplace looks only at main** |
 
