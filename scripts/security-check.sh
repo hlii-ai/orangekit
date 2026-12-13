@@ -356,11 +356,17 @@ $list"
       *)
     while IFS=$'\t' read -r _k _v _l; do
       [ "$SECONDS" -lt "$KG_DEADLINE" ] || { seen=2; break; }   # budget spent mid-scan → undecidable for this item
+      case "$_v" in [A-Za-z]:\\*) _v=${_v//\\//} ;; esac   # a Windows Read path, same form as ORANGEKIT_ROOT
       if [ "${kinds[$i]}" = skill ]; then
-        [ "$_k" = S ] && { [ "$_v" = "$n" ] || [[ "$_v" == *:"$n" ]]; } && { seen=1; break; }
+        # A skill is a Skill call, or reading that skill's SKILL.md **to the end** (same standard as a card) — a subagent handed the work with a brief saying "read SKILL.md first"
+        # had already read the body but was blocked once and called the same body again through Skill (run10 R10-06: all 8 PRD-stage agents)
+        case "$_k" in
+          S) { [ "$_v" = "$n" ] || [[ "$_v" == *:"$n" ]]; } && { seen=1; break; } ;;
+          R) [[ "$_v" == */skills/"$n"/SKILL.md ]] && [ -f "$_v" ] && { [ -z "$_l" ] || [ "$(orangekit_num "$_l")" -ge "$(orangekit_count_lines "$_v")" ]; } && { seen=1; break; } ;;
+          B) [[ "$_v" =~ (^|[\;\&\|[:space:]])cat[[:space:]][^\;\&\|]*/skills/${n//./\\.}/SKILL\.md ]] && { seen=1; break; } ;;
+        esac
         continue
       fi
-      case "$_v" in [A-Za-z]:\\*) _v=${_v//\\//} ;; esac   # a Windows Read path, same form as ORANGEKIT_ROOT
       case "$_k" in
         R) if [[ "$_v" == */.claude/rules/"$n" ]]; then
              if [ -z "$_l" ] || [ "$(orangekit_num "$_l")" -ge "$(orangekit_count_lines "$_v")" ]; then seen=1; break; fi
@@ -601,19 +607,31 @@ _delegation_gate() {
     printf 'Do not copy or summarize the slice block — pass the `dev/active/<work>/tasks.md` path so the receiving side reads the block verbatim; copying is where an unverified premise (an environment assumption, a narrowed scope) gets in (.claude/rules/workflow-routing.md P4 "Delegating").\n' >&2
     exit 2
   fi
-  # ④ Shared run not declared — a slice is being delegated but the "Shared run" line of that work's plan.md is still the placeholder (an old plan with no such line at all is not judged)
+  # ④ Shared run not declared — a slice is being delegated but the "Shared run" line of that work's plan.md is still the placeholder or **missing**.
+  # Exempting a plan with no such line as an "old plan" switched the gate off for new plans assembled directly with the line left out (run10 R10-07: 43 server boots · 35 pkill).
+  # What an old plan pays is one send-back, and it is released by one line saying "none". A work with no plan.md at all is not judged.
   if grep -qx 'REF' <<<"$r"; then
-    local p und=""; local -a ppa=()
-    for f in "${tfa[@]}"; do p="${f%/tasks.md}/plan.md"; if [ -f "$p" ]; then ppa+=("$p"); fi; done
+    # The target is the plan.md of the **work being delegated** — if the prompt names `dev/active/<work>/`, only that work; if not, only works with unchecked items left.
+    # Looking at all of dev/active would let a finished old work (a pre-3.55.0 plan with no line) block the delegation of a perfectly good new work (3.55.3 review)
+    local p p2 und="" pr named=0; local -a ppa=() pna=()
+    pr=$(printf '%s' "$INPUT" | jq -r '.tool_input.prompt // empty' 2>/dev/null || true)
+    for f in "${tfa[@]}"; do p="${f%/tasks.md}/plan.md"; [ -f "$p" ] || continue
+      p2="${f%/tasks.md}"; case "$pr" in *"dev/active/${p2##*/}/"*) pna+=("$p") ;; esac
+      if grep -q '^[[:space:]]*- \[ \]' "$f" 2>/dev/null; then ppa+=("$p"); fi
+    done
+    # "Did it name a path" is looked at separately from plan.md existence · the cap of 8 — if the named work has no plan.md it is not judged (it does not move on to another work)
+    case "$pr" in *dev/active/?*/*) named=1 ;; esac
+    if [ "$named" = 1 ]; then ppa=(); if [ "${#pna[@]}" -gt 0 ]; then ppa=("${pna[@]}"); fi; fi
     if [ "${#ppa[@]}" -gt 0 ]; then
-      und=$(LC_ALL=C awk '/^[ \t]*-[ \t]*(공용 실행|Shared run)[^:]*:/ { s = $0; sub(/^[^:]*:/, "", s)
-              if (s ~ /(^|[^$])\{/ || (s !~ /`/ && s !~ /(없음|[Nn]one|N\/A)/)) { print FILENAME; exit } }' "${ppa[@]}" 2>/dev/null) || und=""
+      und=$(LC_ALL=C awk '/^[ \t]*-[ \t]*(공용 실행|Shared run)[^:]*:/ { has[FILENAME] = 1; s = $0; sub(/^[^:]*:/, "", s)
+              if (s ~ /(^|[^$])\{/ || (s !~ /`/ && s !~ /(없음|[Nn]one|N\/A)/)) { print FILENAME; done = 1; exit } }
+            END { if (!done) for (i = 1; i < ARGC; i++) if (!(ARGV[i] in has)) { print ARGV[i]; exit } }' "${ppa[@]}" 2>/dev/null) || und=""
     fi
     if [ -n "$und" ]; then
       _deleg_bounce shared-undeclared || return 0
-      printf '⏸ The shared run is empty: a slice is being delegated but the "Shared run" line of `%s` is not filled in.\n' "${und#"$ORANGEKIT_ROOT"/}" >&2
+      printf '⏸ The shared run is empty: a slice is being delegated but the "Shared run" line of `%s` is missing or not filled in.\n' "${und#"$ORANGEKIT_ROOT"/}" >&2
       printf 'Before delegating, build and boot **once**, and write on that line the build, start and stop commands, each in backticks, together with the address (for example: `pnpm build` · `pnpm start` · http://localhost:3000 · `pnpm stop`). The receiving side uses that address and does not start its own — if a subagent runs the same command again, this hook sends it back once.\n' >&2
-      printf 'For work with nothing to start (a library, documents), write "none" on that line (.claude/rules/workflow-routing.md P4 "Parallel").\n' >&2
+      printf 'The line shape is `- Shared run: …` (one list line). For work with nothing to start (a library, documents), write "none" on that line (.claude/rules/workflow-routing.md P4 "Parallel").\n' >&2
       exit 2
     fi
   fi

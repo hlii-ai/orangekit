@@ -2299,6 +2299,10 @@ SKCASES
     { _tl R "$rr/code-change.md"; _tl S "orangekit-product:test-driven-development"; } > "$nd/tr/code-tdd.jsonl"
     _tl S "orangekit-product:dev-docs-generator" > "$nd/tr/docs-skill.jsonl"
     _tl U "<command-name>/dev-docs-generator</command-name> feature 1" > "$nd/tr/docs-cmd.jsonl"
+    _tl R "$ROOT/skills/dev-docs-generator/SKILL.md" > "$nd/tr/docs-md.jsonl"
+    _tl R "$ROOT/skills/dev-docs-generator/SKILL.md" 10 > "$nd/tr/docs-md-part.jsonl"
+    _tl B "cat $ROOT/skills/dev-docs-generator/SKILL.md" > "$nd/tr/docs-md-cat.jsonl"
+    _tl R "$nd/skills/dev-docs-generator/SKILL.md" 5 > "$nd/tr/docs-md-ghost.jsonl"
     _gate() {   # $1 tool $2 path or command (\n allowed) $3 transcript (-=none) $4 session
       local a; a=$(printf '%b' "$2")
       _jqraw -nc --arg t "$1" --arg a "$a" --arg tp "$3" --arg s "$4" --arg cwd "$nd" --arg aid "${gaid:-}" --arg pr "${gprompt:-}" \
@@ -2346,6 +2350,10 @@ SKCASES
 2|dev-docs-generator|Write|dev/active/feat/plan.md|none|s14|[norunner] new dev doc · skill not called → blocked, naming dev-docs-generator
 0|-|Write|dev/active/feat/plan.md|docs-skill|s15|[norunner] dev-docs-generator called through Skill → pass
 0|-|Write|dev/active/feat/plan.md|docs-cmd|s16|[norunner] the user called it with /dev-docs-generator → pass
+0|-|Write|dev/active/feat/plan.md|docs-md|s27|[norunner] R10-06 read that skill's SKILL.md to the end (a subagent handed it by a brief) → pass
+0|-|Write|dev/active/feat/plan.md|docs-md-cat|s28|[norunner] R10-06 the whole SKILL.md with cat → pass
+2|dev-docs-generator|Write|dev/active/feat/plan.md|docs-md-part|s29|[norunner] R10-06 only the first 10 lines of SKILL.md → blocked
+2|dev-docs-generator|Write|dev/active/feat/plan.md|docs-md-ghost|s30|[norunner] R10-06 read a SKILL.md at a nonexistent path (0 lines of body) → blocked
 0|-|Write|src/server/points.ts|code|s17|[norunner] no test runner → the TDD skill is not required
 2|data-modeling.md|Bash|cat > migrations/0009_x.sql <<'EOF'\nCREATE TABLE a (id int);\nEOF|none|s18|[norunner] new migration via a Bash heredoc → blocked
 2|data-modeling.md|Bash|sed -i '' 's/int/bigint/' migrations/0001_init.sql|none|s19|[norunner] editing an existing migration with Bash sed -i → blocked (Bash does not force a Read)
@@ -2527,10 +2535,21 @@ CASES
     _gcase 0 - Agent x none "sr-7" "[shared run] a filled line holding the shell variable \${PORT} is not a placeholder -> passes"
     nd="$srn"
     _gcase 0 - Agent x none "sr-5" "[shared run] a plan that wrote \"none\" -> pass"
+    printf '## Verification path\n- Verification: `pnpm test`\n' > "$srn/dev/active/feat/plan.md"
+    _gcase 2 "missing or not filled in" Agent x none "sr-8" "[shared run] R10-07 plan.md exists but has no \"Shared run\" line -> blocked (where the gate was off for a new plan that left the line out)"
+    printf '## Verification path\n- Shared run: none — library\n' > "$srn/dev/active/feat/plan.md"
+    _gcase 0 - Agent x none "sr-8" "[shared run] writing \"none\" on that line passes at once in the same session"
+    mkdir -p "$srn/dev/active/a-old"; printf '# Old work\n\n### S1. a\n- [x] a\n\n### S2. b\n- [x] b\n' > "$srn/dev/active/a-old/tasks.md"
+    printf '## Verification path\n- Verification: `make test`\n' > "$srn/dev/active/a-old/plan.md"
+    _gcase 0 - Agent x none "sr-9" "[shared run] the old plan.md (no line) of another finished work does not block the delegation of the work being handed over (only the work whose path was named is judged)"
+    mkdir -p "$srn/dev/active/b-other"; printf '# Other work\n\n### T1. a\n- [ ] a\n\n### T2. b\n- [ ] b\n' > "$srn/dev/active/b-other/tasks.md"
+    printf '## Verification path\n- Verification: `make test`\n' > "$srn/dev/active/b-other/plan.md"; mv "$srn/dev/active/feat/plan.md" "$srn/dev/active/feat/plan.bak"
+    _gcase 0 - Agent x none "sr-11" "[shared run] if the named work has no plan.md it is not judged — it does not move on to another unfinished work's plan.md"
+    mv "$srn/dev/active/feat/plan.bak" "$srn/dev/active/feat/plan.md"; rm -rf "$srn/dev/active/a-old" "$srn/dev/active/b-other"
     nd="$dgd"; gprompt='S1 — dev/active/feat/tasks.md'
     _gcase "*" "!The shared run is empty" Agent x none "sr-6" "[shared run] work with no plan.md (an old plan) -> not blocked for this reason"
     gprompt=""; nd="$pfbase"
-    [ "$gbad" -eq 0 ] && ok "security-check: shared run gate $((gok-srok0))/$((gok-srok0)) — a subagent's declared build · start · stop is blocked once (30-second window), and outside the declaration · quotes · heredoc · main · no declaration pass · a delegation under a placeholder plan is blocked once until it is filled in"
+    [ "$gbad" -eq 0 ] && ok "security-check: shared run gate $((gok-srok0))/$((gok-srok0)) — a subagent's declared build · start · stop is blocked once (30-second window), and outside the declaration · quotes · heredoc · main · no declaration pass · a delegation under a placeholder or line-less plan is blocked once until it is filled in"
     # `--owning` — the lookup the planning stage uses to fill in a slice's "Read first". It must be the same judgement as the gate (the same function is used)
     local own
     own=$(cd "$nd" && CLAUDE_PROJECT_DIR="$nd" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$ROOT/scripts/security-check.sh" --owning migrations/0009_x.sql notes.txt 2>/dev/null)
@@ -4102,6 +4121,18 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     if ! <<<"$c6" grep -q '"decision"' && ! <<<"$c6" grep -q 'still has unfinished items'; then
       ok "build-gate: chain — in an already-announced state, the first stop of a new prompt stays silent (closure-seen)"
     else bad "build-gate: a new prompt blocked again in an already-announced state" "closure-seen must silence the first stop of a new chain"; fi
+    # (g-1) A chain where verification never ran (R10-08) — verify block → at the point the same reason would repeat, the plan blocks again. Before, the plan gate was evaluated only "when verification ran", so
+    #    a project that could not run verification because the declared platform directory is missing was released after one verify block (run10: ended with slices 25/27 still open)
+    local gN="$tmp/chainN.jsonl" c7 c8
+    gline 1 "$(gE)" > "$gN"
+    rm -f "$up"/.claude/.orangekit/stop-blocks.* "$up/.claude/.orangekit/closure-seen"; printf 'export const A = () => <div>%s</div>;\n' "$RANDOM$RANDOM" > "$up/src/Card.tsx"
+    c7=$(chain false "$gN" chain7); c8=$(chain true "$gN" chain7); local c9 c10 c11; c9=$(chain true "$gN" chain7); c10=$(chain false "$gN" chain7); c11=$(chain true "$gN" chain7)
+    if <<<"$c7" grep -q 'were not run' && <<<"$c7" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' \
+       && <<<"$c8" grep -q 'still has unfinished items' && <<<"$c8" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"' \
+       && [ "$(printf '%s' "$c8" | jq -s 'length' 2>/dev/null)" = 1 ] && ! <<<"$c9" grep -q '"decision"' \
+       && <<<"$c10" grep -q 'were not run' && ! <<<"$c11" grep -q '"decision"'; then
+      ok "build-gate: chain — a repeated stop with verification never run also emits the plan block, and with the state unchanged the third is a notice (verify · plan do not alternate) · the next prompt in the same state is the verify block only (an already-announced plan is not blocked again)"
+    else bad "build-gate: a chain that could not run verification was released without a plan evaluation, or verify · plan alternated" "it must be 1 verify block · 2 plan block (one object) · 3 notice · next prompt 4 verify block · 5 notice (run10 R10-08 · 3.55.3 review)"; fi
     # (g-2) Cap — while the remaining count shrinks (the reason changes) it keeps sending back past three; with no progress it drops to a notice
     local ck cn=0 cmsg
     rm -f "$up"/.claude/.orangekit/stop-blocks.* "$up/.claude/.orangekit/closure-seen"
@@ -4720,6 +4751,26 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
   <<<"$lout" grep -q 'waiting for an answer' && bad "the briefing printed a line with 0 open questions" "at 0 it prints nothing" \
     || ok "with no open question · owner item the briefing has no line"
   rm -rf "$lp/dev/docs"
+
+  # Session baseline — a resume or compaction of the same session_id does not rewrite the baseline, and a new id writes one (run10 R10-08: every resume shrank "this session's changes" to after the resume)
+  local bp="$tmp/proj-base" bst="$tmp/proj-base/.orangekit" bm1 bm2 bm3
+  mkdir -p "$bp" && git -C "$bp" init -q 2>/dev/null && git -C "$bp" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init 2>/dev/null
+  _bsb() { printf '{"session_id":"%s","source":"%s"}' "$1" "$2" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$bp" ORANGEKIT_STATE_DIR="$bst" bash "$cache/scripts/session-brief.sh" >/dev/null 2>&1 || true; }
+  _bmt() { stat -c '%Y' "$bst/$1" 2>/dev/null || stat -f '%m' "$bst/$1" 2>/dev/null || echo none; }
+  _bsb sid-a startup; bm1=$(_bmt session-base-head.sid-a); sleep 1   # if rewritten the modification time differs (if the time is set to the distant past, the 7-day prune removes it)
+  _bsb sid-b startup; _bsb sid-a resume; bm2=$(_bmt session-base-head.sid-a); _bsb sid-a compact; [ "$(_bmt session-base-head.sid-a)" = "$bm1" ] || bm2=moved
+  bm3=$(_bmt session-base-head.sid-b)
+  # 7-day prune — only the old session not resumed (sid-c) is removed as a pair, and the session just resumed (sid-a) stays
+  : > "$bst/session-baseline.sid-c.txt"; : > "$bst/session-base-head.sid-c"; touch -t 202001010000 "$bst/session-baseline.sid-c.txt" 2>/dev/null
+  local bm4; touch -t 202001010000 "$bst/session-base-head.sid-a" "$bst/session-baseline.sid-a.txt" 2>/dev/null; bm4=$(_bmt session-base-head.sid-a)   # a resumed session stays even if its start time is old
+  _bsb sid-a resume; _bsb sid-d startup
+  if [ -e "$bst/session-baseline.sid-c.txt" ] || [ -e "$bst/session-base-head.sid-c" ] || [ ! -e "$bst/session-baseline.sid-a.txt" ] || [ "$(_bmt session-base-head.sid-a)" != "$bm4" ]; then bm2=pruned; fi
+  if [ "$bm1" != none ] && [ "$bm1" = "$bm2" ] && [ "$bm3" != none ] && [ "$bm3" != "$bm1" ]; then
+    ok "session baseline: a resume or compaction of the same session_id keeps the baseline (even when another session starts in between), and a new session writes its own"
+  else
+    bad "the session baseline was rewritten on resume or compaction, or not written for a new session ($bm1 · $bm2 · $bm3)" "the stop gate's \"this session's changes\" shrinks to after the resume (run10 R10-08)"
+  fi
+  rm -rf "$bp"
 
   # One open workspace + an unfinished slice — does the briefing print the workspace name and that slice's "Read first" (before the first write after a new session or compaction)?
   # Also watches for a regression of the defect where the name came out empty with a single workspace (read dropped input without a trailing newline). A finished slice (✅) is skipped

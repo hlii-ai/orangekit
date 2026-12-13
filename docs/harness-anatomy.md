@@ -197,7 +197,8 @@ every session. **A warning that never turns off teaches people to ignore warning
    becomes context directly (the others are UserPromptSubmit and UserPromptExpansion). That property holds up
    the whole of the 3 rule tiers — see [§02](#02--the-3-rule-tiers--load-time--ownership).
 2. The session briefing — branch · HEAD · number of uncommitted changes · open workspaces.
-   At the same time it snapshots the working tree into `session-baseline.txt` — as `path+mtime+size`.
+   At the same time it snapshots the working tree into a per-session `session-baseline.<session_id>.txt` and leaves the HEAD of that moment in `session-base-head.<session_id>` — as `path+mtime+size`.
+   A resume or compaction of the same session_id does not rewrite them (rewriting shrinks "this session" to after the resume, and the stop gate cannot see the earlier changes · run10 R10-08).
    **Names alone are not enough**: a set of names carries "is it dirty" and not "did it change", so source
    that was already uncommitted at session start kept the gate silent no matter how much it was edited (fixed in v3.27.0).
    **This file is the baseline by which `build-gate` decides "what changed this session".**
@@ -286,7 +287,7 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
 
 1. Infinite-loop prevention is done **where the block is emitted** (`_block`) — a reason identical to the block just before it drops to a notice, and blocks for **the same reason** are issued at most 3 times per chain (the reason carries the remaining count, so it differs once the work advances · each kind stops at 30 for plan and 6 for verification).
    Bailing out on `stop_hook_active` alone would allow one block per prompt (3.51.0).
-2. Compare `session-baseline.txt` with the current snapshot using `comm` to pick out only the files
+2. Compare this session's baseline (`session-baseline.<session_id>.txt`, or the old name if absent) with the current snapshot using `comm` to pick out only the files
    **changed this session**, then keep only source extensions (excluding `.config.`/`.test.`/`.spec.`) and PRD documents. A PRD is judged by the state it carries —
    `Status: Draft` at the top, or a `[ ]` in §6 "Open items", is sent back. While only source counted, a design-only session was outside the gate altogether.
 3. **The decision is 3-state.** If `jq` is missing or the transcript cannot be read → announce
@@ -421,7 +422,7 @@ this is a case of making an exception where the rule harms the purpose and **wri
 | `.claude/.orangekit/hookrun.log` | every hook (`orangekit_heartbeat`) | the survival rate in `session-brief` · `doctor --usage` | 2000 rows → most recent 1000 |
 | `.claude/.orangekit/graph.log` | hooks (`orangekit_edge`) | edge traversal in `doctor --usage` | — |
 | `.claude/.orangekit/skilluse.log` | `track-skill` (skill names · `agent:<type>`) | the never-invoked list in `doctor --usage` · the reviewer-call verdict of `build-gate` | 5000 rows → most recent 2500 |
-| `.claude/.orangekit/session-baseline.txt` | `session-brief` | `build-gate` | overwritten every session. **One** thing, `orangekit_worktree_snapshot` in `common.sh`, owns the creation and comparison formula — two copies of it were the root of the v3.27.0 defect |
+| `.claude/.orangekit/session-baseline.<sid>.txt` · `session-base-head.<sid>` | `session-brief` (only at the first start of a session, path via `orangekit_session_base`) | `build-gate` (the old names `session-baseline.txt` · `session-base-head` if absent) | a resume or compaction only touches the snapshot, and the pair of a session not resumed for over 7 days is deleted. **One** thing, `orangekit_worktree_snapshot` in `common.sh`, owns the creation and comparison formula — two copies of it were the root of the v3.27.0 defect |
 
 There is **only one** reason the location can be redirected with `ORANGEKIT_STATE_DIR` / `ORANGEKIT_HANDOFF_DIR`:
 when `doctor --self-test` injects fixtures the hooks really do run, so without isolation

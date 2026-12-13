@@ -47,12 +47,16 @@ orangekit_edge "build" "build-gate"   # automatic at Stop — records the traver
 # what is left and the times, so it changes as work moves on — counted per kind, a plan with 370 screens left was released after three blocks, and one false positive spent the whole share of its kind (a long build run, 2026-12).
 # Each kind still stops somewhere: plan 30 (the remaining count shrinks, so the reason changes) · verify 6 (its reason changes with the time, so a false positive could repeat for long). The platform also cuts off at 8 consecutive stops without a tool call.
 _kind_cap() { if [ "$1" = plan ]; then printf 30; else printf 6; fi; }
+# "The block just before" — verify is compared **with verify**. Judged by the last line of the log, a plan block wedged in between released the demotion of a verify reason,
+# and with the state unchanged it alternated verify → plan → verify → plan … up to the cap (3.55.3 review: every session that could not run verification). Plan is the last line as is —
+# when a stale verify block is in between, blocking the same plan reason again is the intent of ⓑ.
+_last_of() { if [ "$1" = verify ]; then { grep '^verify ' "$2" 2>/dev/null || true; } | tail -1; else tail -1 "$2" 2>/dev/null || true; fi; }
 _would_degrade() {   # $1 kind  $2 reason — would `_block` lower this reason to a notice? (no side effects). Not so at the first stop of a new chain
   local kind="$1" reason="$2" sid log last n same key
   [ "$STOP_ACTIVE" = "true" ] || return 1
   sid=${SESSION_ID//[^A-Za-z0-9._-]/}; log="$(orangekit_state_dir)/stop-blocks.${sid:-nosession}"
   key="$kind $(printf '%s' "$reason" | cksum | awk '{ print $1 }')"
-  last=$(tail -1 "$log" 2>/dev/null || true)
+  last=$(_last_of "$kind" "$log")
   n=$(orangekit_num "$(grep -c "^$kind " "$log" 2>/dev/null || true)"); same=$(orangekit_num "$(grep -cxF "$key" "$log" 2>/dev/null || true)")
   [ "$last" = "$key" ] || [ "$same" -ge 3 ] || [ "$n" -ge "$(_kind_cap "$kind")" ]
 }
@@ -63,7 +67,7 @@ _block() {   # $1 kind (verify · plan)  $2 reason
   # The repeat record is only consulted at a stop **that follows a send-back** (`stop_hook_active`) — the first stop of a new prompt is a new chain, so the record is cleared.
   # (without telling chains apart, the gate goes silent when the next prompt ends in the same state)
   [ "$STOP_ACTIVE" = "true" ] || rm -f "$log" 2>/dev/null || true
-  last=$(tail -1 "$log" 2>/dev/null || true)
+  last=$(_last_of "$kind" "$log")
   n=$(orangekit_num "$(grep -c "^$kind " "$log" 2>/dev/null || true)"); same=$(orangekit_num "$(grep -cxF "$key" "$log" 2>/dev/null || true)")
   if [ "$last" = "$key" ] || [ "$same" -ge 3 ] || [ "$n" -ge "$(_kind_cap "$kind")" ]; then
     orangekit_emit_notice "Stop" "$(printf '%s\n\n(Already sent back for the same reason — not blocking any more. What remains is as above)' "$reason")"
@@ -85,7 +89,8 @@ git rev-parse --git-dir >/dev/null 2>&1 || exit 0
 # A snapshot line is `path<TAB>mtime<TAB>size` (common.sh · orangekit_worktree_snapshot).
 # Comparing names alone drops **a source file that was already uncommitted at session start**
 # out of the difference no matter how much it changed — the gate went silent on the most common path of all, resuming work.
-BASELINE="$(orangekit_state_dir)/session-baseline.txt"
+BASELINE=$(orangekit_session_base session-baseline.txt "$SESSION_ID"); [ -f "$BASELINE" ] || BASELINE="$(orangekit_state_dir)/session-baseline.txt"   # the session file → the old name when absent
+_BASEHEAD=$(orangekit_session_base session-base-head "$SESSION_ID"); [ -f "$_BASEHEAD" ] || _BASEHEAD="$(orangekit_state_dir)/session-base-head"
 CURRENT=$(orangekit_worktree_snapshot)
 
 # **Committed** changes of this session are "changed" too. The snapshot difference sees only uncommitted changes, but a flow that commits per slice has a clean tree at the end —
@@ -94,7 +99,7 @@ CURRENT=$(orangekit_worktree_snapshot)
 # With no baseline (before the first commit · an old session) or HEAD unchanged, git is not called any further — a session that did no work costs 0.
 # Other people's commits brought in by pull · rebase get mixed in here, but 1-b filters again by "files this session's transcript touched".
 COMMITTED=""
-_bh=$(cat "$(orangekit_state_dir)/session-base-head" 2>/dev/null || true)
+_bh=$(cat "$_BASEHEAD" 2>/dev/null || true)
 if [ -n "$_bh" ]; then
   _hd=$(git rev-parse --verify -q HEAD 2>/dev/null || true)
   if [ -n "$_hd" ] && [ "$_hd" != "$_bh" ] && git cat-file -e "$_bh^{commit}" 2>/dev/null; then
@@ -890,9 +895,12 @@ _usage_gate() {
   [ "$any" -eq 0 ] || _UG_NOTE="Exemption status (per latest lines) — ${w_n} dead-end screen exemption(s) · ${s_n} screen(s) with exploration off · ${e_n} PRD exclusion(s). Not blocked, but this is the place to read whether the reasons (deadEndOk · excluded in the flow file) hold."
   return 0
 }
-# The plan gates (2-e · 2-f) are evaluated not only when verification ran but **also when it ran but is stale** — at the moment a repeated verify block drops to a notice
-# the plan gate must still be able to block (calm-weather rehearsal: plan block → verify block → verify repeats → the plan was never evaluated again and was released)
-PLAN_EVAL=0; { [ "$BUILD_RAN" -eq 1 ] || [ -n "${STALE_VERIFY:-}" ]; } && PLAN_EVAL=1
+# The plan gates (2-e to 2-h) are evaluated **regardless of whether verification ran** (when the stop is inside a chain) — at the moment a repeated verify block drops to a notice the plan gate must still be able to block.
+# The order of emission is unchanged: when verification did not run the verify block comes first, and a plan reason goes out only where the verify reason would be demoted (at the bottom).
+# Before, they were evaluated only "when verification ran or was stale", so a project that cannot run verification (the declared platform directory is missing) was released after one verify block
+# without plan · review · usage-test · screen-comparison ever being evaluated (run10 R10-08: ended with slices 25/27 still open).
+# But at the first stop of a new chain with verification not run, a plan reason cannot go out anyway (the verify block comes first) — then the evaluation cost (screen files x calls) is not paid.
+PLAN_EVAL=0; { [ "$BUILD_RAN" -eq 1 ] || [ -n "${STALE_VERIFY:-}" ] || [ "$STOP_ACTIVE" = "true" ]; } && PLAN_EVAL=1
 if [ "$PLAN_EVAL" -eq 1 ]; then
   _mt=$(_missing_tables 2>/dev/null || true)
   if grep -q '^FR$' <<<"$_mt"; then
@@ -981,8 +989,8 @@ _TEST_RE='\.(test|spec)\.|(^|/)__tests__/|(^|/)tests?/|_test\.go$|(^|/)test_[^/]
 # When the start time is unknown it is the old judgement (pass if there is even one line in the whole record), and when a reviewer line has no time it is undecidable (pass).
 _session_start_iso() {   # stdout: the session start as a UTC ISO time · nothing when unknown
   local f e
-  for f in session-base-head; do   # SessionStart writes it anew each session (session-baseline.txt is written at the same time, but only one reference is kept)
-    f="$(orangekit_state_dir)/$f"; [ -f "$f" ] || continue
+  for f in "$_BASEHEAD"; do   # SessionStart writes it at the session's first start (resume · compaction do not rewrite it — session-baseline is written at the same time, but only one reference is kept)
+    [ -f "$f" ] || continue
     e=$(stat -c '%Y' "$f" 2>/dev/null || true); [[ "$e" =~ ^[0-9]+$ ]] || e=$(stat -f '%m' "$f" 2>/dev/null || true)
     [[ "$e" =~ ^[0-9]+$ ]] || continue
     date -u -d "@$e" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -r "$e" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true
@@ -1336,7 +1344,11 @@ else
 fi
 # If the verify reason is the same as the block just before it and would drop to a notice, but the plan reason can still block, emit the plan block — one JSON per stop.
 # (the hole where the plan gate was not even evaluated when verify repeated and released: calm-weather rehearsal 2026-12-06)
-if [ -n "$FR_BLOCK" ] && _would_degrade verify "$_vmsg" && ! _would_degrade plan "$FR_BLOCK"; then
+# But if this chain has no plan block yet and that state was already announced at a previous prompt (closure-seen), do not switch — the repeat where the same plan block
+# went out at every prompt in a session that could not run verification (3.55.3 review · same rule as ⓒ). If the plan moves on (the key changes) it blocks again.
+_sbl="$(orangekit_state_dir)/stop-blocks.$(s=${SESSION_ID//[^A-Za-z0-9._-]/}; printf '%s' "${s:-nosession}")"
+if [ -n "$FR_BLOCK" ] && _would_degrade verify "$_vmsg" && ! _would_degrade plan "$FR_BLOCK" \
+   && { [ -z "$PLAN_KEY" ] || [ "$(cat "$(orangekit_state_dir)/closure-seen" 2>/dev/null || true)" != "$PLAN_KEY" ] || grep -q '^plan ' "$_sbl" 2>/dev/null; }; then
   _emit_plan
 else
   _block verify "$_vmsg"

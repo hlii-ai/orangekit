@@ -241,6 +241,15 @@ orangekit_state_dir() {
   printf '%s' "${ORANGEKIT_STATE_DIR:-${ORANGEKIT_ROOT:-.}/.claude/.orangekit}"
 }
 
+# Path of a session baseline file — $1 session-baseline.txt | session-base-head  $2 session_id. One per session (another session starting in the same
+# checkout does not overwrite this session's baseline · run10 R10-08 review). The writer (session-brief) and the reader (build-gate) fix the path with this one function.
+# With no id it is the old name, and the reader falls back to the old name when that session's file is missing (a session started before the upgrade).
+orangekit_session_base() {
+  local d sid; d=$(orangekit_state_dir); sid=${2//[^A-Za-z0-9._-]/}
+  if [ -n "$sid" ]; then case "$1" in *.txt) printf '%s/%s.%s.txt' "$d" "${1%.txt}" "$sid" ;; *) printf '%s/%s.%s' "$d" "$1" "$sid" ;; esac
+  else printf '%s/%s' "$d" "$1"; fi
+}
+
 # Where handoff artifacts go. Overridable for the same reason as `orangekit_state_dir` —
 # when --self-test injects PreCompact/SessionEnd fixtures, handoff writes into the **real**
 # dev/handoff/, and rotation (keep the latest 10) pushed out real restore material.

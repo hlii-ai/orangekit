@@ -164,12 +164,25 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
   # Snapshot at session start — the baseline build-gate uses to tell "what changed this session".
   # The format (path+mtime+size) and the computation are held solely by common.sh's orangekit_worktree_snapshot —
   # rewriting the pipeline here would diverge from the copy on the build-gate side.
+  # A "session" is one session_id — a resume or compaction of the same id does not rewrite the baseline. Rewriting made the changes up to then
+  # "outside this session", and the stop gate looked only after the resume (run10 R10-08: an 8-hour session judged as 2 changes · the Costly-review omission judged from the resume time too).
+  # Same definition as the transcript index seeing the whole session by the same session_id. The files are separate per session (orangekit_session_base). With no id (manual run) it is always rewritten.
   mkdir -p "$(orangekit_state_dir)" 2>/dev/null || true
-  orangekit_worktree_snapshot > "$(orangekit_state_dir)/session-baseline.txt" 2>/dev/null || true
-  # HEAD when the session started — the baseline the stop gate uses to count "changes this session **committed**". The snapshot sees only
-  # uncommitted changes, so a flow that commits per slice (the agent-team default) ends with a clean tree and the gate slipped out as "nothing changed" (measured 2026-12).
-  # A repository before its first commit has no HEAD — the file is left empty as "no baseline" (the gate then looks at uncommitted changes only).
-  { git rev-parse --verify -q HEAD 2>/dev/null || true; } > "$(orangekit_state_dir)/session-base-head" 2>/dev/null || true
+  _bsid=$({ orangekit_field "$INPUT" '.session_id' || true; } | tr -cd 'A-Za-z0-9._-')
+  _bsnap=$(orangekit_session_base session-baseline.txt "$_bsid"); _bhead=$(orangekit_session_base session-base-head "$_bsid")
+  if [ -z "$_bsid" ] || [ ! -f "$_bsnap" ] || [ ! -f "$_bhead" ]; then
+    orangekit_worktree_snapshot > "$_bsnap" 2>/dev/null || true
+    # HEAD when the session started — the baseline the stop gate uses to count "changes this session **committed**". The snapshot sees only
+    # uncommitted changes, so a flow that commits per slice (the agent-team default) ends with a clean tree and the gate slipped out as "nothing changed" (measured 2026-12).
+    # A repository before its first commit has no HEAD — the file is left empty as "no baseline" (the gate then looks at uncommitted changes only).
+    { git rev-parse --verify -q HEAD 2>/dev/null || true; } > "$_bhead" 2>/dev/null || true
+    # A file is made per session, so the baselines of other sessions not resumed for over 7 days are removed as a pair (a snapshot is proportional to the repository size).
+    # "Untouched" is the modification time of the snapshot — a resume or compaction touches only the snapshot (base-head's modification time is the session start time, so it is left alone)
+    { find "$(orangekit_state_dir)" -maxdepth 1 -name 'session-baseline.*.txt' -mtime +7 2>/dev/null || true; } | while IFS= read -r _o; do
+      _os=${_o##*/session-baseline.}; rm -f "$_o" "$(orangekit_state_dir)/session-base-head.${_os%.txt}" 2>/dev/null || true; done
+  else
+    touch "$_bsnap" 2>/dev/null || true
+  fi
   # build-gate's UI render notice fires once per session. The marker is opened here —
   # a warning that never turns off teaches people to ignore it.
   rm -f "$(orangekit_state_dir)/ui-notice.stamp" 2>/dev/null || true
