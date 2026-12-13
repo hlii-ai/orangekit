@@ -2305,10 +2305,10 @@ SKCASES
     _tl R "$nd/skills/dev-docs-generator/SKILL.md" 5 > "$nd/tr/docs-md-ghost.jsonl"
     _gate() {   # $1 tool $2 path or command (\n allowed) $3 transcript (-=none) $4 session
       local a; a=$(printf '%b' "$2")
-      _jqraw -nc --arg t "$1" --arg a "$a" --arg tp "$3" --arg s "$4" --arg cwd "$nd" --arg aid "${gaid:-}" --arg pr "${gprompt:-}" \
+      _jqraw -nc --arg t "$1" --arg a "$a" --arg tp "$3" --arg s "$4" --arg cwd "$nd" --arg aid "${gaid:-}" --arg pr "${gprompt:-}" --arg st "${gstype:-}" \
         '{session_id:$s,cwd:$cwd,tool_name:$t,hook_event_name:"PreToolUse"}
          + (if $aid=="" then {} else {agent_id:$aid} end)
-         + (if $t=="Bash" then {tool_input:{command:$a}} else {tool_input:({file_path:$a,content:"x",old_string:"a",new_string:"b"} + (if $pr=="" then {} else {prompt:$pr} end))} end)
+         + (if $t=="Bash" then {tool_input:{command:$a}} else {tool_input:({file_path:$a,content:"x",old_string:"a",new_string:"b"} + (if $pr=="" then {} else {prompt:$pr} end) + (if $st=="" then {} else {subagent_type:$st} end))} end)
          + (if $tp=="-" then {} else {transcript_path:$tp} end)' \
         | _envi PATH="$PATH" HOME="$HOME" CLAUDE_PROJECT_DIR="$nd" ORANGEKIT_STATE_DIR="$nd/.state" CLAUDE_PLUGIN_ROOT="$ROOT" \
             bash "$ROOT/scripts/security-check.sh" >"$nd/out" 2>"$nd/err"
@@ -2466,11 +2466,33 @@ CASES
     gprompt='Implement S1. The map may be replaced with SVG'
     _gcase 2 "The brief is a slice id + the tasks.md path" Agent x none "dg-n1" "[delegation] only a slice id and no tasks.md path (a rewritten brief) -> blocked"
     gprompt='S2를 구현'
-    _gcase 2 "Blocked-by items are not finished" Task x none "dg-n2" "[delegation] an id with a Korean particle attached (S2를) · named Task -> the same judgement (the blocker comes first)"
-    gprompt='Look into the code around S20'
-    _gcase 0 - Agent x none "dg-p2" "[delegation] a similar id (S20) is not S2 -> pass"
+    _gcase 2 "has no tasks.md path" Task x none "dg-n2" "[delegation] an id with a Korean particle attached (S2를) · named Task · no path -> asks for the path (Blocked-by is looked at only in delegations that named the path)"
+    gprompt='Implement the upload code that puts files in the S3 bucket'
+    _gcase 2 "has no tasks.md path" Agent x none "dg-n3" "[delegation] R10-09 a path-less \"S3\" (object storage) -> a path hint once, not an unrelated \"Blocked by\""
+    gstype=Explore; gprompt='Look into the code around S20'
+    _gcase 0 - Agent x none "dg-p2" "[delegation] a read-only type (Explore) · a similar id (S20) -> pass"
     gprompt='Look into the authentication flow in the codebase'
-    _gcase 0 - Agent x none "dg-p3" "[delegation] a delegation that does not point at a slice (research · review) -> pass"
+    _gcase 0 - Agent x none "dg-p3" "[delegation] a research by a read-only type (Explore) -> pass"
+    gstype=orangekit-product:orangekit-reviewer
+    _gcase 0 - Agent x none "dg-p4" "[delegation] a reviewer type -> pass (not an implementation delegation)"
+    gstype=""; gprompt='Implement the login · signup screens of apps/mobile with Expo Router'
+    _gcase 2 "names no slice" Agent x none "dg-ns1" "[delegation] R10-09 an unfinished plan exists but the work is handed off by domain with no slice · path (the real shape of run10) -> blocked once"
+    _gcase 2 "names no slice" Agent x none "dg-ns1" "[delegation] a retry inside the same session window (30 seconds) -> blocked"
+    touch -t 202001010000 "$nd/.state/deleg-gate.noslice.dg-ns1" 2>/dev/null
+    _gcase 0 - Agent x none "dg-ns1" "[delegation] after the window -> pass (the escape for a delegation that is not implementation)"
+    gstype=general-purpose
+    _gcase 2 "names no slice" Agent x none "dg-ns2" "[delegation] the general-purpose type is a writing agent too -> blocked once"
+    gprompt='Research the Expo SDK 57 changes on the web. Do not edit files'
+    _gcase 0 - Agent x none "dg-ns3" "[delegation] the prompt declares itself read-only -> pass (not an implementation delegation)"
+    gprompt='Implement the apps/mobile auth screens. Do not modify the existing tests'
+    _gcase 2 "names no slice" Agent x none "dg-ns7" "[delegation] a ban clause in an implementation brief (do not modify the tests) is not a read-only declaration -> blocked once"
+    gprompt='Continue implementing what is left in dev/active/feat/tasks.md'
+    _gcase 0 - Agent x none "dg-ns4" "[delegation] no id but the tasks.md path is named -> pass (it pointed at the plan)"
+    gstype=web-fetch; gprompt='Summarize the changes at https://docs.expo.dev'
+    _gcase 0 - Agent x none "dg-ns5" "[delegation] a dedicated type outside any name list (web-fetch etc.) -> pass"
+    gstype=orangekit-product:orangekit-reviewer; gprompt='review S2 changes'
+    _gcase 0 - Agent x none "dg-ns6" "[delegation] a reviewer naming a slice is not blocked for a path"
+    gstype=""
     gprompt='S3 integration verification — dev/active/feat/tasks.md'
     _gcase 2 "S3 <- blocked by S1" Agent x none "dg-b2" "[delegation] S3, blocked by \"all previous slices\" -> blocked, naming the open earlier slice"
     # Updating the checks (fixing the reason) passes immediately even inside the window
@@ -2495,6 +2517,12 @@ CASES
     _gcase 0 - Agent x none "dg-o1" "[delegation] a task list with one slice (a scale the main session does itself) -> pass"
     nd="$pfbase/pf-prd"; gprompt='Implement S1'
     _gcase 0 - Agent x none "dg-o2" "[delegation] no tasks.md -> pass"
+    nd="$pfbase/dgc"; mkdir -p "$nd/tr" "$nd/dev/active/feat"; cp "$pfbase"/tr/*.jsonl "$nd/tr/"
+    printf '# Work\n\n### S1. Contract\n- [x] a\n\n### S2. Screens\n- [x] b\n' > "$nd/dev/active/feat/tasks.md"
+    gprompt='Polish the login screen of apps/mobile'
+    _gcase 0 - Agent x none "dg-o3" "[delegation] the plan is fully checked (0 unfinished) -> a slice-less delegation passes too"
+    mkdir -p "$nd/dev/active/w2"; printf '# Work\n\n### S1. One\n- [ ] a\n' > "$nd/dev/active/feat/tasks.md"; printf '# Work\n\n### S1. One\n- [ ] b\n' > "$nd/dev/active/w2/tasks.md"
+    _gcase 0 - Agent x none "dg-o4" "[delegation] two task lists with 1 slice each (2 when merged) -> pass (counted per task list)"
     gprompt=""; nd="$pfbase"
     [ "$gbad" -eq 0 ] && ok "security-check: delegation gate $((gok-dgok0))/$((gok-dgok0)) — re-delegation · an open \"Blocked by\" · a brief with no path are blocked once (30-second window), and fixing the reason passes at once, as do after the window and not a target"
     # ── Shared run gate — enforcing P4 "Parallel" (run9 #8 · #15 · #23b: 197 builds · 190 boots across subagents) ──
@@ -2546,6 +2574,19 @@ CASES
     printf '## Verification path\n- Verification: `make test`\n' > "$srn/dev/active/b-other/plan.md"; mv "$srn/dev/active/feat/plan.md" "$srn/dev/active/feat/plan.bak"
     _gcase 0 - Agent x none "sr-11" "[shared run] if the named work has no plan.md it is not judged — it does not move on to another unfinished work's plan.md"
     mv "$srn/dev/active/feat/plan.bak" "$srn/dev/active/feat/plan.md"; rm -rf "$srn/dev/active/a-old" "$srn/dev/active/b-other"
+    # R10-09 label variants — bold · the Korean spelling are the same line (read by meaning, not by shape)
+    nd="$pfbase/sr-b"; mkdir -p "$nd/tr" "$nd/dev/active/feat"; cp "$pfbase"/tr/*.jsonl "$nd/tr/"
+    printf '# Work\n\n### S1. Contract\n- Blocked by: none\n- [ ] a\n\n### S2. Screens\n- Blocked by: none\n- [ ] b\n' > "$nd/dev/active/feat/tasks.md"
+    printf '## Verification path\n- **Shared run**: `pnpm build` · `pnpm start` · http://localhost:3000\n' > "$nd/dev/active/feat/plan.md"
+    gprompt='S1 — dev/active/feat/tasks.md'
+    _gcase 0 - Agent x none "sr-b1" "[shared run] a bold label is read as a filled line -> the delegation passes"
+    printf '## Verification path\nThe Shared run is written below: one server\n* **Shared run** (once per source state): `pnpm build` · `pnpm start`\n' > "$nd/dev/active/feat/plan.md"
+    _gcase 0 - Agent x none "sr-b3" "[shared run] a prose line (\"Shared run is ...:\") is skipped, and a * list marker · bold · parenthetical tail line is read -> the delegation passes"
+    printf '## Verification path\n- **공유 실행**: `pnpm build` · `pnpm start`\n' > "$nd/dev/active/feat/plan.md"
+    _gcase 0 - Agent x none "sr-b4" "[shared run] the Korean spelling the fork still accepts (공유 실행) -> the delegation passes"
+    gprompt=""; gaid="agent-b1"
+    _gcase 2 "There is one shared run" Bash "pnpm build" none "sr-b2" "[shared run] a subagent running the command declared on that line -> blocked (a label variant does not switch the gate off)"
+    gaid=""
     nd="$dgd"; gprompt='S1 — dev/active/feat/tasks.md'
     _gcase "*" "!The shared run is empty" Agent x none "sr-6" "[shared run] work with no plan.md (an old plan) -> not blocked for this reason"
     gprompt=""; nd="$pfbase"
@@ -3928,9 +3969,9 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     gfxfr='| F-phone | S1 | /join | t.test |\n| R-01 | S1 | /join | t.test |\n'
     gfxhead='# Work\n\n## FR mapping\n| FR | Slice | Endpoint | Test |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n'
     mkdir -p "$up/.claude/.orangekit"
-    for gcase in "F-/R- both unresolved|block|F-phone|F-/R-" "only R-01 unresolved|block|R-01|F-/R-" "F-/R- mapping rows all present|pass||" "blank cell in an F-/R- row|block|blank cell|F-/R-" "F-/R- exclusion decision|pass||" "stack pin mismatch ~57 <-> ~58|block|Stack pin violation: expo pinned ~57 <-> package.json ~58|" "stack pin match|pass||" "stack pin target undeclared|pass|undecidable|" "stack pin workspace spec|pass|undecidable|" "stack pin match — no warning|pass|!undecidable|" "acceptance item unresolved (only 1 mapped)|block|FR-1/2|acceptance-criteria item" "acceptance items all mapped|pass||" "acceptance items grouped FR-1/1,2,3|pass||" "acceptance items wildcard FR-1/*|block|FR-1/1|acceptance-criteria item" "acceptance items exclusion decision|pass||" "acceptance items — form 1 (no 3.4)|pass||" "acceptance items an FR with only one item|pass||"; do
+    for gcase in "F-/R- both unresolved|block|F-phone|F-/R-" "only R-01 unresolved|block|R-01|F-/R-" "F-/R- mapping rows all present|pass||" "blank cell in an F-/R- row|block|blank cell|F-/R-" "F-/R- exclusion decision|pass||" "stack pin mismatch ~57 <-> ~58|block|Stack pin violation: expo pinned ~57 <-> package.json ~58|" "stack pin match|pass||" "stack pin undeclared — in progress|block|unfinished items|!declared in no package.json" "stack pin undeclared — closing|block|expo pinned ~57 — declared in no package.json|" "stack pin undeclared — closing · plan without checkboxes|pass|undecidable|" "stack pin undeclared — closing · exclusion line|block|left-pad pinned ^1|!expo pinned" "stack pin — closing · runtimes · display names (Node.js · PostgreSQL · React Native)|pass|undecidable|" "stack pin undeclared — closing · plan-only new work|pass|undecidable|" "stack pin workspace spec|pass|undecidable|" "stack pin match — no warning|pass|!undecidable|" "acceptance item unresolved (only 1 mapped)|block|FR-1/2|acceptance-criteria item" "acceptance items all mapped|pass||" "acceptance items grouped FR-1/1,2,3|pass||" "acceptance items wildcard FR-1/*|block|FR-1/1|acceptance-criteria item" "acceptance items exclusion decision|pass||" "acceptance items — form 1 (no 3.4)|pass||" "acceptance items an FR with only one item|pass||"; do
       IFS='|' read -r glabel gwant gneed gneed2 _ <<< "$gcase"
-      printf "$gfxprd" > "$up/dev/docs/prd/prd-x.md"; rm -f "$up/package.json"
+      printf "$gfxprd" > "$up/dev/docs/prd/prd-x.md"; rm -f "$up/package.json"; rm -rf "$up/dev/active/mobile"
       case "$glabel" in
         "F-/R- both unresolved") printf "$gfxhead" > "$up/dev/active/feat/tasks.md" ;;
         "only R-01 unresolved") printf "$gfxhead"'| F-phone | S1 | /join | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
@@ -3957,7 +3998,16 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
           case "$glabel" in
             *mismatch*) printf '{"dependencies":{"expo":"~58.0.1","left-pad":"^1.3.0"}}\n' > "$up/package.json" ;;
             "stack pin match"*) printf '{"dependencies":{"expo":"~57.0.2"},"devDependencies":{"left-pad":"^1.0.0"}}\n' > "$up/package.json" ;;
-            *undeclared*) printf '{"dependencies":{"react":"^19"}}\n' > "$up/package.json" ;;
+            *undeclared*) printf '{"dependencies":{"react":"^19"}}\n' > "$up/package.json"
+                      case "$glabel" in
+                        *"in progress"*) printf -- '- [ ] S2 remaining slice\n' >> "$up/dev/active/feat/tasks.md" ;;
+                        *"without checkboxes"*) ;;
+                        *"exclusion line"*) printf -- '- [x] S1 done\n\n- Excluded: expo push notification screen\n- Excluded: `Expo` (mobile), react-native — phase 2 plan\n' >> "$up/dev/active/feat/tasks.md" ;;
+                        *"plan-only"*) printf -- '- [x] S1 done\n' >> "$up/dev/active/feat/tasks.md"; mkdir -p "$up/dev/active/mobile"; printf '# Plan\n' > "$up/dev/active/mobile/plan.md" ;;
+                        *) printf -- '- [x] S1 done\n' >> "$up/dev/active/feat/tasks.md" ;;
+                      esac ;;
+            *runtimes*) printf "$gfxprd"'### Stack pins\n\n| Target | Pin | Grounds |\n| --- | --- | --- |\n| expo | ~57 | decision |\n| Node.js | 22 | decision |\n| PostgreSQL | 16 | decision |\n| React Native | 0.86 | decision |\n\n## 4. Next\n' > "$up/dev/docs/prd/prd-x.md"
+                      printf -- '- [x] S1 done\n' >> "$up/dev/active/feat/tasks.md"; printf '{"dependencies":{"expo":"~57.0.2","react-native":"0.86.1"}}\n' > "$up/package.json" ;;
             *workspace*) printf '{"dependencies":{"expo":"workspace:*","left-pad":"file:../lp"}}\n' > "$up/package.json" ;;
           esac ;;
       esac
@@ -3968,7 +4018,7 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
              | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
       if <<<"$gout" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         if [ "$gwant" = block ]; then
-          { <<<"$gout" grep -q -- "$gneed" && { [ -z "$gneed2" ] || <<<"$gout" grep -q -- "$gneed2"; }; } && ok "build-gate: F-/R- · stack pin · acceptance item — $glabel → blocked (reason matches)" \
+          { <<<"$gout" grep -q -- "$gneed" && { [ -z "$gneed2" ] || { [ "${gneed2#!}" != "$gneed2" ] && ! <<<"$gout" grep -q -- "${gneed2#!}"; } || <<<"$gout" grep -q -- "$gneed2"; }; } && ok "build-gate: F-/R- · stack pin · acceptance item — $glabel → blocked (reason matches)" \
             || bad "build-gate: F-/R- · stack pin · acceptance item — $glabel → blocked, but the reason differs" "the message must contain '$gneed' · '$gneed2'"
         else bad "build-gate: F-/R- · stack pin · acceptance item — $glabel → blocked (false positive)" "rows · exclusions · matches · undeclared · workspace specs · form 1 · an FR with only one item are not blocked"; fi
       elif [ "$gwant" != pass ]; then

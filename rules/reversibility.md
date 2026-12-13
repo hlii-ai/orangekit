@@ -90,7 +90,7 @@ makes both unusable. **Do not record trivial decisions.**
 - Date: YYYY-MM-DD
 - Situation: what had to be decided
 - Options: A / B (/ C) — **what each one gives up**
-- Choice: <what was picked> — user decision | automatic determination
+- Choice: <what was picked> — user decision | automatic determination (only for choices the input · PRD · plan did not settle — a choice that changes something already settled is the user's decision alone)
 - Rationale: why that one
 - Reversal: <the cost of undoing this decision. If it cannot be undone, write that>
 ```

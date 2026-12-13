@@ -30,6 +30,7 @@ When you add or modify a script·hook, actually run it → confirm exit 0 → co
 **Decision point** — when the outcome of a decision is hard to reverse or affects the user's workflow,
 present the options and the **real difference between them**, and let the user choose.
 Trivial decisions about **method** you settle yourself and proceed — do not ask on every decision.
+What the input, the PRD or the plan **already decided** (stack, platform, decisions) is not a decision point — implement it. If there is a reason to change it, raise a `[question]` and keep the decided option until answered (environment, time and parallel convenience are not reasons).
 
 **Context boundary** — decide it **when a phase ends** (design·implementation·QA). Do not decide mid-phase — continue, or split off only the remaining work to a subagent.
 Read from the top; the first "yes" is the answer. ① Does the next phase use this conversation as its **primary source**, or is there enough room left in the window → **continue**

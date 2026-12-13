@@ -564,14 +564,20 @@ _delegation_gate() {
     printf 'If the delegation is truly needed, calling again after about %s seconds is allowed — then take the sub-agent'"'"'s result and report it yourself.\n' "$_DELEG_WINDOW" >&2
     exit 2
   fi
-  # ② ③ — the main session's implementation delegation. Judged only when the prompt points at a slice id in tasks.md
+  # ② ③ — the main session's implementation delegation. The key is "is there an unfinished plan" — judging only delegations that named a slice id left every delegation
+  # that named none (the plan never opened, work re-split by domain) unjudged (run10 R10-09: 14 of 15 delegations unjudged, tasks.md checks 0). Read-only types (research · planning · review) are not looked at.
   [ -n "$ORANGEKIT_ROOT" ] && [ -d "$ORANGEKIT_ROOT/dev/active" ] || return 0
   command -v jq >/dev/null 2>&1 || return 0
-  local f r; local -a tfa=()
+  local f r wr=1; local -a tfa=()
+  # Only general-purpose / writing types (no type · general-purpose · claude) are judged — dedicated types (research · review · scanner · evaluation ...) are all left out without chasing a name list (3.55.4 review: a dedicated type outside the exemption list was blocked)
+  case "$(printf '%s' "$INPUT" | jq -r '.tool_input.subagent_type // empty' 2>/dev/null || true)" in
+    ''|general-purpose|claude) ;;
+    *) wr=0 ;;
+  esac
   for f in "$ORANGEKIT_ROOT"/dev/active/*/tasks.md; do if [ -f "$f" ] && [ "${#tfa[@]}" -lt 8 ]; then tfa+=("$f"); fi; done
   [ "${#tfa[@]}" -gt 0 ] || return 0
   r=$(printf '%s' "$INPUT" | jq -r '.tool_input.prompt // empty' 2>/dev/null \
-      | LC_ALL=C awk '
+      | LC_ALL=C awk -v wr="$wr" '
         function has(p, w,   k, pre, post) {   # is the id in the prompt on a word boundary (byte locale — a Korean particle attached still counts as a boundary)
           k = index(p, w)
           while (k > 0) { pre = (k > 1) ? substr(p, k - 1, 1) : ""; post = substr(p, k + length(w), 1)
@@ -579,26 +585,42 @@ _delegation_gate() {
             p = substr(p, k + 1); k = index(p, w) }
           return 0 }
         FILENAME == "-" { prompt = prompt "\n" $0; next }
-        FNR == 1 { cur = 0 }
+        FNR == 1 { cur = 0; fn++ }
         /^###+[ \t]+[A-Za-z]+[0-9]+[A-Za-z0-9]*[.:)]?([ \t]|$)/ {
           t = $0; sub(/^#+[ \t]+/, "", t); sub(/[.:)]?([ \t].*)?$/, "", t)
-          n++; id[n] = t; open[n] = 0; blk[n] = ""; cur = n; next }
+          n++; id[n] = t; open[n] = 0; blk[n] = ""; cur = n; sf[n] = fn; nf[fn]++; next }
         /^##[ \t]/ { cur = 0 }
         cur && /^[ \t]*-[ \t]*(막는 것|Blocked by|Depends on)[^:]*:/ { b = $0; sub(/^[^:]*:/, "", b); blk[cur] = b; next }
         cur && /^[ \t]*- \[ \]/ { open[cur] += gsub(/\[ \]/, "&") }
         END {
-          if (n < 2 || prompt == "") exit 0
-          for (i = 1; i <= n; i++) if (has(prompt, id[i])) { m++
+          if (prompt == "") exit 0
+          for (i = 1; i <= n; i++) if (nf[sf[i]] >= 2) big = 1
+          if (!big) exit 0
+          # Unfinished items are counted only in task lists with 2 or more slices (per task list — merging two 1-slice lists made two main-session-sized works switch the gate on)
+          path = (prompt ~ /tasks\.md/); for (i = 1; i <= n; i++) if (open[i] > 0 && nf[sf[i]] >= 2) o++
+          # A prompt that declares itself read-only is not an implementation delegation.
+          # Only when the object is all files / all code, and ignored if the prompt orders implementation (a ban clause in an implementation brief, "do not modify the tests", used to switch the judgement off)
+          ro = (prompt ~ /(파일|코드|아무것도)[^.\n]*(수정하지|고치지|편집하지)|[Dd]o(n.t| not) (edit|modify|change) (any )?(files?|code)|[Rr]ead-only (agent|task|investigation)/) && prompt !~ /(구현|만들어|[Ii]mplement)/
+          # ② Blocked-by is looked at only in delegations that named the tasks.md path — without a path, a matching id string alone (object storage "S3") was blocked by an unrelated prerequisite (run10)
+          for (i = 1; i <= n; i++) if (has(prompt, id[i])) { m++; if (!path) continue
             if (blk[i] ~ /(앞의 모든|모든 슬라이스|[Aa]ll (previous|prior|earlier|preceding))/) { for (j = 1; j < i; j++) if (open[j] > 0) printf "UNMET\t%s\t%s(%d open)\n", id[i], id[j], open[j] }
             else for (j = 1; j <= n; j++) if (j != i && open[j] > 0 && has(blk[i], id[j])) printf "UNMET\t%s\t%s(%d open)\n", id[i], id[j], open[j] }
-          if (m) print "REF"
-          if (m && prompt !~ /tasks\.md/) print "NOPATH" }' - "${tfa[@]}" 2>/dev/null) || return 0
+          if (m && path) print "REF"
+          if (m && !path && wr == 1) print "NOPATH"
+          else if (!m && !path && wr == 1 && !ro && o > 0) print "NOSLICE" }' - "${tfa[@]}" 2>/dev/null) || return 0
   [ -n "$r" ] || return 0
   local unmet; unmet=$(awk -F'\t' '$1 == "UNMET" { printf "  - %s <- blocked by %s\n", $2, $3 }' <<<"$r" | head -8)
   if [ -n "$unmet" ]; then
     _deleg_bounce blocked || return 0
     printf '⏸ Blocked-by items are not finished: the "Blocked by" of a slice this delegation points at still has unchecked items.\n%s\n' "$unmet" >&2
     printf 'Finish the prerequisite slices first. If they are already done, update the checks in that block together with the completion evidence; if the prerequisite is wrong, fix "Blocked by" in tasks.md and delegate again (the prerequisites written in the plan are carried by the task list, not by the conversation).\n' >&2
+    exit 2
+  fi
+  if grep -qx 'NOSLICE' <<<"$r"; then
+    _deleg_bounce noslice || return 0
+    printf '⏸ There is an unfinished plan but this delegation names no slice: when handing off implementation, the brief is a slice id + the tasks.md path.\n' >&2
+    printf 'Hand it off as a slice of `dev/active/<work>/tasks.md` (for example `S3 — dev/active/<work>/tasks.md`) so the receiving side reads that block'"'"'s scope, what to read first and completion evidence verbatim, and checks it off — if work is split outside the plan, every plan-bound check (prerequisites · shared run · completion evidence · reviews) is empty and the plan stays unchecked to the end.\n' >&2
+    printf 'If splitting differently from the plan is right, fix the slices in tasks.md first. Hand research · review to a dedicated type (Explore · Plan · a reviewer, etc.) or write "do not edit files" in the prompt and this check is not applied. If this delegation is not implementation, calling again after about %s seconds is allowed (.claude/rules/workflow-routing.md P4 "Delegating").\n' "$_DELEG_WINDOW" >&2
     exit 2
   fi
   if grep -qx 'NOPATH' <<<"$r"; then
@@ -623,7 +645,7 @@ _delegation_gate() {
     case "$pr" in *dev/active/?*/*) named=1 ;; esac
     if [ "$named" = 1 ]; then ppa=(); if [ "${#pna[@]}" -gt 0 ]; then ppa=("${pna[@]}"); fi; fi
     if [ "${#ppa[@]}" -gt 0 ]; then
-      und=$(LC_ALL=C awk '/^[ \t]*-[ \t]*(공용 실행|Shared run)[^:]*:/ { has[FILENAME] = 1; s = $0; sub(/^[^:]*:/, "", s)
+      und=$(LC_ALL=C awk '/^[ \t]*([-*+][ \t]*)?[*_`]*[ \t]*(공용 ?실행|공유 ?실행|[Ss]hared run)[*_`]*[ \t]*(\([^)]*\))?[ \t]*[*_`]*[ \t]*:/ { has[FILENAME] = 1; s = $0; sub(/^[^:]*:/, "", s)
               if (s ~ /(^|[^$])\{/ || (s !~ /`/ && s !~ /(없음|[Nn]one|N\/A)/)) { print FILENAME; done = 1; exit } }
             END { if (!done) for (i = 1; i < ARGC; i++) if (!(ARGV[i] in has)) { print ARGV[i]; exit } }' "${ppa[@]}" 2>/dev/null) || und=""
     fi
@@ -658,7 +680,7 @@ _shared_run_gate() {
             if (s == p) break }
           return s }
         FILENAME == "-" { if (!here) cmd = cmd "\n" $0; if ($0 ~ /<</) here = 1; next }
-        /^[ \t]*-[ \t]*(공용 실행|Shared run)[^:]*:/ {
+        /^[ \t]*([-*+][ \t]*)?[*_`]*[ \t]*(공용 ?실행|공유 ?실행|[Ss]hared run)[*_`]*[ \t]*(\([^)]*\))?[ \t]*[*_`]*[ \t]*:/ {
           s = $0; sub(/^[^:]*:/, "", s); if (s ~ /(^|[^$])\{/) next   # placeholder `{…}` — not a shell variable `${PORT}`
           while (match(s, /`[^`]+`/)) { d = norm(substr(s, RSTART + 1, RLENGTH - 2)); s = substr(s, RSTART + RLENGTH)
             if (d ~ /^[A-Za-z.\/]/ && d !~ /^(https?:|localhost|[0-9])/) decl[++n] = d } }

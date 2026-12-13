@@ -451,7 +451,7 @@ Put each norm in the cell that matches its nature and both failures are solved a
 
 | Tier | Medium | Load time | Owner | Update method | Size |
 | --- | --- | --- | --- | --- | --- |
-| **T0** operating contract | the **stdout** of the `session-brief` hook | every session unconditionally, before any file is opened | plugin | automatic (the project cannot touch it) | a 42-line budget for the file (4 comment lines included) · actually injects 37 lines |
+| **T0** operating contract | the **stdout** of the `session-brief` hook | every session unconditionally, before any file is opened | plugin | automatic (the project cannot touch it) | a 42-line budget for the file (4 comment lines included) · actually injects 38 lines |
 | **T1 always on** | `.claude/rules/workflow-routing.md` (**no** `paths:`) | every session (native behaviour) | project | drift detected by version stamp | measured by `doctor --inventory` |
 | **T1 conditional** | `.claude/rules/*.md` (`paths:` match) | when Claude **reads a matching file** | project | version stamp | varies by card (measured by `doctor --inventory`) |
 | **T2 reference** | plugin skills · axis guides | **only when invoked** | plugin | automatic | only the description is resident |
@@ -868,7 +868,7 @@ Let us follow one request all the way through.
 
 | # | What happens | Which device | Why there |
 | --- | --- | --- | --- |
-| 1 | The session opens. T0 operating contract 37 lines enter the context | **hook** `session-brief` → **T0** | No file has been opened yet, so the reversibility classification table has to go in here |
+| 1 | The session opens. T0 operating contract 38 lines enter the context | **hook** `session-brief` → **T0** | No file has been opened yet, so the reversibility classification table has to go in here |
 | 2 | At the same moment `workflow-routing.md` appears | **T1 always on** | Because it has no `paths:`. What to produce in what order is needed before any file is opened |
 | 3 | The briefing prints branch · uncommitted · hooks 5/5, and a working tree snapshot (path+mtime+size) is saved | **hook** | This snapshot becomes the baseline for step 9 |
 | 4 | It is "extending an existing feature", so per the routing table **P4 → P5**. P0~P3 are skipped | **T1 always on** | When the 4 entry conditions hold, no preparation document is produced. What gets frozen first inside P4 is §02-b |

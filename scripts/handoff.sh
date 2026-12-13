@@ -68,7 +68,7 @@ if [ -d "$ORANGEKIT_ROOT/dev/active" ]; then
       fi
       add "- file: \`${TF#$ORANGEKIT_ROOT/}\`"
       # Shared run — carry the address and command as they are so a session after compaction or resume does not start again what is already up (a placeholder line is skipped)
-      SR=$({ grep -m1 -E '^[[:space:]]*-[[:space:]]*(공용 실행|Shared run)[^:]*:' "$d/plan.md" 2>/dev/null || true; })
+      SR=$({ grep -m1 -E '^[[:space:]]*([-*+][[:space:]]*)?[*_`]*[[:space:]]*(공용 ?실행|공유 ?실행|[Ss]hared run)[*_`]*[[:space:]]*(\([^)]*\))?[[:space:]]*[*_`]*[[:space:]]*:' "$d/plan.md" 2>/dev/null || true; })
       case "$SR" in ''|*'{'*) ;; *) add "$SR" ;; esac
       # Slice status snapshot — the resuming session sees "which slice was in progress" per slice, not as a checkbox total.
       # (OT26 2026-11: in all 3 runs the tasks.md progress and the working tree disagreed on resume, and the next phase started anyway)

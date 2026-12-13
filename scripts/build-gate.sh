@@ -746,7 +746,16 @@ _fi_unmapped() {
   return 0
 }
 # 3.55.0 (contract C5 · #42) — compare the targets of the PRD "Stack pins" table with the declarations in the repository's package.json. A different major version (major.minor for 0.x) is a violation.
-# When no package.json declares it, or it is a workspace:/file:/link:/git/range spec, it is undecidable (report only). stdout: "VIOL\t<text>" · "UNDEC\t<target>"
+# A workspace:/file:/link:/git/range spec is undecidable (report only). When no package.json declares it, it is MISS — blocked only while the plan is closing (below).
+# MISS is emitted only when the target looks like an npm package name and is not a runtime · DB · another ecosystem's name (requirements · pyproject · go.mod ...) — the rest are undecidable (notice).
+# stdout: "VIOL\t<text>" · "UNDEC\t<target>" · "MISS\t<target>\t<pin>"
+_sp_not_npm() {   # $1 lowercase target -> 0 = a runtime · DB, or present in another ecosystem's manifest (not a package.json comparison target)
+  case "$1" in node|node.js|nodejs|npm|pnpm|yarn|bun|deno|python|java|go|golang|ruby|php|dotenv-cli|postgres|postgresql|mysql|mariadb|sqlite|redis|mongodb|docker|kubernetes) return 0 ;; esac
+  local _m
+  while IFS= read -r _m; do [ -n "$_m" ] && grep -qiwF -- "$1" "$_m" 2>/dev/null && return 0; done \
+    < <(find "$ORANGEKIT_ROOT" \( -name node_modules -o -name .git -o -name .venv -o -name venv \) -prune -o \( -name 'requirements*.txt' -o -name pyproject.toml -o -name go.mod -o -name Cargo.toml -o -name Gemfile -o -name pom.xml -o -name 'build.gradle*' -o -name composer.json \) -type f -print 2>/dev/null || true)
+  return 1
+}
 _stack_pin_check() {
   command -v jq >/dev/null 2>&1 || return 0
   local pfiles pins pkgs t pin f spec pk sk
@@ -755,7 +764,7 @@ _stack_pin_check() {
     /^#+[[:space:]]/ { match($0, /^#+/); lv = RLENGTH
       if ($0 ~ /^#+[[:space:]]+(스택 고정|Stack pins)/) { ins = 1; ls = lv } else if (ins && lv <= ls) ins = 0
       next }
-    ins && /^\|/ { n = split($0, c, "|"); t = c[2]; p = c[3]; gsub(/[`*[:space:]]/, "", t); gsub(/[`*[:space:]]/, "", p)
+    ins && /^\|/ { n = split($0, c, "|"); t = c[2]; p = c[3]; gsub(/[`*]/, "", t); gsub(/^[[:space:]]+|[[:space:]]+$/, "", t); gsub(/[`*[:space:]]/, "", p)
       if (t == "" || t ~ /^-+$/ || t ~ /^(대상|Target)$/ || p == "") next
       print t "\t" p }' 2>/dev/null | sort -u)
   [ -n "$pins" ] || return 0
@@ -767,10 +776,10 @@ _stack_pin_check() {
   while IFS=$'\t' read -r t pin; do
     [ -n "$t" ] || continue
     pk=$(_vkey "$pin"); [ -n "$pk" ] || continue
-    local found=0 undec=0
+    local found=0 undec=0 tl; tl=$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')
     while IFS= read -r f; do
       [ -n "$f" ] || continue
-      spec=$(jq -r --arg t "$t" '[.dependencies, .devDependencies, .peerDependencies] | map(select(type == "object") | .[$t] | select(type == "string")) | .[]' "$f" 2>/dev/null || true)
+      spec=$(jq -r --arg t "$tl" '[.dependencies, .devDependencies, .peerDependencies, .optionalDependencies] | map(select(type == "object") | .[$t] | select(type == "string")) | .[]' "$f" 2>/dev/null || true)
       [ -n "$spec" ] || continue
       while IFS= read -r s; do
         found=1
@@ -779,7 +788,9 @@ _stack_pin_check() {
         [ "$sk" = "$pk" ] || printf 'VIOL\tStack pin violation: %s pinned %s <-> %s %s\n' "$t" "$pin" "${f#"$ORANGEKIT_ROOT"/}" "$s"
       done <<<"$spec"
     done <<<"$pkgs"
-    if [ "$found" -eq 0 ] || [ "$undec" -eq 1 ]; then printf 'UNDEC\t%s\n' "$t"; fi
+    if [ "$found" -eq 0 ]; then
+      if [ -n "$pkgs" ] && [[ "$tl" =~ ^(@[a-z0-9._-]+/)?[a-z0-9._-]+$ ]] && ! _sp_not_npm "$tl"; then printf 'MISS\t%s\t%s\n' "$t" "$pin"; else printf 'UNDEC\t%s\n' "$t"; fi
+    elif [ "$undec" -eq 1 ]; then printf 'UNDEC\t%s\n' "$t"; fi
   done <<<"$pins"
   return 0
 }
@@ -936,11 +947,30 @@ if [ "$PLAN_EVAL" -eq 1 ]; then
   if [ -z "$FR_BLOCK" ]; then
     _sp=$(_stack_pin_check 2>/dev/null || true)
     _sp_v=$(awk <<<"$_sp" -F'\t' '$1 == "VIOL" { print "  - " $2 }')
-    _sp_u=$(awk <<<"$_sp" -F'\t' '$1 == "UNDEC" { printf "%s ", $2 }')
+    # A pin target declared nowhere while the plan is closing (zero unchecked in tasks.md) was left out, not "not built yet" — that target is blocked as a violation
+    # (run10 R10-10: the run finished having left out expo · react-native · drizzle-orm that the PRD pinned — raising a version was blocked but dropping it entirely only produced a notice).
+    # An unfinished plan · no plan stays a notice as before (what has not been built yet mid-work is not blocked).
+    # Closing = every in-progress work has a tasks.md, at least one checked [x], zero unchecked (checkbox markers - * + 1. all count). A work with no tasks.md yet is in progress.
+    # A pin outside this plan'"'"'s scope (a later phase) is taken out with `Excluded: <target> — reason` in tasks.md (the same grammar as the F-/R- exclusion).
+    _sp_x=""; _sp_cx=0; _sp_open=0
+    for _sp_d in "$ORANGEKIT_ROOT"/dev/active/*/; do
+      [ -d "$_sp_d" ] || continue
+      [ -f "$_sp_d/tasks.md" ] || { _sp_open=1; continue; }
+      grep -qE '^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]' "$_sp_d/tasks.md" 2>/dev/null && _sp_open=1
+      grep -qE '^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[[xX]\]' "$_sp_d/tasks.md" 2>/dev/null && _sp_cx=1
+      _sp_x="$_sp_x$(sed -nE 's/^[[:space:]]*[-*]?[[:space:]]*(제외|[Ee]xcluded?)[[:space:]]*:[[:space:]]*(.*)[[:space:]]+(—|-|–)[[:space:]].*/\2/p' "$_sp_d/tasks.md" 2>/dev/null \
+        | sed -E 's/\([^)]*\)//g; s/[`*]//g' | tr ',\n' '  ' | tr '[:upper:]' '[:lower:]')"
+    done
+    [ "$_sp_cx" -eq 1 ] || _sp_open=1
+    if [ "$_sp_open" -eq 0 ]; then
+      _sp_v=$(printf '%s\n%s' "$_sp_v" "$(awk <<<"$_sp" -F'\t' -v xs="$_sp_x" 'BEGIN { n = split(xs, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") ex[a[i]] = 1 }
+        $1 == "MISS" && !(tolower($2) in ex) { print "  - " $2 " pinned " $3 " — declared in no package.json" }')" | grep -v '^$' || true)
+    fi
+    _sp_u=$(awk <<<"$_sp" -F'\t' -v o="$_sp_open" '$1 == "UNDEC" || ($1 == "MISS" && o == 1) { printf "%s ", $2 }')
     # with only undecidable ones (no violation) it does not block, and the list is only announced by the notice below
     [ -z "$_sp_v" ] && [ -n "$_sp_u" ] && _SP_UNDEC="$_sp_u"
     if [ -n "$_sp_v" ]; then
-      FR_BLOCK=$(printf '**A package.json declares a version different from the PRD "Stack pins"** — a pin is something the user decided, with its grounds (it is not bumped to the latest).\n\n%s\n\nMake the declaration match the pin. If the pin is wrong, fix the PRD "Stack pins" table together with its grounds and tell the user.%s' \
+      FR_BLOCK=$(printf '**A package.json declares a version different from the PRD "Stack pins", or a target is not declared at all while the plan is closing** — a pin is something the user decided, with its grounds (it is not bumped to the latest or dropped).\n\n%s\n\nMake the declaration match the pin (implement a missing target as the PRD · plan says — if the pin is outside this plan'"'"'s scope, write `Excluded: <target> — reason` in tasks.md). If the pin is wrong, fix the PRD "Stack pins" table together with its grounds and tell the user.%s' \
         "$_sp_v" "$([ -n "$_sp_u" ] && printf '\n\n(undecidable — no declaration, or a workspace/file/range spec: %s)' "$_sp_u")")
     fi
   fi
