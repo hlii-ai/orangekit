@@ -721,7 +721,7 @@ _fi_unmapped() {
         id = c[2]; gsub(/[`*[:space:]]/, "", id)
         if (id !~ /^FR([-_ ]?|[-_]([A-Z][A-Z0-9]*[-_])+)[0-9]+$/) next
         s = c[acc]; delete seen; cnt = 0
-        while (match(s, /(^|[^0-9A-Za-z.\/])[0-9]+\)/)) {
+        while (match(s, /(^|[^0-9A-Za-z.\/-])[0-9]+\)/)) {   # a number after `-` is a rule id (`R-412)`) — not an item number (run10: many false positives among 58)
           t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); gsub(/[^0-9]/, "", t); t = t + 0
           if (!(t in seen)) { seen[t] = 1; cnt++ } }
         if (cnt >= 2 && (1 in seen)) for (k in seen) print "FR-" fr_mod(id) fr_num(id) "/" k }' "$pf" 2>/dev/null)"

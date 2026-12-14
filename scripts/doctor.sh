@@ -2305,10 +2305,10 @@ SKCASES
     _tl R "$nd/skills/dev-docs-generator/SKILL.md" 5 > "$nd/tr/docs-md-ghost.jsonl"
     _gate() {   # $1 tool $2 path or command (\n allowed) $3 transcript (-=none) $4 session
       local a; a=$(printf '%b' "$2")
-      _jqraw -nc --arg t "$1" --arg a "$a" --arg tp "$3" --arg s "$4" --arg cwd "$nd" --arg aid "${gaid:-}" --arg pr "${gprompt:-}" --arg st "${gstype:-}" \
+      _jqraw -nc --arg t "$1" --arg a "$a" --arg tp "$3" --arg s "$4" --arg cwd "${gcwd:-$nd}" --arg aid "${gaid:-}" --arg pr "${gprompt:-}" --arg st "${gstype:-}" --arg ds "${gdesc:-}" \
         '{session_id:$s,cwd:$cwd,tool_name:$t,hook_event_name:"PreToolUse"}
          + (if $aid=="" then {} else {agent_id:$aid} end)
-         + (if $t=="Bash" then {tool_input:{command:$a}} else {tool_input:({file_path:$a,content:"x",old_string:"a",new_string:"b"} + (if $pr=="" then {} else {prompt:$pr} end) + (if $st=="" then {} else {subagent_type:$st} end))} end)
+         + (if $t=="Bash" then {tool_input:{command:$a}} else {tool_input:({file_path:$a,content:"x",old_string:"a",new_string:"b"} + (if $pr=="" then {} else {prompt:$pr} end) + (if $st=="" then {} else {subagent_type:$st} end) + (if $ds=="" then {} else {description:$ds} end))} end)
          + (if $tp=="-" then {} else {transcript_path:$tp} end)' \
         | _envi PATH="$PATH" HOME="$HOME" CLAUDE_PROJECT_DIR="$nd" ORANGEKIT_STATE_DIR="$nd/.state" CLAUDE_PLUGIN_ROOT="$ROOT" \
             bash "$ROOT/scripts/security-check.sh" >"$nd/out" 2>"$nd/err"
@@ -2460,7 +2460,11 @@ CASES
     nd="$dgd"
     gprompt='Take slice S2 — read the block of dev/active/feat/tasks.md verbatim'
     _gcase 2 "Blocked-by items are not finished" Agent x none "dg-b1" "[delegation] delegating S2 while its blocker S1 is open -> blocked"
-    _gcase 2 "S2 <- blocked by S1" Agent x none "dg-b1" "[delegation] the reason names the slice and the prerequisite slice (a retry inside the window is blocked too)"
+    _gcase 2 "S2 <- blocked by S1" Agent x none "dg-b1r" "[delegation] the reason names the slice and the prerequisite slice"
+    _gcase 0 - Agent x none "dg-b1r" "[delegation] sending the same delegation again as it is -> pass (once per delegation — the escape for proceeding after reading the reason)"
+    gprompt='Take slice S3 — dev/active/feat/tasks.md'
+    _gcase 2 "S3 <- blocked by" Agent x none "dg-b1r" "[delegation] a **different** delegation in the same session is judged once on its own (where the 30-second window closed and later delegations went out unjudged)"
+    gprompt='Take slice S2 — read the block of dev/active/feat/tasks.md verbatim'
     gprompt='S1 — dev/active/feat/tasks.md'
     _gcase 0 - Agent x none "dg-p1" "[delegation] S1 with no blocker + path present -> pass"
     gprompt='Implement S1. The map may be replaced with SVG'
@@ -2477,9 +2481,19 @@ CASES
     _gcase 0 - Agent x none "dg-p4" "[delegation] a reviewer type -> pass (not an implementation delegation)"
     gstype=""; gprompt='Implement the login · signup screens of apps/mobile with Expo Router'
     _gcase 2 "names no slice" Agent x none "dg-ns1" "[delegation] R10-09 an unfinished plan exists but the work is handed off by domain with no slice · path (the real shape of run10) -> blocked once"
-    _gcase 2 "names no slice" Agent x none "dg-ns1" "[delegation] a retry inside the same session window (30 seconds) -> blocked"
-    touch -t 202001010000 "$nd/.state/deleg-gate.noslice.dg-ns1" 2>/dev/null
-    _gcase 0 - Agent x none "dg-ns1" "[delegation] after the window -> pass (the escape for a delegation that is not implementation)"
+    _gcase 0 - Agent x none "dg-ns1" "[delegation] sending the same delegation again as it is -> pass (the escape for a delegation that is not implementation)"
+    # run10 1.24.3: 9 parallel delegations in one message — the 30-second window of the first block closed mid-batch and the last 6 went out unjudged. Now once per delegation
+    for gi in 1 2 3 4 5 6; do gprompt="Implement the apps/area$gi screen"
+      _gcase 2 "names no slice" Agent x none "dg-par" "[delegation] parallel delegation $gi/6 of one session -> each blocked once"; done
+    gprompt='Implement the apps/area6 screen'
+    _gcase 0 - Agent x none "dg-par" "[delegation] sending that delegation again as it is -> pass"
+    gdesc="implementation"; gprompt='Implement the apps/x1 screen'
+    _gcase 2 "names no slice" Agent x none "dg-dsc" "[delegation] description \"implementation\" · prompt 1"
+    gprompt='Implement the apps/x1 screen (retry: this is an implementation delegation)'
+    _gcase 0 - Agent x none "dg-dsc" "[delegation] same description with only the brief edited, sent again -> pass (the key is the description — blocks do not pile up on every brief edit)"
+    gdesc="account slice"; gprompt='Implement the apps/x1 screen'
+    _gcase 2 "names no slice" Agent x none "dg-dsc" "[delegation] another description in the same batch -> judged once on its own"
+    gdesc=""
     gstype=general-purpose
     _gcase 2 "names no slice" Agent x none "dg-ns2" "[delegation] the general-purpose type is a writing agent too -> blocked once"
     gprompt='Research the Expo SDK 57 changes on the web. Do not edit files'
@@ -2501,8 +2515,7 @@ CASES
     _gcase 0 - Agent x none "dg-b1" "[delegation] a delegation of S2 in the same session after closing S1 -> passes even inside the window (the reason is gone)"
     # After the window (the escape) — passes even if the reason remains
     gprompt='S3 integration verification — dev/active/feat/tasks.md'
-    touch -t 202001010000 "$nd/.state/deleg-gate.blocked.dg-b2" 2>/dev/null
-    _gcase 0 - Agent x none "dg-b2" "[delegation] after the window (30 seconds) -> pass (the escape)"
+    _gcase 0 - Agent x none "dg-b2" "[delegation] sending the same delegation again as it is -> pass (the escape)"
     # Re-delegation — a delegation inside a subagent (agent_id)
     gprompt='Split the sub-work and hand it off'; gaid="agent-n1"
     _gcase 2 "Do not re-delegate" Agent x none "dg-s1" "[delegation] a delegation inside a subagent -> blocked"
@@ -2523,8 +2536,50 @@ CASES
     _gcase 0 - Agent x none "dg-o3" "[delegation] the plan is fully checked (0 unfinished) -> a slice-less delegation passes too"
     mkdir -p "$nd/dev/active/w2"; printf '# Work\n\n### S1. One\n- [ ] a\n' > "$nd/dev/active/feat/tasks.md"; printf '# Work\n\n### S1. One\n- [ ] b\n' > "$nd/dev/active/w2/tasks.md"
     _gcase 0 - Agent x none "dg-o4" "[delegation] two task lists with 1 slice each (2 when merged) -> pass (counted per task list)"
+    # (5) Declared axis directories (run10 1.24.3 — delegations were launched with web · API only and no app axis)
+    nd="$pfbase/dga"; mkdir -p "$nd/tr" "$nd/dev/active/feat" "$nd/apps/web" "$nd/apps/api"; cp "$pfbase"/tr/*.jsonl "$nd/tr/"
+    printf '# Work\n\n### S1. Contract\n- [ ] a\n\n### S2. Screen\n- [ ] b\n' > "$nd/dev/active/feat/tasks.md"
+    printf '{"techStack":{"frontend":{"sourceDir":"apps/web"},"app":{"sourceDir":"apps/mobile/"},"backend":{"sourceDir":"apps/api"},"commands":{"build":"x"}}}\n' > "$nd/orangekit.config.json"
+    gprompt='S1 — dev/active/feat/tasks.md'
+    _gcase 2 "is missing: apps/mobile" Agent x none "dg-ax1" "[delegation] the config declares the app axis apps/mobile and implementation is delegated without it -> blocked once"
+    _gcase 0 - Agent x none "dg-ax1" "[delegation] sending the same delegation again -> pass (it is a later slice's turn to create it)"
+    gprompt='S2 — dev/active/feat/tasks.md'
+    _gcase 2 "is missing" Agent x none "dg-ax1" "[delegation] another delegation of the same session (a parallel batch) is blocked once too (once per session blocked only 1 of 9)"
+    gdesc="web slice"; gprompt='S1 — dev/active/feat/tasks.md'
+    _gcase 2 "is missing" Agent x none "dg-ax1d" "[delegation] a delegation that has a description -> blocked once"
+    gprompt='S1 — read the block of dev/active/feat/tasks.md verbatim (brief edited)'
+    _gcase 0 - Agent x none "dg-ax1d" "[delegation] same description with only the brief edited, sent again -> the axis judgement does not come back (the real run10 replay: 4 blocks piled up on one delegation)"
+    gdesc="support slice"; gprompt=$'Owner: support (slice S2)\nStart: npm ci, then build it with TDD.\nScope: one export line only. Do not edit any files beyond it — other files are not edited'
+    _gcase 2 "has no tasks.md path" Agent x none "dg-ax1s" "[delegation] a scope clause in an implementation brief (\"other files are not edited\") is not read-only -> judged (real run10 delegation #8)"
+    gdesc=""
+    gprompt='Review the S1 implementation. Do not modify any code'
+    _gcase 0 - Agent x none "dg-ax1r" "[delegation] \"review the implementation · do not modify any code\" is read-only (the word \"implementation\" alone does not make it an implementation delegation)"
+    gstype=Explore; gprompt='S1 — dev/active/feat/tasks.md'; _gcase 0 - Agent x none "dg-ax2" "[delegation] a dedicated type (Explore) -> no axis judgement"; gstype=""
+    gprompt='Analyze the codebase and report. Do not edit any files'
+    _gcase 0 - Agent x none "dg-ax3" "[delegation] a read-only declaration -> no axis judgement"
+    gprompt='S1 — dev/active/feat/tasks.md'
+    printf -- '- **Excluded** (out of scope): `apps/mobile` — the app is a phase 2 plan\n' >> "$nd/dev/active/feat/tasks.md"
+    _gcase 0 - Agent x none "dg-ax4" "[delegation] tasks.md \"**Excluded** (out of scope): \`apps/mobile\` — reason\" (bold · parenthetical tail · backticks) -> pass"
+    sed -i.bak 's/apps\/mobile` — the app is/apps\/mobile-old` — the app is/' "$nd/dev/active/feat/tasks.md"
+    _gcase 2 "is missing" Agent x none "dg-ax4b" "[delegation] \"apps/mobile-old\" in the exclusion line is not apps/mobile (word boundary) -> blocked"
+    sed -i.bak 's/apps\/mobile-old` — the app is/apps\/mobile` — the app is/' "$nd/dev/active/feat/tasks.md"
+    printf -- '- Exclude: `apps/mobile` — phase 2\n' >> "$nd/dev/active/feat/tasks.md"
+    _gcase 0 - Agent x none "dg-ax4c" "[delegation] the plain English label \"Exclude:\" is read as an exclusion too -> pass"
+    sed -i.bak -E '/Exclude/d' "$nd/dev/active/feat/tasks.md"
+    rm -rf "$nd/apps"
+    _gcase 0 - Agent x none "dg-ax5" "[delegation] every axis is missing (before the skeleton) -> not judged"
+    mkdir -p "$nd/apps/web" "$nd/apps/api" "$nd/apps/mobile"
+    _gcase 0 - Agent x none "dg-ax6" "[delegation] every declared axis exists -> pass"
+    rm -rf "$nd/apps/mobile"
+    printf '{"techStack":{"frontend":{"sourceDir":"apps/web"},"app":{"sourceDir":"%s"},"backend":{"sourceDir":"packages/*"}}}\n' "$nd/apps/api" > "$nd/orangekit.config.json"
+    _gcase 0 - Agent x none "dg-ax7" "[delegation] an absolute sourceDir (exists) · a glob sourceDir (not judged) -> pass"
+    printf '{"techStack":{"frontend":{"sourceDir":"apps/web"},"app":{"sourceDir":"apps/mobile"}}}\n' > "$nd/orangekit.config.json"
+    sed -i.bak 's/- \[ \]/- [x]/' "$nd/dev/active/feat/tasks.md"
+    _gcase 0 - Agent x none "dg-ax8" "[delegation] no unfinished plan (all checked) -> no axis judgement"
+    printf '# Work\n\n### S1. Only one\n- [ ] a\n' > "$nd/dev/active/feat/tasks.md"; gprompt='Fix the README typo'
+    _gcase 0 - Agent x none "dg-ax9" "[delegation] a task list with one slice (a scale the main session does itself) -> no axis judgement"
     gprompt=""; nd="$pfbase"
-    [ "$gbad" -eq 0 ] && ok "security-check: delegation gate $((gok-dgok0))/$((gok-dgok0)) — re-delegation · an open \"Blocked by\" · a brief with no path are blocked once (30-second window), and fixing the reason passes at once, as do after the window and not a target"
+    [ "$gbad" -eq 0 ] && ok "security-check: delegation gate $((gok-dgok0))/$((gok-dgok0)) — re-delegation (30-second window) · an open \"Blocked by\" · a brief with no path · a delegation with no slice · a missing axis directory are blocked once per delegation, and fixing the reason passes at once, as do sending the same delegation again and not a target"
     # ── Shared run gate — enforcing P4 "Parallel" (run9 #8 · #15 · #23b: 197 builds · 190 boots across subagents) ──
     # To prove: (1) when a subagent runs a command declared on the plan.md "Shared run" line (including the form with leading environment variables · nohup stripped) it is blocked once per that agent and passes after the window
     # (2) a command different from the declaration · text inside quotes · a heredoc body · the main session · a plan with only a placeholder pass (3) if the main session delegates a slice while that line is a placeholder it is blocked, and filling it in or "none" passes at once
@@ -2574,6 +2629,26 @@ CASES
     printf '## Verification path\n- Verification: `make test`\n' > "$srn/dev/active/b-other/plan.md"; mv "$srn/dev/active/feat/plan.md" "$srn/dev/active/feat/plan.bak"
     _gcase 0 - Agent x none "sr-11" "[shared run] if the named work has no plan.md it is not judged — it does not move on to another unfinished work's plan.md"
     mv "$srn/dev/active/feat/plan.bak" "$srn/dev/active/feat/plan.md"; rm -rf "$srn/dev/active/a-old" "$srn/dev/active/b-other"
+    # Mixed plan — a build · start inside the agent's own worktree is not blocked (run10 1.24.3: when it was blocked the main session changed the plan line to "none" and switched the gate off)
+    nd="$srd"; gprompt=""; gaid="agent-w1"
+    _gcase 2 "There is one shared run" Bash "cd $srd/.claude/worktrees/agent-w1 && pnpm build" none "sr-w1" "[shared run] only the path string says worktree (not a real worktree) -> not exempt"
+    local wtr="$pfbase/wt-repo"; mkdir -p "$wtr"; ( cd "$wtr" && git init -q && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m i && git worktree add -q "$pfbase/wt-linked" ) 2>/dev/null
+    _gcase 0 - Bash "cd $pfbase/wt-linked && pnpm build" none "sr-w2" "[shared run] the declared build in a git worktree elsewhere -> pass"
+    _gcase 2 "There is one shared run" Bash "cd $wtr && pnpm build" none "sr-w3" "[shared run] the same build in the main working tree -> still blocked"
+    _gcase 2 "There is one shared run" Bash "cd $pfbase/wt-linked && make stop" none "sr-w5" "[shared run] the declared stop command, even inside a worktree -> blocked (where someone else's server gets killed)"
+    _gcase 2 "!ERROR" Bash "pnpm build" none "sr-w6" "[shared run] judging in a working folder that is not git leaves no hook error (ERR trap)"
+    gcwd="$pfbase/wt-linked"
+    _gcase 0 - Bash "DATABASE_URL=x pnpm build" none "sr-w8" "[shared run] the subagent's cwd is its own worktree (a command with no cd — the shape of a real run) -> pass"
+    gcwd=""
+    mkdir -p "$pfbase/wt-linked/dev/active/feat" "$pfbase/wt-linked/tr"; cp "$srd/dev/active/feat/"*.md "$pfbase/wt-linked/dev/active/feat/"; cp "$pfbase"/tr/*.jsonl "$pfbase/wt-linked/tr/"
+    nd="$pfbase/wt-linked"
+    _gcase 2 "There is one shared run" Bash "pnpm build" none "sr-w7" "[shared run] the whole session is the worktree (the same tree as main) -> not exempt"
+    nd="$srd"
+    gaid=""
+    nd="$srn"; printf '## Verification path\n- Shared run: worktree — screen slices build and start in their own worktree, the integrated start is done by the main session after the merge\n' > "$srn/dev/active/feat/plan.md"
+    gprompt='S1 — dev/active/feat/tasks.md'
+    _gcase 0 - Agent x none "sr-w4" "[shared run] a plan whose line has only \"worktree\" -> read as a filled line (the delegation passes)"
+    printf '## Verification path\n- Shared run: none — library\n' > "$srn/dev/active/feat/plan.md"; gprompt=""
     # R10-09 label variants — bold · the Korean spelling are the same line (read by meaning, not by shape)
     nd="$pfbase/sr-b"; mkdir -p "$nd/tr" "$nd/dev/active/feat"; cp "$pfbase"/tr/*.jsonl "$nd/tr/"
     printf '# Work\n\n### S1. Contract\n- Blocked by: none\n- [ ] a\n\n### S2. Screens\n- Blocked by: none\n- [ ] b\n' > "$nd/dev/active/feat/tasks.md"
@@ -2590,7 +2665,7 @@ CASES
     nd="$dgd"; gprompt='S1 — dev/active/feat/tasks.md'
     _gcase "*" "!The shared run is empty" Agent x none "sr-6" "[shared run] work with no plan.md (an old plan) -> not blocked for this reason"
     gprompt=""; nd="$pfbase"
-    [ "$gbad" -eq 0 ] && ok "security-check: shared run gate $((gok-srok0))/$((gok-srok0)) — a subagent's declared build · start · stop is blocked once (30-second window), and outside the declaration · quotes · heredoc · main · no declaration pass · a delegation under a placeholder or line-less plan is blocked once until it is filled in"
+    [ "$gbad" -eq 0 ] && ok "security-check: shared run gate $((gok-srok0))/$((gok-srok0)) — a subagent's declared build · start · stop is blocked once (30-second window), and its own worktree · outside the declaration · quotes · heredoc · main · no declaration pass · a delegation under a placeholder or line-less plan is blocked once until it is filled in"
     # `--owning` — the lookup the planning stage uses to fill in a slice's "Read first". It must be the same judgement as the gate (the same function is used)
     local own
     own=$(cd "$nd" && CLAUDE_PROJECT_DIR="$nd" CLAUDE_PLUGIN_ROOT="$ROOT" bash "$ROOT/scripts/security-check.sh" --owning migrations/0009_x.sql notes.txt 2>/dev/null)
@@ -3969,7 +4044,7 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     gfxfr='| F-phone | S1 | /join | t.test |\n| R-01 | S1 | /join | t.test |\n'
     gfxhead='# Work\n\n## FR mapping\n| FR | Slice | Endpoint | Test |\n| --- | --- | --- | --- |\n| FR-1 | S1 | /a | t |\n'
     mkdir -p "$up/.claude/.orangekit"
-    for gcase in "F-/R- both unresolved|block|F-phone|F-/R-" "only R-01 unresolved|block|R-01|F-/R-" "F-/R- mapping rows all present|pass||" "blank cell in an F-/R- row|block|blank cell|F-/R-" "F-/R- exclusion decision|pass||" "stack pin mismatch ~57 <-> ~58|block|Stack pin violation: expo pinned ~57 <-> package.json ~58|" "stack pin match|pass||" "stack pin undeclared — in progress|block|unfinished items|!declared in no package.json" "stack pin undeclared — closing|block|expo pinned ~57 — declared in no package.json|" "stack pin undeclared — closing · plan without checkboxes|pass|undecidable|" "stack pin undeclared — closing · exclusion line|block|left-pad pinned ^1|!expo pinned" "stack pin — closing · runtimes · display names (Node.js · PostgreSQL · React Native)|pass|undecidable|" "stack pin undeclared — closing · plan-only new work|pass|undecidable|" "stack pin workspace spec|pass|undecidable|" "stack pin match — no warning|pass|!undecidable|" "acceptance item unresolved (only 1 mapped)|block|FR-1/2|acceptance-criteria item" "acceptance items all mapped|pass||" "acceptance items grouped FR-1/1,2,3|pass||" "acceptance items wildcard FR-1/*|block|FR-1/1|acceptance-criteria item" "acceptance items exclusion decision|pass||" "acceptance items — form 1 (no 3.4)|pass||" "acceptance items an FR with only one item|pass||"; do
+    for gcase in "F-/R- both unresolved|block|F-phone|F-/R-" "only R-01 unresolved|block|R-01|F-/R-" "F-/R- mapping rows all present|pass||" "blank cell in an F-/R- row|block|blank cell|F-/R-" "F-/R- exclusion decision|pass||" "stack pin mismatch ~57 <-> ~58|block|Stack pin violation: expo pinned ~57 <-> package.json ~58|" "stack pin match|pass||" "stack pin undeclared — in progress|block|unfinished items|!declared in no package.json" "stack pin undeclared — closing|block|expo pinned ~57 — declared in no package.json|" "stack pin undeclared — closing · plan without checkboxes|pass|undecidable|" "stack pin undeclared — closing · exclusion line|block|left-pad pinned ^1|!expo pinned" "stack pin — closing · runtimes · display names (Node.js · PostgreSQL · React Native)|pass|undecidable|" "stack pin undeclared — closing · plan-only new work|pass|undecidable|" "stack pin workspace spec|pass|undecidable|" "stack pin match — no warning|pass|!undecidable|" "acceptance item unresolved (only 1 mapped)|block|FR-1/2|acceptance-criteria item" "acceptance items all mapped|pass||" "acceptance items grouped FR-1/1,2,3|pass||" "acceptance items wildcard FR-1/*|block|FR-1/1|acceptance-criteria item" "acceptance items exclusion decision|pass||" "acceptance items — form 1 (no 3.4)|pass||" "acceptance items an FR with only one item|pass||" "acceptance items — a rule id (R-412) is not an item number|pass||"; do
       IFS='|' read -r glabel gwant gneed gneed2 _ <<< "$gcase"
       printf "$gfxprd" > "$up/dev/docs/prd/prd-x.md"; rm -f "$up/package.json"; rm -rf "$up/dev/active/mobile"
       case "$glabel" in
@@ -3981,6 +4056,7 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
         "acceptance item"*)
           case "$glabel" in
             *"form 1"*) printf "$gfxacc" > "$up/dev/docs/prd/prd-x.md" ;;
+            *"rule id"*) printf '# PRD\n\n| ID | Requirement | Priority | Acceptance criteria |\n| --- | --- | --- | --- |\n| FR-1 | a | Must | 1) sign up (R-412) 2) duplicate rejected |\n\n### 3.4 Behavior table\n\nNone: no user input\n' > "$up/dev/docs/prd/prd-x.md" ;;
             *"only one"*) printf '# PRD\n\n| ID | Requirement | Priority | Acceptance criteria |\n| --- | --- | --- | --- |\n| FR-1 | a | Must | 1) sign up |\n\n### 3.4 Behavior table\n\nNone: no user input\n' > "$up/dev/docs/prd/prd-x.md" ;;
             *) printf "$gfxacc"'### 3.4 Behavior table\n\nNone: no user input\n' > "$up/dev/docs/prd/prd-x.md" ;;
           esac
@@ -3988,6 +4064,7 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
             *unresolved*) printf "$gfxhead"'| FR-1/1 | S1 | /a | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
             *"all mapped"*) printf "$gfxhead"'| FR-1/1 | S1 | /a | t.test |\n| FR-1/2 | S1 | /a | t.test |\n| FR-1/3 | S1 | /a | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
             *grouped*) printf "$gfxhead"'| FR-1/1,2,3 | S1 | /a | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
+            *"rule id"*) printf "$gfxhead"'| FR-1/1 | S1 | /a | t.test |\n| FR-1/2 | S1 | /a | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
             *wildcard*) printf "$gfxhead"'| FR-1/* | S1 | /a | t.test |\n' > "$up/dev/active/feat/tasks.md" ;;
             *exclusion*) printf "$gfxhead"'| FR-1/1 | S1 | /a | t.test |\n\nExcluded: FR-1/2 — the notice is next scope\nExcluded: FR-1/3 — server only\n' > "$up/dev/active/feat/tasks.md" ;;
             *) printf "$gfxhead" > "$up/dev/active/feat/tasks.md" ;;

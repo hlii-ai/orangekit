@@ -23,7 +23,7 @@
 
 ## Verification path
 {How you will know it worked — build/test/manual check commands. If `commands.verify` in `orangekit.config.json` exists, that}
-- Shared run: {the build, start and stop commands, each in backticks, plus the address. "none" if there is nothing to start} — build and start happen once per source state, and subagents use this address (they do not start their own). Only tests that change global state (the clock, production data) use their own DB
+- Shared run: {the build, start and stop commands, each in backticks, plus the address. "none" if there is nothing to start} — build and start happen once per source state, and subagents use this address (they do not start their own). Only tests that change global state (the clock, production data) use their own DB. If you delegate slices in parallel with git worktrees, write that on the line as "worktree" — screen slices build and start in their own worktree (own port · own DB · rebuild only when the source changes, stop only your own) and go as far as comparison and flow tests, slices with no screen go only as far as tests, and the integrated start is done once by the main session after the merge using the commands above
 - Intermediate artifacts location: {a path outside the repository that survives a cut session} — generator scripts, logs, comparison results. `/tmp` disappears when the session is cut
 
 ## Rule-placement table
@@ -135,6 +135,7 @@
 | {FR-001} | {phone.3 wrong value · fix …} | usage-test.sh passes |
 
 ## Slices
+Whoever finishes a slice turns on its checks — only boxes whose completion evidence exists, and only those boxes if just part is done (in a worktree, this file on your own branch). Do not attach a "status" sentence in place of a check.
 <!-- Cut each slice vertically — through schema, API, UI, and tests, so it demonstrates behavior by itself.
      Cutting one layer horizontally (all the models, then all the APIs) leaves nothing to show in between. -->
 

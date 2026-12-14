@@ -589,5 +589,6 @@ fi
 # indexes (common.sh orangekit_transcript_index) of sessions untouched for a week, plus private copies a killed hook left behind
 orangekit_rotate_logs
 find "$(orangekit_state_dir)" -maxdepth 1 -name 'transcript-index.*' -mtime +7 -delete 2>/dev/null || true
+find "$(orangekit_state_dir)" -maxdepth 1 -name 'deleg-gate.*' -mtime +7 -delete 2>/dev/null || true   # records of delegations sent back once per delegation (empty files)
 
 exit 0

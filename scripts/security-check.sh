@@ -534,10 +534,22 @@ _prd_first_gate() {   # [$1 folded relative path of the write target — called 
 #   ① Re-delegation (#4): a delegation issued from inside a subagent (has `agent_id`) — the sub-agent's final report never reached the main session and ended at "will report when results arrive"
 #   ② Blocked by (#2): a slice the prompt points at is blocked by a slice that still has unchecked items — it started while skipping the prerequisite the plan wrote down
 #   ③ Brief (#1): a slice id is present but the tasks.md path is not — the main session rewrote the block before passing it on, and an unverified premise got in
-# All three **send it back once**: for _DELEG_WINDOW seconds after the first block every delegation with the same reason is blocked (parallel calls go out in one message), then it passes
-# — the escape so a legitimate exception is never locked out for good (the same approach as the PRD-first gate). For ② and ③, fixing the reason (updating the checks, adding the path) passes immediately regardless of the window.
+# ① is blocked for _DELEG_WINDOW seconds after the first block for that agent, then passes. ② ③ · NOSLICE · shared-run-undeclared · the axis check **send a delegation back once per delegation**
+# (sending the same delegation — description, or the prompt when there is none — again passes: with the prompt in the key, every brief edit made a new delegation and blocks piled up to 4 —
+# replayed from the real run10; two different delegations with the same description pay one judgement). A per-reason 30-second window let the last 6 of 9 parallel delegations in one message
+# go out unjudged once the window closed (run10 1.24.3). Fixing the reason (updating the checks, adding the path) passes immediately.
 # Undecidable (no jq, root, session or tasks.md; one slice or fewer; a heading that is not shaped like an id) does not block.
 _DELEG_WINDOW=30
+_deleg_once() {   # $1 reason key  $2 text identifying the delegation → 0 = block now (first time) / 1 = this delegation was already sent back once (pass) · cannot record (pass)
+  local sid h state
+  _clean_sid sid "$F_SID"; [ -n "$sid" ] || return 1
+  h=$(printf '%s' "$2" | cksum 2>/dev/null | cut -d' ' -f1); [ -n "$h" ] || return 1
+  state="$(orangekit_state_dir)/deleg-gate.$1.$sid.$h"
+  [ -e "$state" ] && return 1
+  mkdir -p "$(dirname "$state")" 2>/dev/null || return 1
+  ( set -C; : > "$state" ) 2>/dev/null || return 1
+  return 0
+}
 _deleg_bounce() {   # $1 reason key → 0 = block now / 1 = the window has passed (pass) · cannot record (pass)
   local sid state _mt _now
   _clean_sid sid "$F_SID"; [ -n "$sid" ] || return 1
@@ -576,6 +588,7 @@ _delegation_gate() {
   esac
   for f in "$ORANGEKIT_ROOT"/dev/active/*/tasks.md; do if [ -f "$f" ] && [ "${#tfa[@]}" -lt 8 ]; then tfa+=("$f"); fi; done
   [ "${#tfa[@]}" -gt 0 ] || return 0
+  local dk; dk=$(printf '%s' "$INPUT" | jq -r '(.tool_input.description // "") as $d | if $d != "" then $d else (.tool_input.prompt // "") end' 2>/dev/null || true)
   r=$(printf '%s' "$INPUT" | jq -r '.tool_input.prompt // empty' 2>/dev/null \
       | LC_ALL=C awk -v wr="$wr" '
         function has(p, w,   k, pre, post) {   # is the id in the prompt on a word boundary (byte locale — a Korean particle attached still counts as a boundary)
@@ -594,37 +607,37 @@ _delegation_gate() {
         cur && /^[ \t]*- \[ \]/ { open[cur] += gsub(/\[ \]/, "&") }
         END {
           if (prompt == "") exit 0
+          # A prompt that declares itself read-only is not an implementation delegation — only when the object is all files / all code, and ignored if the prompt orders implementation (a ban clause in an implementation brief, "do not modify the tests", used to switch the judgement off)
+          # A scope clause ("do not change other files") is not read-only · "implement" means implementation — except "review/check the implementation" (replayed from real run10 delegation #8)
+          ro = (prompt ~ /(파일|코드|아무것도)[^.\n]*(수정하지|고치지|편집하지)|[Dd]o(n.t| not) (edit|modify|change) (any )?(files?|code)|[Rr]ead-only (agent|task|investigation)/) \
+               && prompt !~ /(다른|나머지|그 외|이외|밖의|[Oo]ther|outside)[^.\n]*(파일|코드|files?|code)[^.\n]*(수정하지|고치지|편집하지|edit|modify|change)/ \
+               && (prompt !~ /(구현|만들어|[Ii]mplement)/ || prompt ~ /(리뷰|검토|[Rr]eview)/)
+          if (ro) print "RO"
           for (i = 1; i <= n; i++) if (nf[sf[i]] >= 2) big = 1
           if (!big) exit 0
           # Unfinished items are counted only in task lists with 2 or more slices (per task list — merging two 1-slice lists made two main-session-sized works switch the gate on)
           path = (prompt ~ /tasks\.md/); for (i = 1; i <= n; i++) if (open[i] > 0 && nf[sf[i]] >= 2) o++
-          # A prompt that declares itself read-only is not an implementation delegation.
-          # Only when the object is all files / all code, and ignored if the prompt orders implementation (a ban clause in an implementation brief, "do not modify the tests", used to switch the judgement off)
-          ro = (prompt ~ /(파일|코드|아무것도)[^.\n]*(수정하지|고치지|편집하지)|[Dd]o(n.t| not) (edit|modify|change) (any )?(files?|code)|[Rr]ead-only (agent|task|investigation)/) && prompt !~ /(구현|만들어|[Ii]mplement)/
+          if (o > 0) print "OPEN"
           # ② Blocked-by is looked at only in delegations that named the tasks.md path — without a path, a matching id string alone (object storage "S3") was blocked by an unrelated prerequisite (run10)
           for (i = 1; i <= n; i++) if (has(prompt, id[i])) { m++; if (!path) continue
             if (blk[i] ~ /(앞의 모든|모든 슬라이스|[Aa]ll (previous|prior|earlier|preceding))/) { for (j = 1; j < i; j++) if (open[j] > 0) printf "UNMET\t%s\t%s(%d open)\n", id[i], id[j], open[j] }
             else for (j = 1; j <= n; j++) if (j != i && open[j] > 0 && has(blk[i], id[j])) printf "UNMET\t%s\t%s(%d open)\n", id[i], id[j], open[j] }
           if (m && path) print "REF"
-          if (m && !path && wr == 1) print "NOPATH"
+          if (m && !path && wr == 1 && !ro) print "NOPATH"
           else if (!m && !path && wr == 1 && !ro && o > 0) print "NOSLICE" }' - "${tfa[@]}" 2>/dev/null) || return 0
-  [ -n "$r" ] || return 0
   local unmet; unmet=$(awk -F'\t' '$1 == "UNMET" { printf "  - %s <- blocked by %s\n", $2, $3 }' <<<"$r" | head -8)
-  if [ -n "$unmet" ]; then
-    _deleg_bounce blocked || return 0
+  if [ -n "$unmet" ] && _deleg_once blocked "$dk"; then
     printf '⏸ Blocked-by items are not finished: the "Blocked by" of a slice this delegation points at still has unchecked items.\n%s\n' "$unmet" >&2
-    printf 'Finish the prerequisite slices first. If they are already done, update the checks in that block together with the completion evidence; if the prerequisite is wrong, fix "Blocked by" in tasks.md and delegate again (the prerequisites written in the plan are carried by the task list, not by the conversation).\n' >&2
+    printf 'If the prerequisite slices are already done, **first turn on the finished boxes of that block** (only boxes with completion evidence; if only part is done, only those boxes). If not, finish the prerequisite first. Fix "Blocked by" in tasks.md and write the grounds on that line only when the prerequisite is really wrong (the prerequisites written in the plan are carried by the task list, not by the conversation). If you must proceed as is, sending the same delegation again passes.\n' >&2
     exit 2
   fi
-  if grep -qx 'NOSLICE' <<<"$r"; then
-    _deleg_bounce noslice || return 0
+  if grep -qx 'NOSLICE' <<<"$r" && _deleg_once noslice "$dk"; then
     printf '⏸ There is an unfinished plan but this delegation names no slice: when handing off implementation, the brief is a slice id + the tasks.md path.\n' >&2
     printf 'Hand it off as a slice of `dev/active/<work>/tasks.md` (for example `S3 — dev/active/<work>/tasks.md`) so the receiving side reads that block'"'"'s scope, what to read first and completion evidence verbatim, and checks it off — if work is split outside the plan, every plan-bound check (prerequisites · shared run · completion evidence · reviews) is empty and the plan stays unchecked to the end.\n' >&2
-    printf 'If splitting differently from the plan is right, fix the slices in tasks.md first. Hand research · review to a dedicated type (Explore · Plan · a reviewer, etc.) or write "do not edit files" in the prompt and this check is not applied. If this delegation is not implementation, calling again after about %s seconds is allowed (.claude/rules/workflow-routing.md P4 "Delegating").\n' "$_DELEG_WINDOW" >&2
+    printf 'If splitting differently from the plan is right, fix the slices in tasks.md first. Hand research · review to a dedicated type (Explore · Plan · a reviewer, etc.) or write "do not edit files" in the prompt and this check is not applied. If this delegation is not implementation, sending the same delegation again as it is passes (once per delegation · .claude/rules/workflow-routing.md P4 "Delegating").\n' >&2
     exit 2
   fi
-  if grep -qx 'NOPATH' <<<"$r"; then
-    _deleg_bounce brief || return 0
+  if grep -qx 'NOPATH' <<<"$r" && _deleg_once brief "$dk"; then
     printf '⏸ The brief is a slice id + the tasks.md path: this delegation points at a slice but has no tasks.md path.\n' >&2
     printf 'Do not copy or summarize the slice block — pass the `dev/active/<work>/tasks.md` path so the receiving side reads the block verbatim; copying is where an unverified premise (an environment assumption, a narrowed scope) gets in (.claude/rules/workflow-routing.md P4 "Delegating").\n' >&2
     exit 2
@@ -646,15 +659,36 @@ _delegation_gate() {
     if [ "$named" = 1 ]; then ppa=(); if [ "${#pna[@]}" -gt 0 ]; then ppa=("${pna[@]}"); fi; fi
     if [ "${#ppa[@]}" -gt 0 ]; then
       und=$(LC_ALL=C awk '/^[ \t]*([-*+][ \t]*)?[*_`]*[ \t]*(공용 ?실행|공유 ?실행|[Ss]hared run)[*_`]*[ \t]*(\([^)]*\))?[ \t]*[*_`]*[ \t]*:/ { has[FILENAME] = 1; s = $0; sub(/^[^:]*:/, "", s)
-              if (s ~ /(^|[^$])\{/ || (s !~ /`/ && s !~ /(없음|[Nn]one|N\/A)/)) { print FILENAME; done = 1; exit } }
+              if (s ~ /(^|[^$])\{/ || (s !~ /`/ && s !~ /(없음|[Nn]one|N\/A|worktree)/)) { print FILENAME; done = 1; exit } }
             END { if (!done) for (i = 1; i < ARGC; i++) if (!(ARGV[i] in has)) { print ARGV[i]; exit } }' "${ppa[@]}" 2>/dev/null) || und=""
     fi
-    if [ -n "$und" ]; then
-      _deleg_bounce shared-undeclared || return 0
+    if [ -n "$und" ] && _deleg_once shared-undeclared "$dk"; then
       printf '⏸ The shared run is empty: a slice is being delegated but the "Shared run" line of `%s` is missing or not filled in.\n' "${und#"$ORANGEKIT_ROOT"/}" >&2
       printf 'Before delegating, build and boot **once**, and write on that line the build, start and stop commands, each in backticks, together with the address (for example: `pnpm build` · `pnpm start` · http://localhost:3000 · `pnpm stop`). The receiving side uses that address and does not start its own — if a subagent runs the same command again, this hook sends it back once.\n' >&2
-      printf 'The line shape is `- Shared run: …` (one list line). For work with nothing to start (a library, documents), write "none" on that line (.claude/rules/workflow-routing.md P4 "Parallel").\n' >&2
+      printf 'The line shape is `- Shared run: …` (one list line). If you delegate slices in parallel with git worktrees, also write "worktree" on that line (screen slices build and start in their own worktree, the integrated start is done once by the main session after the merge). For work with nothing to start (a library, documents), write "none" on that line (.claude/rules/workflow-routing.md P4 "Parallel").\n' >&2
       exit 2
+    fi
+  fi
+  # ⑤ Declared axis directories (looked at last, after the fixable reasons ② ③ ④) — config (techStack.<axis>.sourceDir) declares axes, one exists and another does not, and implementation is being delegated (run10 1.24.3: web and API
+  # were built and 9 delegations launched without the app axis `apps/mobile` — the app shape the input decided was swapped out for cost reasons). It looks at the directory, not the document. **Once per delegation**; sending the same delegation again passes
+  # (the whole parallel batch of one message comes back once each — once per session only 1 of 9 was blocked · an axis a later slice will create and a stale sourceDir are also released by this resend).
+  # If out of scope, `Excluded: <directory> — reason` in tasks.md. Not judged: only one axis · none exist (before the skeleton) · no unfinished plan · a glob sourceDir that is not an absolute path.
+  if [ "$wr" = 1 ] && ! grep -qx 'RO' <<<"$r" && grep -qx 'OPEN' <<<"$r"; then
+    local cfg="" d have="" miss="" ex de
+    for cfg in "$ORANGEKIT_ROOT/orangekit.config.json" "$ORANGEKIT_ROOT/.claude/orangekit.config.json"; do [ -f "$cfg" ] && break; cfg=""; done
+    if [ -n "$cfg" ]; then
+      ex=$(grep -hE '^[[:space:]]*([-*+][[:space:]]*)?[*_`]*(제외|[Ee]xcluded?)[*_`]*[[:space:]]*(\([^)]*\))?[[:space:]]*:' "${tfa[@]}" 2>/dev/null | tr -d '`*' || true)
+      while IFS= read -r d; do d=${d%/}; d=${d#./}; [ -n "$d" ] || continue
+        case "$d" in *[\*\?\[]*) continue ;; esac
+        case "$d" in /*) [ -d "$d" ] && { have="$have $d"; continue; } ;; *) [ -d "$ORANGEKIT_ROOT/$d" ] && { have="$have $d"; continue; } ;; esac
+        de=$(printf '%s' "$d" | sed 's/[.+]/\\&/g' || true)
+        grep -qE "(^|[^A-Za-z0-9_.-])${de}/?([^A-Za-z0-9_.-]|$)" <<<"$ex" || miss="$miss $d"
+      done < <(jq -r '.techStack | objects | to_entries[] | .value | objects | .sourceDir // empty | strings' "$cfg" 2>/dev/null || true)
+      if [ -n "$have" ] && [ -n "$miss" ] && _deleg_once axis "$dk"; then
+        printf '⏸ The directory of an axis the config declares is missing:%s (existing axes:%s) — before delegating implementation this is checked once per delegation.\n' "$miss" "$have" >&2
+        printf 'The axis layout is what the input · PRD · plan decided (techStack of `%s`). If it is simply not that axis'"'"'s turn yet (a later slice creates it), send the same delegation again. If you mean to drop it or change its shape, that decision belongs to the user — raise it as a `[Question]` and keep what was decided until answered (environment · time · parallel convenience are not reasons). If it is outside this plan'"'"'s scope, write `Excluded: <directory> — reason` in tasks.md.\n' "${cfg#"$ORANGEKIT_ROOT"/}" >&2
+        exit 2
+      fi
     fi
   fi
   return 0
@@ -690,9 +724,24 @@ _shared_run_gate() {
           for (i = 1; i <= k; i++) { g = norm(seg[i]); if (g == "") continue
             for (j = 1; j <= n; j++) if (g == decl[j] || (decl[j] ~ / / && index(g, decl[j] " ") == 1)) { print decl[j]; exit 0 } } }' - "${ppa[@]}" 2>/dev/null) || return 0
   [ -n "$r" ] || return 0
+  # A run inside the agent's own worktree is not blocked — in worktree parallel each owner has different code, so one shared run cannot show their own changes (mixed plan: screen slices build and
+  # start in their own worktree, slices with no screen go as far as tests, the integrated start is done once by the main session after the merge). In run10 1.24.3 this gate blocked a worktree build and the main session changed the plan line to "none", switching the gate off.
+  # Judgement: that directory is a **linked worktree** (git-dir != common-dir) and that worktree differs from the session root's (if the whole session is a worktree it is the same tree as main, so no exemption).
+  # Stop commands (stop · kill · down) are not exempt — that is where someone else's server gets killed (run9 #15).
+  if ! grep -qiE '(^|[^A-Za-z])(stop|kill|down|shutdown|pkill)([^A-Za-z]|$)' <<<"$r"; then
+    local wd wt rt
+    rt=$(git -C "$ORANGEKIT_ROOT" rev-parse --show-toplevel 2>/dev/null || true)
+    for wd in "$F_CWD" "$(LC_ALL=C sed -nE '1s/^[[:space:]]*cd[[:space:]]+([^;&|[:space:]]+).*/\1/p' <<<"$F_CMD")"; do
+      [ -n "$wd" ] && [ -d "$wd" ] || continue
+      wt=$(git -C "$wd" rev-parse --show-toplevel 2>/dev/null || true); [ -n "$wt" ] && [ "$wt" != "$rt" ] || continue
+      [ "$(cd "$wd" 2>/dev/null && cd "$(git rev-parse --git-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P || true)" \
+        != "$(cd "$wd" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null || echo /nonexistent)" 2>/dev/null && pwd -P || true)" ] && return 0
+    done
+  fi
   _deleg_bounce shared || return 0
   printf '⏸ There is one shared run: this command is `%s`, declared on the plan.md "Shared run" line — building, starting and stopping are done only once, by the main session.\n' "$r" >&2
   printf 'Use the address written on the "Shared run" line of `dev/active/<work>/plan.md` as it is. If it is not up, or the source changed and needs a rebuild, do not do it yourself — report that and let the main session do it once (if each starts its own, the same preparation repeats once per agent, and the stop command kills someone else'"'"'s server).\n' >&2
+  printf 'An owner working in a git worktree is not blocked from building and starting inside its own worktree. Stop only with your own PID and your own port, not with the declared command.\n' >&2
   printf 'If your own instance is really needed because the test changes global state (clock, production data), running it again after about %s seconds is allowed — then use a different port and your own DB, and stop only your own.\n' "$_DELEG_WINDOW" >&2
   exit 2
 }
