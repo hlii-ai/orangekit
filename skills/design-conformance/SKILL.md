@@ -79,7 +79,7 @@ The canonical notation is `.claude/rules/ui-design.md` §0.
   skip. If `compare` still cannot judge (exit 2), read the "auto-install" reason in the output, try the documented manual install (`npm i -D playwright && npx playwright install chromium`),
   and run it again. If even that fails, no evidence is left — that row has not been compared: do not write "compared" in the table, report it as
   "blocked", and leave the row open (do not close it)
-- **After comparing, a screen edit means compare again — the evidence must be later than the last edit.** The end-of-turn gate checks whether the last edit of a screen source (tsx · jsx · vue · svelte · css · scss) is later than the latest evidence line (the same holds for follow-up changes after the work was archived). If an edit does not change how the screen looks, report it as such
+- **After comparing, a screen edit means compare again — the evidence must be later than the last edit.** If a screen source (tsx · jsx · vue · svelte · css · scss) was edited after the evidence line, that evidence is stale (the same holds for follow-up changes after the work was archived). The end-of-turn gate checks that every design screen has a passing conformance record (`compare`) — an `excluded` in the table does not make it pass. If an edit does not change how the screen looks, report it as such
 - If differences remain after fixing the same screen 3 times, stop and write the remaining differences in the table and the report
 
 ## 4. Asset audit
@@ -92,7 +92,7 @@ Among the assets the documents of screens marked implemented point at (`image` �
 and those where the original sheet went in where a crop belongs. It also checks the tasks.md **"Live functions" table** — in form 2 the table points only at the row ID of PRD §3.2 and **what it calls is read from the PRD row** (fixing the task table does not pass · if the PRD is somewhere else, `--prd <path>`). Whether product code calls that API, whether the proof test exists, and whether an example picture is used on the screen.
 If a picture that is not used is legitimate, write it with its basis in the tasks.md **"Asset exclusions" table** — with a basis it passes. There are four shapes of basis:
 `PRD <id>` (the ID of a PRD table row) · `decision YYYY-MM-DD "<quote>"` (the quote must **exist** in a user-speech row of the PRD ledger or in a §6 `Decision:` line — words the user did not say are not a basis) ·
-`Scope: <text>` (text inside a `- Excluded:` line of the "Scope" section of tasks.md) · `mismatch: A ↔ B → chosen`. Do not pass by writing a whole implemented screen as an exclusion (that is writing the status falsely). Every run leaves an evidence line (`@assets` · exit code), and the end-of-turn gate checks that its **latest line is 0**. Fix the result — **copy the asset from the bundle into the app** and use it in that place
+`Scope: <text>` (text inside a `- Excluded:` line of the "Scope" section of tasks.md) · `mismatch: A ↔ B → chosen`. Do not pass by writing a whole implemented screen as an exclusion (that is writing the status falsely). Every run leaves an evidence line (`@assets` · exit code), and the reviewer · `/completion-review` check that its **latest line is 0**. Fix the result — **copy the asset from the bundle into the app** and use it in that place
 (do not reference the input bundle path directly). Go back to 3 and compare the fixed screen again.
 If it cannot find the source directory, pass `--src <directory>`.
 
@@ -116,7 +116,7 @@ bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" status            # when closi
 bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" status --closing  # when closing the whole work — unfinished rows are defects too
 ```
 
-"Closed as done with no evidence" and "comparison defects left" must be 0, and `--closing` also looks at the asset-check evidence. The end-of-turn gate · the reviewer · `/completion-review` use the same
+"Closed as done with no evidence" and "comparison defects left" must be 0, and `--closing` also looks at the asset-check evidence. The reviewer · `/completion-review` use the same
 verdict — a row where only a date was written in the table and `compare` was never run is counted as not compared.
 
 **When closing the whole work, go through one more independent pass** — hand the composite PNG paths (`.claude/.orangekit/conformance/<id>/compare-*.png`) to `orangekit-reviewer` (design lens).

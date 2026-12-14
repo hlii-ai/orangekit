@@ -151,7 +151,7 @@ Does the PRD conflict with the principles declared in the project's `CLAUDE.md` 
 
 ### Step 4: Change the status
 
-Re-diagnose the axes you fixed once. If the ordinary `[ ]` in §6 are at 0 (open `[question]` · `[owner]` items may remain — until the answer, work proceeds on the recommendation · as the input says) and `prd-lint.sh` has 0 defects, change the top of the document to `Status: Reviewed YYYY-MM-DD · Seal <output of prd-lint.sh --seal file>` (for a modular PRD, per file — the ledger included), and report a summary of what was fixed · what was settled by default · the open `[owner]` items. The seal is the value the stop gate checks for "did it change after review" — if you edit the body after review (even an edit that only closes an owner item), review again and replace the seal with `--seal`.
+Re-diagnose the axes you fixed once. If the ordinary `[ ]` in §6 are at 0 (open `[question]` · `[owner]` items may remain — until the answer, work proceeds on the recommendation · as the input says) and `prd-lint.sh` has 0 defects, change the top of the document to `Status: Reviewed YYYY-MM-DD · Seal <output of prd-lint.sh --seal file>` (for a modular PRD, per file — the ledger included), and report a summary of what was fixed · what was settled by default · the open `[owner]` items. The seal is the value that tells "did it change after review" (the stop gate no longer looks) — if you edit the body after review (even an edit that only closes an owner item), review again and replace the seal with `--seal`.
 If something cannot be closed, leave it `Draft` and report what is left and why.
 
 ## Pitfalls

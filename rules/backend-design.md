@@ -71,7 +71,7 @@ improvised decision where the spec was silent — a single "sync once every 5 mi
 
 **A machine does the proof at the end** — 0 time-interval rejection codes in a sync-type endpoint · 0 `Date.now()`/`new Date()` outside `clock` ·
 0 forced connection-cut options · 0 logger `silent` · `domain/` exists · `limit` on list responses. Put these greps in the project's `commands.verify`
-and the closing gate will require that they ran.
+and build-gate will point to running them instead of build/test.
 
 ## What is not here
 

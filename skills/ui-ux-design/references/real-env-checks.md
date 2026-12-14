@@ -43,11 +43,11 @@ Mistake paths are derived from the behavior-contract "interaction quality baseli
 | `relogin` | `expect` · `steps` · `expectAfter` | clearing the session does not go to login · logging in again does not come back |
 
 **Dead-end states** are measured at each `{"screen":"name"}` marker: `no-controls` · `only-disabled` (the only controls left are disabled with no reason) · `no-way-back` (not a top level, and no back · close · navigation).
-An **intended** dead-end screen such as done · an error terminus is waived with `deadEndOk: "reason"`, and to switch the screen sweep off use `"sweep": false` — both leave a **count** in the summary line so the exit gate shows it in a notice (it does not block · it is a place to read whether the reason is right).
+An **intended** dead-end screen such as done · an error terminus is waived with `deadEndOk: "reason"`, and to switch the screen sweep off use `"sweep": false` — both leave a **count** in the summary line (the stop gate does not look at this count — the person is the one who reads whether the reason is right).
 If each screen's URL can be opened directly, the ui-probe sweep (I1~I11) is run for the same platform (a screen that could not run is "sweep not run" — not a pass).
 When the flow ends, one screen sheet (`contact.png`) is made — the input by which the model, when evaluating, looks at "where a first-time user would get stuck or confused" (the gate does not enforce it).
 **Fix a defect in the same run and re-test with the same command** (the new line becomes the latest). If the same flow fails for the same reason twice, stop retrying and classify the cause (product · flow definition · environment) — if the flow definition is wrong, fix the definition, not the verdict.
 
 **The evidence is tied to the current flow file.** The `usage-test.log` summary line (14 cells):
 `ts|flow id|pass or fail|screen count|dead-end count|mistake paths failed/total|runtime error count|platform:engine|unverified memo|flow file hash|dead-end waiver count|sweep-off screen count|not-covered count|PRD exclusion count`.
-For each (flow, declared platform), the exit gate accepts only the latest line **whose hash equals the current flow file** — if you changed the flow you must run it again, if the PRD declared iOS and there are only desktop lines it does not accept, and with not-covered > 0 it blocks.
+For each FR · F- id of the PRD, the stop gate looks at whether the latest line of a flow covering that id **has a hash equal to the current flow file and is pass** — if you changed the flow you must run it again. An id dropped via a flow's `excluded` is not counted as covered (it is a record of a decision, not a pass of the absolute standard).

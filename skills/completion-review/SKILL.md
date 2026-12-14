@@ -55,7 +55,7 @@ if even one check fails, do not archive and report that item instead:
 - [ ] Were the project documents named by the Step 1 table actually updated (or, if no update was needed, is that judgement written down)?
 - [ ] If the implementation diverged from the PRD anywhere, was it reported to the user (no automatic fixes)?
 - [ ] Is every cell of the **FR mapping** in `tasks.md` filled in? — an FR left empty is reported as "not implemented" and the work is not archived (even if the tests are green)
-- [ ] Is **every** FR id the PRD defines present in `tasks.md`? — an id that is missing gets its decision written as a mapping row or `excluded: FR-nnn — reason` (the closing gate makes the same comparison)
+- [ ] Is **every** FR id the PRD defines present in `tasks.md`? — an id that is missing gets its decision written as a mapping row or `excluded: FR-nnn — reason`
 - [ ] For every **F-/R- of PRD §3.4, is there a test from the user's side** (input -> the visible result)? — "asserts only disabled" is not proof. For every input screen, check **what the user sees and how they fix it when they get it wrong** (the error wording · the way to fix · the reason for a disabled state). If not, "not implemented"
 - [ ] For every screen that is not a tab root, do the visible back button · the iOS edge swipe · the Android system back · closing a modal work? — a web app (added to the home screen · a webview) has no browser back, so the app provides it itself
 - [ ] Is each shared function built once as one component of `## Shared components` (C-) that every screen imports? — if the same function has a different look · behavior from screen to screen, report it as a defect

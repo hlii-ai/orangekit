@@ -47,7 +47,7 @@ and if there is none, ask the user — **a diff built on a guessed base produces
 
 ## Step 2: Judge the reversibility class
 
-The canonical source for the decision table is **"reversibility classification" in the T0 operating rules**, injected at session start.
+The canonical source for the decision table is the **"Class Decision" table in `.claude/rules/reversibility.md`**.
 Do not copy it here. Judge by the **paths** that changed — not by the number of diff lines.
 
 If two or more apply, take the higher one. When in doubt, treat it as Costly.

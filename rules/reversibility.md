@@ -11,7 +11,7 @@ paths:
   - "**/migrations/**"
   - "dev/active/**"
 ---
-<!-- orangekit-rule-version: 3.38.0 -->
+<!-- orangekit-rule-version: 3.56.0 -->
 
 # The Work Axis — reversibility
 
@@ -20,17 +20,13 @@ Do not classify by size (S/M/L). Size demands human judgement, so it drifts, and
 
 ## Class Decision (path-based, no model judgement required)
 
-**The canonical source for the deciding paths is the "Reversibility classification" table in the T0 operating rules injected each session.**
-Do not copy it here — a copy is a source of drift. This card covers what comes *after* the decision.
+**This table is the canonical source for the deciding paths** (moved here from T0 in 1.25.0 — T0 keeps only the absolute standard).
 
-| Class | Requirement — who does it |
-| --- | --- |
-| **Irreversible** | `orangekit-reviewer` multi-lens fan-out (correctness·security·reversibility) + user confirmation + a rollback procedure |
-| **Costly** | `orangekit-reviewer` is mandatory — **self-review is not a substitute**. Present the impact scope (call sites) |
-| **Reversible** | Proceed directly. Closing documentation is `/completion-review` |
-
-This table's `supabase/` schema·RLS and deletion/transformation of production data fall under T0's "auth/RLS ·
-production data" — T0 simply words it more broadly; they are the same thing.
+| Class | Deciding path | Requirement — who does it |
+| --- | --- | --- |
+| **Irreversible** | `**/migrations/**` · auth/RLS · payments·settlement · production data · `supabase/` schema | `orangekit-reviewer` multi-lens fan-out (correctness·security·reversibility) + user confirmation + a rollback procedure |
+| **Costly** | shared packages · public API · type contracts · `**/api/**` · `**/actions.ts` · `**/middleware.ts` · generated files | `orangekit-reviewer` is mandatory — **self-review is not a substitute**. Present the impact scope (call sites) |
+| **Reversible** | everything else, test code included (default) | Proceed directly. Closing documentation is `/completion-review` |
 
 **If two or more apply, follow the higher one.** When it is ambiguous, treat it as Costly.
 
@@ -48,7 +44,7 @@ Judge them on the auth axis (Irreversible), present the real difference between 
 ## The Four Entry Conditions
 
 These are **states**, not Phases. They have no order, and you fill only the unmet ones.
-**The canonical source is T0's "Work entry"** — the table below is a quotation with a how-to-check column added; where the wording diverges, T0 is right.
+This table is the canonical source. If two or more are unmet, or the impact radius is unclear, `orangekit-planner` diagnoses it. **Intent alone belongs to the user** — if intent is not clear, ask.
 
 | State | How to check | If unmet |
 | --- | --- | --- |
@@ -80,7 +76,7 @@ Prove closure by **moving** it to `dev/archive/<slug>/` — by a directory move,
 
 ## Decision Records — `docs/decisions.md`
 
-When T0's "Decision point" fires and what the user chose is **Costly or higher**, record that choice.
+At a decision point (a decision that is hard to reverse or affects the user's workflow), if what the user chose is **Costly or higher**, record that choice.
 Where `lessons.md` holds *mistakes*, this holds *choices* — they are different things, and mixing them
 makes both unusable. **Do not record trivial decisions.**
 

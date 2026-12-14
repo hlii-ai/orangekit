@@ -70,7 +70,7 @@
      For operator data, .empty · .added start from an empty DB with no demo, put the data in through the admin path, and check it on the user screen -->
 <!-- **Every F- (field) and R- (rule) id of the PRD §3.4 behavior table gets a row too**, in the first cell (PRD form 2). Test cell = the path of a test that proves that field or rule **from the user's side** (input -> what the user sees) —
      "asserts only disabled" is not proof. If it is server-only and has no screen, it is a test that proves the server response. Exclusions are the same `excluded: … — reason` as the other rows. -->
-<!-- If an FR's acceptance criteria in the PRD have two or more numbered items (`1) 2) 3)`), **one row per item** `FR-{id}/{k}` — the test that proves that item is the test cell. A group `FR-119/1,2,3` is accepted only when one row's test cell proves every item; `FR-119/*` is not accepted. An item you will not do: `excluded: FR-119/2 — reason`. build-gate cross-checks it (PRD form 2). -->
+<!-- If an FR's acceptance criteria in the PRD have two or more numbered items (`1) 2) 3)`), **one row per item** `FR-{id}/{k}` — the test that proves that item is the test cell. A group `FR-119/1,2,3` is accepted only when one row's test cell proves every item; `FR-119/*` is not accepted. An item you will not do: `excluded: FR-119/2 — reason`. The stop gate does not cross-check it (PRD form 2) — these rows are a record of the plan. -->
 | FR | Slice | Endpoint / screen | Test |
 | --- | --- | --- | --- |
 | FR-{id} | S1 | | |
@@ -100,12 +100,12 @@
 
 ## Screen map — required when a design bundle or MASTER.md exists
 <!-- Every bundle screen (manifest.json screens · screens/**.md · MASTER pages/) as a row. Screens you will not build get `excluded: reason`.
-     Blank rows and missing screens are cross-checked by /completion-review and design-sync.sh --bundle, and if the table itself is missing the end-of-turn gate blocks.
+     Blank rows and missing screens are cross-checked by /completion-review and design-sync.sh --bundle, and the stop gate looks for a conformance pass record (`conformance.sh compare`) per bundle screen — not at the text in the table. `excluded: reason` is a record of a decision and does not pass the stop judgement.
      One of two deliverables built from the same bundle finishing with elements such as a check-in and a podium missing is an observed failure. -->
 | Screen id · name | Route · component | Status (todo / done · compared YYYY-MM-DD / excluded: reason / missing elements: …) |
 | --- | --- | --- |
 | {id} {name} | {/route} | todo |
-<!-- The canonical status notation is the "Elements inside a screen" row of `.claude/rules/ui-design.md` §0 — the end-of-turn gate counts a "done" with no comparison record, and `todo`, as unfinished.
+<!-- The canonical status notation is the "Elements inside a screen" row of `.claude/rules/ui-design.md` §0 — the status in the table is text — the stop gate looks not at the table but at the pass record in conformance.log per screen (a screen written as `excluded` does not pass either).
      The first token of the first cell is the screen id (the bundle manifest's / screen document's Figma id as it is) — the evidence line of `/design-conformance` attaches to the row by this id. -->
 
 ## Live functions — required when a design bundle exists
@@ -129,7 +129,7 @@
 ## Usage test — required when there are screens
 <!-- The flow definition is `usage-flows.json` in the same folder (this document only points at it). One `flows[]` entry per flow of PRD §3.1 (id = the flow's FR id), with mistake paths inserted between the steps of the normal path —
      mistake paths are derived from the violation · fix scenarios of the `Catalog: <id>` item of the F-/C- rows (if it is not in the catalog, behavior-contract "Interaction quality baseline"). Format · running: ui-ux-design skill real-env-checks.md §2.
-     The end-of-turn gate counts the latest line of usage-test.log per flow — it blocks if a line is missing or is fail, is older than the screen-source edit, the flow file changed, or a PRD id is not covered. -->
+     For every FR · F- id of the PRD, the stop gate checks that the latest line of usage-test.log of a flow covering that id is a pass for the current flow-file hash — it blocks if a line is missing or is fail, the flow file changed, or the id is not covered (`excluded` is not covering). -->
 | Flow id | Mistake paths (catalog item · scenario id) | Run |
 | --- | --- | --- |
 | {FR-001} | {phone.3 wrong value · fix …} | usage-test.sh passes |
@@ -163,7 +163,7 @@ Whoever finishes a slice turns on its checks — only boxes whose completion evi
 - Blocked by: every slice before it
 - Reversibility class: Reversible (verification) — a fix that comes out of here follows the class of the slice it belongs to
 - What works when it is done: everything is checked again **after** the last fix, anything out of line has been fixed, and the work is closed
-- Completion evidence: `full verification @ <commit>` (if the source changes after that commit, this cell is unfinished again — the end-of-turn gate cross-checks it) · the full test suite · a re-run log of the browser journeys (after the last fix) · the usage test — the latest `usage-test.sh` line is pass for every flow (after the last edit of the screen sources) · `/design-conformance` over everything — `conformance.sh status --closing` 0 defects (the **latest** comparison evidence line of every row has exit code 0) · `conformance.sh assets` 0 defects (evidence line `@assets … 0` — including the cross-check of the "Live functions" · "Asset exclusions" · "Field components" · "Shared components" tables) · the composite PNG handed once to `orangekit-reviewer` (design lens), Important and above fixed, then compared again · a build that succeeds without the input bundle · the `/completion-review` result (the FR cross-check table · review records · document cross-check — Step 4.5 of that skill is canonical)
+- Completion evidence: `full verification @ <commit>` (if the source changes after that commit, this cell is unfinished again) · the full test suite · a re-run log of the browser journeys (after the last fix) · the usage test — the latest `usage-test.sh` line is pass for every flow (after the last edit of the screen sources) · `/design-conformance` over everything — `conformance.sh status --closing` 0 defects (the **latest** comparison evidence line of every row has exit code 0) · `conformance.sh assets` 0 defects (evidence line `@assets … 0` — including the cross-check of the "Live functions" · "Asset exclusions" · "Field components" · "Shared components" tables) · the composite PNG handed once to `orangekit-reviewer` (design lens), Important and above fixed, then compared again · a build that succeeds without the input bundle · the `/completion-review` result (the FR cross-check table · review records · document cross-check — Step 4.5 of that skill is canonical)
 - [ ] re-run the full verification (in an empty environment) · [ ] full screen-map comparison with `/design-conformance` — fix the screens that are out of line · [ ] build without the input bundle · [ ] show plan.md "Check exclusions" to the reviewer · [ ] `/completion-review` — fix the reported unimplemented and unreviewed items and run it again
 ```
 
@@ -174,10 +174,10 @@ Whoever finishes a slice turns on its checks — only boxes whose completion evi
 | Vertical | Cut thinly through every layer, not one layer. When it is done it must be **demonstrable and verifiable on its own** |
 | Size | **As much as fits in a single fresh context**. If it exceeds that, split it |
 | Blocked by | Name the slices that must be finished before this one starts. If none, write "none" |
-| Read first | Read it **when you start** the slice (not at session start — the closer to the point of writing, the better the rules are kept). If it is empty, the prior-knowledge gate sends the write back once right before the write |
+| Read first | Read it **when you start** the slice (not at session start — the closer to the point of writing, the better the rules are kept). If it is empty you learn the rules late and rewrite — `security-check.sh --owning` finds the paths (a lookup only, it blocks nothing) |
 | Contract | A slice that adds a new endpoint writes five things in its contract row — an idempotency key for side-effect mutations · `limit` + cursor on lists · uniform filter names · every possible 4xx/5xx declared · batch for bulk writes (`.claude/rules/backend-design.md`) |
 | Brief | **The slice block is the subagent brief.** With two or more slices the main session is an orchestrator (routing card P4) — hand the subagent **only the slice id and the path of tasks.md**, and the one who takes it reads the block in its original text. Do not copy or summarize the block (an unverified premise got in where it was copied — 2026-12). Main itself does only contract · integration · verification |
-| Completion evidence | Tick the box **only after the completion-evidence line is filled**. A Costly-or-above slice is finished only when it has a `Review: <reviewer> YYYY-MM-DD` line — without it the end-of-turn gate sends it back as "unreviewed" |
+| Completion evidence | Tick the box **only after the completion-evidence line is filled**. A Costly-or-above slice is finished only when it has a `Review: <reviewer> YYYY-MM-DD` line — without it the review was skipped (the stop gate does not look, so keep this line yourself) |
 | Journey tests | The journey tests in the completion evidence follow "The flow seam ends where the user sees the result" in `/test-driven-development` (through to the screen where the result shows · one datum outside the boundary) |
 | Check exclusions | If you drop anything from a lint, accessibility, contrast or render check, write the rule · screen · reason in plan.md "Check exclusions". An exclusion that is not written down does not exist — one run switched off the contrast check itself and let unreadable tab text pass. Dropping one element with a reason is fine, but **dropping the "whole screen comparison" because of the environment (no browser · network) is not** — install the tool, and if that fails leave it open and report it as "blocked" |
 | Last slice | With two or more slices put **Integration verification · close** last. If verification is scattered inside the implementation, nobody "looked at the whole again after the last fix" — both runs ended with this step left undone |

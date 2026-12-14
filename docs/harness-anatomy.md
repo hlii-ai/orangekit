@@ -68,7 +68,7 @@ to the plugin.
 | Discipline | Meaning | Where it is implemented |
 | --- | --- | --- |
 | A component does not vouch for itself | A hook saying "I am alive" is not evidence. **Another** component reads the log and reports | Every hook heartbeats into `hookrun.log` → `session-brief` reports the survival rate |
-| A guard has 3 states | violation / no violation / **undecidable**. Folding undecidable into blocking makes a false positive, and **a false positive makes the user turn the hook off, and a hook that is off blocks nothing** | `build-gate`'s `UNDECIDABLE` · the reason `orangekit_emit_notice` is separate from `orangekit_emit_block` |
+| A guard has 3 states | violation / no violation / **undecidable**. Folding undecidable into blocking makes a false positive, and **a false positive makes the user turn the hook off, and a hook that is off blocks nothing** | the reason `orangekit_emit_notice` is separate from `orangekit_emit_block` |
 | Alive ≠ working | A hook exiting 0 does not mean it blocks. Check that a fixture with a planted defect is blocked **for the intended reason** | the positive fixtures of `doctor --self-test` — the exit code and the **expected reason** are cross-checked together (`ORANGEKIT_FX_WHY=1` shows that reason) |
 | Nothing is culled without measurement | Deleting on "this skill does not seem to be used" leaves no grounds for reversing it | the `track-skill` hook → the never-invoked list of `doctor --usage` |
 
@@ -288,8 +288,7 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
 1. Infinite-loop prevention is done **where the block is emitted** (`_block`) — a reason identical to the block just before it drops to a notice, and blocks for **the same reason** are issued at most 3 times per chain (the reason carries the remaining count, so it differs once the work advances · each kind stops at 30 for plan and 6 for verification).
    Bailing out on `stop_hook_active` alone would allow one block per prompt (3.51.0).
 2. Compare this session's baseline (`session-baseline.<session_id>.txt`, or the old name if absent) with the current snapshot using `comm` to pick out only the files
-   **changed this session**, then keep only source extensions (excluding `.config.`/`.test.`/`.spec.`) and PRD documents. A PRD is judged by the state it carries —
-   `Status: Draft` at the top, or a `[ ]` in §6 "Open items", is sent back. While only source counted, a design-only session was outside the gate altogether.
+   **changed this session**, then keep only source extensions (excluding `.config.`/`.test.`/`.spec.`). (The PRD review-status verdict was removed in 1.25.0.)
 3. **The decision is 3-state.** If `jq` is missing or the transcript cannot be read → announce
    "cannot be decided, not blocking" via `orangekit_emit_notice` and pass.
 4. Parse the transcript JSONL, extract **only the commands of the assistant's Bash tool calls**, and check
@@ -300,32 +299,9 @@ catch it, so the T1 card `rules/security.md` takes it — the line where script 
    (OT26 2026-11 · 0 blocks in 3 runs).
 7. **Verification must come after the last edit** (v3.48.0). Using the index's `Z` lines (entry timestamps), compare the order of the last source edit and the last
    verification, and block with "that edit was never verified" if the edit is later. If an entry without a time is mixed in, no verdict is made (3-state).
-8. **Every FR of the PRD must be in tasks.md** (v3.48.0). When `dev/active/*/tasks.md` has an FR mapping table, block if any FR id the PRD **defines**
-   (`| FR-nnn |` rows · `## FR-nnn`) appears nowhere in tasks.md (a mapping row · `Excluded: FR-nnn — reason` · an abbreviation like `FR-101·102·104~110`
-   all count as decisions), or if a mapping row has a blank cell. The 3 runs of the same PRD ended with 7·59·8 FRs unwritten.
-9. **Close the hole where no table means the check never turns on** (v3.49.0). Block when a PRD exists but tasks.md has no FR mapping table, and when a design bundle or
-   MASTER.md exists but there is no "## Screen map" table — run4 (2026-12) finished without an FR table so check 8 stayed silent, and another deliverable built from the same bundle
-   finished with screen elements missing. The content cross-check of the screen map table is `design-sync.sh --bundle`'s job, and the render's broken images, fonts that fail to load
-   and fixed-bar occlusion are `ui-probe`'s. Bundle detection works **the same way as `find_bundle` in `conformance.sh`** (the standard place first, otherwise a depth-5 sweep for
-   `manifest.json` with `screens/` · `assets/` beside it · 3.52.0) — so a bundle received outside the standard place is not read as "absent" and the check is not switched off.
-10. **Leaving items in the plan sends the turn back once** (v3.50.0). Block if `dev/active/*/tasks.md` has an unchecked item · an unfinished row in the screen map table · a screen that is
-   "done" with no comparison record (`done · compared <date>`) · a Costly-or-higher slice finished with no review record, or if every item is done but there is no `/completion-review` trace.
-   **If it stops again in the same state, it passes** (the state fingerprint `closure-seen`) — stopping midway is legitimate, and a gate that blocks every turn is switched off. Two runs from the same input
-   (2026-12) ended as "done" with the last slices of their own plan left over (doc sync · full screen-map comparison · the closing review): 0/28 checked · 381 of 385 screen rows not started, 8 slices missing a required review.
-   Only the run that had step instructions verified deeply — those instructions (design review · requirements cross-check · fix after verification) were moved into the skill steps and this gate.
-11. **Evidence carries the result and carries the call, not just the run** (v3.52.0 · calm-weather rehearsal 2026-12-06). (a) A screen counts as compared only when the exit code of the **latest** comparison
-   evidence line for its id is `0` or `shot` — if the latest line is a defect code it is counted separately as "defects left after comparison" (`CMPDEF`) and does not close. (b) `conformance.sh assets`
-   leaves an `@assets` line (exit code) on every run, and when every screen is closed (there are done rows and no unfinished row) but that latest line is missing or 1, it stays open.
-   (c) If a review record names the plugin reviewer (`orangekit-reviewer`) but `skilluse.log` has no `agent:…reviewer` line, it is "no trace of the reviewer being called" —
-   nothing is judged if the log file does not exist, and the record of another reviewer (a person, codex) is not a subject of judgement.
-12. **A screen edit after the comparison makes that evidence stale** (v3.52.0). When there is a design bundle and `conformance.log` has a screen evidence line, if the last edit time of a screen source this session changed (tsx · jsx · vue · svelte · css · scss)
-   is later than the newest screen evidence time **at second precision**, it blocks as a plan kind — it is evaluated even with no `dev/active/*/tasks.md` (a follow-up change after the work was archived). If the edit time is unknown nothing is judged.
-   Limit: css · scss reach it only when the same session also changed a file with a source extension.
-13. **A block continues inside a chain** (v3.52.0). Even when verification is stale (the last edit is after the last verification) the plan gates (8 to 11) are **evaluated too**. If the verify reason is the same as the
-   block just before it and would drop to a notice but the plan reason can still block, the plan block is emitted (one JSON per stop). `closure-seen` (the state already announced) silences
-   the plan gate only at **the first stop of a new prompt**, and inside a chain `_block`'s rule (a notice when the same reason repeats or after the 3rd · a ceiling per kind) judges — plan → verify →
-   plan (state unchanged) blocks again, plan → plan (state unchanged) is a notice, and a new prompt in an already-announced state is silent. In the calm-weather rehearsal the gate was released in the order plan block → verify block →
-   verify repeats, and the screen comparison ended at 0 runs.
+8. **Does the result match the absolute standard** (1.25.0 — code `2-r`). After verification, the *result* is held against the absolute standard: (a) is every target of the PRD "Stack pins" in package.json at that version? (b) does the `techStack.<axis>.sourceDir` that `orangekit.config.json` declares actually exist? (c) does `conformance.log` hold a passing comparison record (left by `conformance.sh compare`) for every screen of the design bundle? (d) for every FR · F- id of the PRD, is the latest `usage-test.log` line of a usage-test flow covering that id a pass for the current flow-file hash? **A flow's `excluded` or a table's `Excluded:` does not pass this judgement** — it is only a record of a decision. It sends the model back once for the same state and drops to a notice afterwards.
+9. **Removed in 1.25.0** — the PRD review-status check · the FR/F-/R-/acceptance-item mapping · the absent-table check · the open-plan check (checkboxes · screen table rows · review records · a stale `full verification @`) · the stale comparison evidence check · the reviewer-call-trace check and four notices (UI render · tests unchanged · usage test 0/0 · stack undecidable). Reason: rules piled on rules and buried the absolute standard (run10). Those procedures remain as guidance in skills and rules, and the stop gate no longer counts them.
+10. **A block continues inside a chain** (the `_block` rule of 3.52.0 — a notice when the same reason repeats in a row or after its 3rd time · a cap per kind · one JSON per stop) is unchanged.
 
 **Why it exists** — v2's `stop-guard` **never once blocked.** There were two reasons, and each left a
 different lesson:
@@ -362,7 +338,7 @@ Two scripts asserting the same content is itself a source of drift.
 **What it does** (`scripts/track-skill.sh`) — it appends one line with the invoked skill name and the UTC time
 to `skilluse.log`, emits the `build→track-skill` edge, and rotates past 5000 lines.
 A subagent call (`Agent` · `Task`) is left as `time|agent:<subagent_type>` (`agent:general-purpose` when there is no type) (3.52.0) —
-the evidence by which `build-gate` tells "there is a review record but no trace of the reviewer being called". `doctor --usage` does not count `agent:` lines as skills.
+the evidence by which `/completion-review` tells "there is a review record but no trace of the reviewer being called". `doctor --usage` does not count `agent:` lines as skills.
 
 **Why it exists** — without it, "cleaning up unused skills" is guesswork forever. The v2 audit had to treat
 "the output directory is empty" as evidence of use. To keep the discipline **nothing is culled without
@@ -421,7 +397,7 @@ this is a case of making an exception where the rule harms the purpose and **wri
 | --- | --- | --- | --- |
 | `.claude/.orangekit/hookrun.log` | every hook (`orangekit_heartbeat`) | the survival rate in `session-brief` · `doctor --usage` | 2000 rows → most recent 1000 |
 | `.claude/.orangekit/graph.log` | hooks (`orangekit_edge`) | edge traversal in `doctor --usage` | — |
-| `.claude/.orangekit/skilluse.log` | `track-skill` (skill names · `agent:<type>`) | the never-invoked list in `doctor --usage` · the reviewer-call verdict of `build-gate` | 5000 rows → most recent 2500 |
+| `.claude/.orangekit/skilluse.log` | `track-skill` (skill names · `agent:<type>`) | the never-invoked list in `doctor --usage` · the reviewer-call verdict of `/completion-review` | 5000 rows → most recent 2500 |
 | `.claude/.orangekit/session-baseline.<sid>.txt` · `session-base-head.<sid>` | `session-brief` (only at the first start of a session, path via `orangekit_session_base`) | `build-gate` (the old names `session-baseline.txt` · `session-base-head` if absent) | a resume or compaction only touches the snapshot, and the pair of a session not resumed for over 7 days is deleted. **One** thing, `orangekit_worktree_snapshot` in `common.sh`, owns the creation and comparison formula — two copies of it were the root of the v3.27.0 defect |
 
 There is **only one** reason the location can be redirected with `ORANGEKIT_STATE_DIR` / `ORANGEKIT_HANDOFF_DIR`:
@@ -451,7 +427,7 @@ Put each norm in the cell that matches its nature and both failures are solved a
 
 | Tier | Medium | Load time | Owner | Update method | Size |
 | --- | --- | --- | --- | --- | --- |
-| **T0** operating contract | the **stdout** of the `session-brief` hook | every session unconditionally, before any file is opened | plugin | automatic (the project cannot touch it) | a 42-line budget for the file (4 comment lines included) · actually injects 38 lines |
+| **T0** operating contract | the **stdout** of the `session-brief` hook | every session unconditionally, before any file is opened | plugin | automatic (the project cannot touch it) | a 14-line file (3 comment lines included) · actually injects 11 lines |
 | **T1 always on** | `.claude/rules/workflow-routing.md` (**no** `paths:`) | every session (native behaviour) | project | drift detected by version stamp | measured by `doctor --inventory` |
 | **T1 conditional** | `.claude/rules/*.md` (`paths:` match) | when Claude **reads a matching file** | project | version stamp | varies by card (measured by `doctor --inventory`) |
 | **T2 reference** | plugin skills · axis guides | **only when invoked** | plugin | automatic | only the description is resident |
@@ -462,7 +438,7 @@ This is the core move of the design. T0 is not a file but **output generated eve
 
 - **The project cannot modify it** → drift is **structurally** impossible. Blocked by structure, not by discipline.
 - **The plugin owns it, so it updates automatically** → nothing fails to arrive either.
-- The price is the **budget**. It is resident unconditionally every session, so it must not go past 42 lines, and
+- The price is the **budget**. It is resident unconditionally every session, so it must not go past 20 lines (cut from 42 in 1.25.0 — with many rules the absolute standard gets buried), and
   `doctor --fast` enforces that cap. **Going past it does not truncate the text** — the hook has no truncating code and
   prints the whole file. The cap is not a runtime cut but **a check at authoring time**.
   And exceeding it is not "delete something" but **a decision point** — ① move it down to T1 (loses always-on) ② compress it (risks losing information)
@@ -478,7 +454,7 @@ is **the canonical source for the reversibility class**. `README.md` and `agents
 
 ### When you go over budget — do not delete
 
-When `doctor --fast` emits "T0 operating contract N lines — exceeds budget 42 lines", **do not delete a norm to
+When `doctor --fast` emits "T0 operating contract N lines — exceeds budget 20 lines", **do not delete a norm to
 make room.** T0 is auto-injected and auto-updated every session, so a deletion **propagates to consumers
 immediately and silently**, and unlike T1 there is no safety net that preserves a user-modified copy by version stamp.
 
@@ -532,7 +508,7 @@ five of its six numbers stale (evaluation v6 · E-31), and the measurements are 
 
 | What | When it costs |
 | --- | --- |
-| T0 operating contract | every session (plugin — doctor enforces a 42-line cap) |
+| T0 operating contract | every session (plugin — doctor enforces a 20-line cap) |
 | `workflow-routing.md` | every session (project — includes "Instruction precedence") |
 | the 8 conditional cards | only when you touch the relevant `paths:` |
 | references linked from a card | only when you actually design that pattern |
@@ -868,7 +844,7 @@ Let us follow one request all the way through.
 
 | # | What happens | Which device | Why there |
 | --- | --- | --- | --- |
-| 1 | The session opens. T0 operating contract 38 lines enter the context | **hook** `session-brief` → **T0** | No file has been opened yet, so the reversibility classification table has to go in here |
+| 1 | The session opens. T0 operating contract 11 lines (the absolute standard is the first clause) enter the context | **hook** `session-brief` → **T0** | No file has been opened yet, so the absolute standard has to go in here |
 | 2 | At the same moment `workflow-routing.md` appears | **T1 always on** | Because it has no `paths:`. What to produce in what order is needed before any file is opened |
 | 3 | The briefing prints branch · uncommitted · hooks 5/5, and a working tree snapshot (path+mtime+size) is saved | **hook** | This snapshot becomes the baseline for step 9 |
 | 4 | It is "extending an existing feature", so per the routing table **P4 → P5**. P0~P3 are skipped | **T1 always on** | When the 4 entry conditions hold, no preparation document is produced. What gets frozen first inside P4 is §02-b |
@@ -1078,8 +1054,8 @@ re-confirm against the current file."**
 
 ## 07-a — Render proof — a passing build is not evidence that the screen appears
 
-**Canonical**: `skills/ui-ux-design/scripts/ui-probe.sh` · `rules/ui-design.md` §6 ·
-`_ui_render_notice` in `scripts/build-gate.sh`
+**Canonical**: `skills/ui-ux-design/scripts/ui-probe.sh` · `rules/ui-design.md` §6
+(1.25.0: the prior-knowledge gate of `security-check` and `_ui_render_notice` of `build-gate` were removed — rules piled on rules and buried the absolute standard · run10)
 
 ### The failure being blocked
 
@@ -1087,26 +1063,16 @@ re-confirm against the current file."**
 far as "was a build run", so the path of fixing the UI, passing only the typecheck and then saying "done" was
 wide open. The last square of verification — **does the screen actually appear** — was empty.
 
-### Three devices form one axis
+### Devices
 
 | Device | When | What it does | Does it block |
 | --- | --- | --- | --- |
-| the prior-knowledge gate of `security-check` | **when a new file is written** (Write · Bash redirection · `tee` · `sed -i`) | if the card that owns that path (for UI, `ui-design.md`) or the skill (graph `beforeWrite`) has not been called in this session, sends the write back once so they get called | **once per item per session** — a notice from the second time |
-| `_ui_render_notice` of `build-gate` | at turn end | notifies when the UI changed and the build passed but **there is no trace of a render check** | **No** — once per session |
 | `ui-probe.sh` | when a person or the model invokes it | opens it in a real browser and gathers **reconnaissance and evidence in the same pass** | exit 1 |
+| `build-gate` (`2-r`) | at turn end | checks that every screen of the design bundle has a passing conformance record (left by `conformance.sh compare`) | once for the same state |
 
-Only the first row differs — **whether a card was read and whether a skill was called** can be decided from the transcript (if undecidable, it drops to a notice). A non-blocking notice
-arrived **after** the file was saved and could not change the design (benchmark B3: card reached before the first table 1/3), so only the reading is forced in front of the write.
-
-**The last two refrain from blocking for the same reason.** "Was the review actually done" and "is the screen as
-intended" cannot be decided by a machine, and **folding undecidable into blocking makes a false positive.** Cry
-every time in an environment with no headless browser, or on a component fix that needs no server, and the user
-turns the hook off. So this axis **summons rather than blocks** — make the intervention point, but let the user set the cost.
-
-What the `build-gate` notice accepts as "a trace of a render check" is **an actual tool call** —
-it looks in the transcript for a `ui-probe` · `playwright` · `puppeteer` · `chromium` Bash call, or an invocation of
-the built-in `/run` skill. Not the presence of a string (the symmetric repair of the failure where v2's stop-guard
-passed on the single word "test").
+Before 1.25.0 the same axis held a prior-knowledge gate that checked whether the card · skill had been read just before a write, and `_ui_render_notice`, which notified when there was no trace of a render check.
+Both are gone — rule cards are read by path matching (`security-check.sh --owning` remains only as a lookup that finds the owning cards), and rendering is proven as a result by `ui-probe` and the
+conformance records. "Was the review actually done" and "is the screen as intended" cannot be decided by a machine, and **folding undecidable into blocking makes a false positive.**
 
 ### What `ui-probe` actually measures
 

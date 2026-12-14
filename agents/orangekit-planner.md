@@ -34,8 +34,8 @@ so quote **only what you re-verified**, and if a premise has become void, raise 
 
 ## Diagnose with the Four Entry Conditions
 
-**The canonical source for the four states is T0's "Work entry"**. The table below is a quotation with a diagnostic how-to-check column added,
-and where the wording diverges, T0 is right.
+**The canonical source for the four states is "The Four Entry Conditions" in `.claude/rules/reversibility.md`**. The table below is a quotation with a diagnostic how-to-check column added,
+and where the wording diverges, that card is right.
 
 | State | How to check | If unmet |
 | --- | --- | --- |
@@ -51,7 +51,7 @@ That is a normal conclusion. Do not make a plan for the sake of making a plan.
 
 Decide by path. Do not judge by size (line count·file count).
 
-**The canonical source for the deciding paths is the "Reversibility classification" table in the T0 operating rules injected at session start.**
+**The canonical source for the deciding paths is the "Class Decision" table in `.claude/rules/reversibility.md`.**
 Do not copy it here — a copy is a source of drift. Read that table, make the call, and then
 **add the following to the plan** according to the class:
 

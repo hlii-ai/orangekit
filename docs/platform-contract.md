@@ -137,7 +137,7 @@ checked: 2026-08-24 · source: https://code.claude.com/docs/en/memory
 rules (= the project takes precedence).
 
 > **A Write of a new file is not a "read"** — at the moment a file is first created at a matching path, the `paths:` card does not come up.
-> That gap is filled by the prior-knowledge gate of `security-check` (it sends the first write back once, before the card for that path has been read — for both Write and Bash writes).
+> Up to 1.24.x the prior-knowledge gate of `security-check` filled this gap, but it was removed in 1.25.0 (rules piled on rules and buried the absolute standard · run10). Now `security-check.sh --owning <path>` remains only as a lookup that finds the owning cards, and it blocks nothing.
 > The same goes for an existing file edited through Bash — Bash does not force a Read, so no native load happens.
 >
 > The moment you attach `paths:` it becomes conditional. **Norms needed before work starts** (what to build in
@@ -213,8 +213,8 @@ checked: 2026-12-06 · source: https://code.claude.com/docs/en/hooks (§JSON out
 > was `continue:false`.** The wording was "send back once", but the actual behavior was "end the session on the spot" — in a conversation someone is watching,
 > the user read the message and gave the instruction again, which hid it; in a run nobody watches (headless · agent teams) the remaining work simply stayed undone.
 
-- The end-of-turn gate's "stale comparison evidence" verdict compares the transcript index's time (milliseconds) with the evidence log's time (seconds) **aligned to the second** — compared as raw strings it flips inside the same second.
-- **A stop's output is one JSON object** — even when the reasons of both gates apply, only one is emitted (only the first object is read). If one kind drops to a notice inside a chain
+- (The "stale comparison evidence" verdict was removed in 1.25.0. The lesson stands: when comparing two logs with different time units, **align them to the second** or the verdict flips inside the same second.)
+- **A stop's output is one JSON object** — even when both kinds of reason (verification · result) apply, only one is emitted (only the first object is read). If one kind drops to a notice inside a chain
   but the other can still block, the other is emitted (`build-gate.sh` 3.52.0).
 - `stop_hook_active` means "already continuing because of a Stop hook". The platform cuts it off at 8 in a row (reset by a tool call) (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`).
   Bailing out on this field alone allows one block per prompt — the repeat cap is applied per reason (`build-gate.sh` `_block`).

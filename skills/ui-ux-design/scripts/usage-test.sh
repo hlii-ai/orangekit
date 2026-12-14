@@ -5,7 +5,7 @@
 # Even when the part · screen level checks (ui-probe · tests) pass, using it in sequence turns up places where it gets stuck (a dead-end screen · a disabled control with no reason · no way back ·
 # a wrong value that cannot be corrected · pressing twice saves twice) — the machine finds them before a person has to by hand.
 # Every verdict is made by the script. There is no model in this script — the one screen sheet made per flow (contact.png) is an input the model looks at when evaluating (the exit gate does not enforce it).
-# **How far to test is also extracted from the PRD by the script** (`--prd`): for each FR in §3.1 · each input field (F-) in §3.4, it makes you write in `covers` which flow covers it, and what is not covered is blocked as "not covered".
+# **How far to test is also extracted from the PRD by the script** (`--prd`): for each FR in §3.1 · each input field (F-) in §3.4, it makes you write in `covers` which flow covers it, and what is not covered fails as "not covered" (`excluded` is only a record of a decision — the stop gate does not count it as covered).
 # The model fills in only selectors and values — the skeleton is made from the PRD by `--scaffold`.
 #
 #   usage-test.sh --flows <flows.json> --base <URL> [options]
@@ -40,11 +40,11 @@
 #       fail = any of those. A flow with 0 mistake paths is pass but the mistake-path cell of the summary line is `0/0` (H5 only reports it).
 # Coverage (PRD basis): a required PRD id that is in no flow's covers and not in excluded · an input field with no mistake-path slot is "not covered" — this run is exit 1 and the not-covered cell of the summary line is that count. A skeleton with values still starting with `TODO` is not run.
 # Platform: auto (default) runs once per platform the PRD declares (`ui-probe.sh --print-platforms` — "iOS and Android" is both). Desktop is 1280x800, ios · android are a device description + 390x844.
-# Undecidable: if node · jq · playwright (or webkit) is missing, or the flow file is missing, or there are 0 flows, exit 2 — "unverified: reason + install command". A summary line is left per flow with the result `unverified` + the reason (neither a pass nor a defect — the gate takes it as a notice. With no line the gate reads "not tested" and blocks).
+# Undecidable: if node · jq · playwright (or webkit) is missing, or the flow file is missing, or there are 0 flows, exit 2 — "unverified: reason + install command". A summary line is left per flow with the result `unverified` + the reason (neither a pass nor a defect — the stop gate counts only pass lines as covered).
 #
-# Summary line (tallied by the H5 exit gate) — `<state dir>/usage-test.log`, one line per (flow · platform), `|` 14 cells (10~14 are appended cells — an old reader reads only the first 9):
+# Summary line (read by the stop gate per PRD id) — `<state dir>/usage-test.log`, one line per (flow · platform), `|` 14 cells (10~14 are appended cells — an old reader reads only the first 9):
 #     ISO8601(UTC)|flow id|pass or fail|screen count|dead-end count|mistake paths failed/total|runtime error count|platform:engine|unverified memo (- if none)|flow file hash|dead-end waiver count|sweep-off screen count|not-covered count|PRD exclusion count
-#   hash = the first cell of `cksum` (the content of the flow file) — the gate accepts only the line whose hash equals the current flow file's (if you change the flow, you must run it again).
+#   hash = the first cell of `cksum` (the content of the flow file) — the stop gate accepts only the line whose hash equals the current flow file's (if you change the flow, you must run it again).
 #   The **latest** line for the same flow id · platform is its result. Fix it and run again with the same command and the new line becomes the latest.
 #
 # Exit codes: 0 = every flow passes · 1 = defects · 2 = undecidable (tool missing · input error)
@@ -96,7 +96,7 @@ done
 
 undecidable() {   # $1 reason $2 path (install command etc.) — unverified (neither a pass nor a defect)
   printf 'undecidable — %s\n' "$1" >&2
-  # When the flows can be read, leave one `unverified` line per flow — with no line the gate reads "not tested" (block). When they cannot be read (no flows · no jq) there is no line to leave
+  # When the flows can be read, leave one `unverified` line per flow — with no line it was not tested, and an unverified line does not cover anything. When they cannot be read (no flows · no jq) there is no line to leave
   if [ "$MODE" = run ] && [ -f "$FLOWS" ] && command -v jq >/dev/null 2>&1; then
     local _fh _id; _fh=$(cksum < "$FLOWS" 2>/dev/null | awk '{ print $1 }')
     mkdir -p "$STATE_DIR" 2>/dev/null
@@ -284,7 +284,7 @@ report() {
     printf '| %s | %s | %s | %s | %s/%s | %s | %s |\n' "$fid" "$res" "$screens" "$dead" "$mf" "$mt" "$rt" "$sd" >> "$md"
     [ "$res" = fail ] && USAGE_FAILED=$((USAGE_FAILED+1))
   done
-  printf '\nThe summary line is left in %s (input of the H5 exit gate).\n' "$LOG" >> "$md"
+  printf '\nThe summary line is left in %s (input of the stop gate).\n' "$LOG" >> "$md"
   return 0
 }
 
@@ -394,7 +394,7 @@ run_self_test() {
   printf '{"flows":[{"id":"F-w","name":"An intended dead-end screen","steps":[{"go":"bad/trap.html"},{"screen":"Terminus","root":false,"sweep":false,"deadEndOk":"an intended terminus screen (fixture)"}]}]}' > "$t/w.json"
   rc=0; ORANGEKIT_STATE_DIR="$t/stw" bash "$SELF_ABS" --flows "$t/w.json" --base "$base" --platform desktop --json >/dev/null 2>&1 || rc=$?
   lh=$(awk -F'|' '$2=="F-w"{print $3"|"$11"|"$12"|"$13}' "$t/stw/usage-test.log" | tail -1)
-  [ "$rc" -eq 0 ] && [ "$lh" = "pass|1|1|0" ] && ok "1 deadEndOk · 1 sweep:false are left in the summary line (visible to the gate even when it passes)" || bad "the waiver · sweep-off counts are off (exit $rc): $lh" "$(cat "$t/stw/usage-test.log" 2>/dev/null)"
+  [ "$rc" -eq 0 ] && [ "$lh" = "pass|1|1|0" ] && ok "1 deadEndOk · 1 sweep:false are left in the summary line (visible even when it passes)" || bad "the waiver · sweep-off counts are off (exit $rc): $lh" "$(cat "$t/stw/usage-test.log" 2>/dev/null)"
 
   sec "Multiple platforms (the PRD declares iOS and Android → both run)"
   mkdir -p "$t/mp/dev/docs/prd"; printf '# PRD\nTarget platform: iOS and Android\n' > "$t/mp/dev/docs/prd/p.md"
@@ -435,7 +435,7 @@ fi
 [ -n "$BASE" ] || { printf '%s\n' "--base is required (see --help)" >&2; exit 2; }
 command -v node >/dev/null 2>&1 || undecidable "node is missing" "install Node.js 18+"
 [ -f "$RUNNER" ] || undecidable "the runner is missing: $RUNNER"
-# An unfilled skeleton is not run — a step whose selector is "TODO…" can only end in failure and leaves no summary line, so the gate blocks it as "not tested"
+# An unfilled skeleton is not run — a step whose selector is "TODO…" can only end in failure and leaves no summary line, so the stop gate does not count those ids as covered
 if [ "$COV_TODO" -gt 0 ]; then cov_print; printf '\nFill in the TODO slots of the skeleton and run again.\n'; exit 1; fi
 
 # Platforms to test — the one if explicit, with auto every one the PRD declares ("iOS and Android" is both · desktop too if desktop is declared)
@@ -443,7 +443,7 @@ PL_ARGS=(); [ -n "$PLATFORM_OPT" ] && PL_ARGS=(--platform "$PLATFORM_OPT")
 PLATFORMS=$(bash "$PROBE" --print-platforms ${PL_ARGS[@]+"${PL_ARGS[@]}"} 2>/dev/null) || PLATFORMS=""
 for PLATFORM in $PLATFORMS; do case "$PLATFORM" in ios|android|desktop) ;; *) undecidable "the platform cannot be decided (--platform ios|android|desktop|auto)" ;; esac; done
 [ -n "$PLATFORMS" ] || undecidable "the platform cannot be decided (--platform ios|android|desktop|auto)"
-# If the explicit platform is narrower than the PRD declaration, what was not run is left in the memo (the gate requires a line per declared platform)
+# If the explicit platform is narrower than the PRD declaration, what was not run is left in the memo (there is no line for a platform that was not run)
 DECLARED=$(bash "$PROBE" --print-platforms 2>/dev/null) || DECLARED=""
 UNRUN=""; for _d in $DECLARED; do case " $PLATFORMS " in *" $_d "*) ;; *) UNRUN="${UNRUN:+$UNRUN }$_d" ;; esac; done
 UNRUN_MEMO=""; [ -n "$UNRUN" ] && UNRUN_MEMO="unverified: the platform(s) the PRD declares, ${UNRUN}, were not tested in this run"

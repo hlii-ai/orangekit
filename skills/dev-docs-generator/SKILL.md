@@ -64,8 +64,8 @@ Create them in `dev/active/<slug>/` using the three forms in `assets/doc-templat
 `assets/doc-templates.md` is a strict format. The **Scope** section of tasks.md is mandatory — orangekit-reviewer checks compliance with Scope.
 
 **If the input has a Figma URL but there is no bundle, call `/figma-asset-extractor` first** — the screen map table and "Read first" are filled by reading the bundle
-(a document written without a bundle leaves the table empty and the end-of-turn gate sends it back). If the bundle was **received outside the standard place (`dev/docs/design/figma/*/`)**, do not treat it as
-absent — use it where it is: pass `--bundle <directory>` to the commands, and the end-of-turn gate also finds it by a shallow sweep.
+(a document written without a bundle leaves the table empty, so screen conformance cannot be done). If the bundle was **received outside the standard place (`dev/docs/design/figma/*/`)**, do not treat it as
+absent — use it where it is: pass `--bundle <directory>` to the commands.
 
 **If a design bundle (`dev/docs/design/figma/*/manifest.json`) or a `MASTER.md` exists**, fill the "Screen map" table in tasks.md with every bundle
 screen (screens you will not build get `excluded: reason`), and make the first slice W0 design system (tokens -> theme · font loading · asset paths).
@@ -82,13 +82,12 @@ input fields built anew per screen that could not be pressed is an observed fail
 
 **If there are screens, define the usage-test flows too** — make `dev/active/<work>/usage-flows.json` in this step (if it is made after the implementation, the test gets fitted to the implementation). Put one `flows[]` entry per flow of PRD §3.1 (`id` = that flow's FR id),
 and **derive the mistake paths from the violation · fix scenarios of the `Catalog: <id>` item of the F-/C- rows** (`${CLAUDE_PLUGIN_ROOT}/guides/catalog/<id>.md`; for an input not in the catalog, behavior-contract "Interaction quality baseline"). File format · running:
-`${CLAUDE_PLUGIN_ROOT}/skills/ui-ux-design/references/real-env-checks.md` §2; put "usage-test.sh passes (latest line)" in the completion evidence of the last slice. The stop gate counts the latest line per flow —
-without this file it blocks as "the test was not done". The skeleton is pulled from the PRD by `usage-test.sh --scaffold --prd <PRD>` — fill in only the selectors · values.
+`${CLAUDE_PLUGIN_ROOT}/skills/ui-ux-design/references/real-env-checks.md` §2; put "usage-test.sh passes (latest line)" in the completion evidence of the last slice. The stop gate checks, for every FR · F- id of the PRD, that the latest line of a flow covering that id is a pass —
+without this file, or with an id no flow covers (`excluded` is not covering), finishing is blocked. The skeleton is pulled from the PRD by `usage-test.sh --scaffold --prd <PRD>` — fill in only the selectors · values.
 
 For each slice, fill in **Read first** — pass the file paths that slice will create or edit to
-`bash "${CLAUDE_PLUGIN_ROOT}/scripts/security-check.sh" --owning <path…>` and the rule cards and skills that own them come out, using the
-**same judgement** as the prior-knowledge gate (do not write a copy of that judgement by hand). Read them when you start the slice,
-and the send-back and rewrite right before a write do not happen. Do not read them all at session start —
+`bash "${CLAUDE_PLUGIN_ROOT}/scripts/security-check.sh" --owning <path…>` and the rule cards and skills that own them come out, (it is only a lookup and blocks nothing — do not write a copy of that judgement by hand). Read them when you start the slice,
+and you will not learn a rule late in the middle of writing and have to rewrite. Do not read them all at session start —
 the farther they are from the point of writing, the more the rules get buried.
 - The paths are **not only code** — also include the design and contract documents (`dev/docs/**`) and the migrations that slice will edit.
   If the cards that own documents (doc-dependency · data-modeling) are missing, the write is sent back the moment a document is written (benchmark B5: 3 of the 5 stage-4 send-backs)

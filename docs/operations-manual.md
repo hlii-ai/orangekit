@@ -11,7 +11,7 @@ This repository is **the source of a Claude Code plugin**. It is not a consumer 
 | What you want to know | Where |
 | --- | --- |
 | **what to do when this happens** (procedures · runbooks) | **this document** |
-| **why** this device looks like this (design rationale) | [harness-anatomy.md](harness-anatomy.md) — 1,287 lines |
+| **why** this device looks like this (design rationale) | [harness-anatomy.md](harness-anatomy.md) — 1,253 lines |
 | the **norms** for fixing the harness (what to obey) | `rules/harness-change.md` — a T1 card |
 | what Claude Code **guarantees** (the platform contract) | [platform-contract.md](platform-contract.md) |
 | is anything **actually out of line right now** | `scripts/doctor.sh` — a machine decision |
@@ -31,7 +31,7 @@ This repository is **the source of a Claude Code plugin**. It is not a consumer 
 | --- | --- | --- | --- | --- |
 | **Hooks** | `hooks/hooks.json` + `scripts/*.sh` | 5 | plugin | sourcing `common.sh` · per-event output format · fixtures · graph nodes |
 | **Rule cards** | `rules/*.md` | 9 T1 cards | plugin → consumer `.claude/rules/` | `paths:` reach · version stamp · line budget |
-| **Operating contract (T0)** | `templates/operating-contract.md` | a 42-line budget | plugin | injected every session, always — **the most expensive seat** |
+| **Operating contract (T0)** | `templates/operating-contract.md` | a 20-line budget | plugin | injected every session, always — **the most expensive seat** |
 | **Skills** | `skills/*/SKILL.md` | 30 | plugin | description budget (12,000 bytes) · graph declaration |
 | **Agents** | `agents/*.md` | 2 | plugin | **does not inherit `.claude/rules/`** — norms go directly into the prompt |
 | **Graph** | `workflow.graph.json` | 53 nodes · 101 edges | plugin | the declaration of every asset. doctor `--graph` cross-checks it |
@@ -40,7 +40,7 @@ This repository is **the source of a Claude Code plugin**. It is not a consumer 
 
 | Tier | When it loads | Cost |
 | --- | --- | --- |
-| **T0** operating contract | every session, always | the full amount every session — the 42-line budget comes from here |
+| **T0** operating contract | every session, always | the full amount every session — the 20-line budget comes from here |
 | **T1 always on** `workflow-routing.md` | every session, always | ditto — **it must not be given a `paths:`** (it turns conditional and is absent exactly when needed) |
 | **T1 conditional** the other 8 cards | when a path matches | only in that piece of work |
 | **skill descriptions** | always (the body on invocation) | the total across 30 is what is budgeted |

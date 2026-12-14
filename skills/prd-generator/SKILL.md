@@ -96,7 +96,7 @@ add a section the template does not have only when the user asks for it.
 ### Step 6: Review → confirm with the user
 
 A PRD you just wrote is a draft. Run `/prd-reviewer` until it reads `Status: Reviewed YYYY-MM-DD`, then present a summary (mode · FR count · ledger row count and exclusion count · what was settled by default · open `[question]` · `[owner]` items · pre-launch risks)
-and get it confirmed. The "defaults" in the summary hold only what was chosen in a conflict and the assumptions — an open `[owner]` item is shown separately as a list. Do not stack design or plans on a Draft PRD — the stop gate looks at the status of the PRDs this session wrote.
+and get it confirmed. The "defaults" in the summary hold only what was chosen in a conflict and the assumptions — an open `[owner]` item is shown separately as a list. Do not stack design or plans on a Draft PRD.
 
 ## Using the project context
 

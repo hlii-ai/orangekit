@@ -3,7 +3,7 @@
 #
 # Reads the screen map table (tasks.md) and the design bundle, reports **what has not been looked at yet**, and leaves a trace of comparisons actually run as evidence lines.
 # It does no rendering or compositing — `ui-probe.sh --compare` (the ui-ux-design skill) does that, and this script is a thin layer on top.
-# "done · compared YYYY-MM-DD" in the table is text; an evidence line is an execution: the end-of-turn gate · the reviewer · /completion-review look at the evidence lines.
+# "done · compared YYYY-MM-DD" in the table is text; an evidence line is an execution: the stop gate (a compare pass record per screen) · the reviewer · /completion-review look at the evidence lines.
 #
 #   conformance.sh plan    [--tasks <tasks.md>] [--bundle <directory>]
 #       Screen rows not yet compared, with the preview PNG path. Exit 1 if any row remains
@@ -37,7 +37,7 @@
 #       If C-back exists, a file in the app source that has both "a back-action call + a back-looking marker" and does not import that component is reported as a "builds its own back button" defect (a file that only has a call sending to the previous screen after saving is not).
 #       Catalog scenarios (items the PRD attaches to a table row as `Catalog: <id>` — the PRD is the source, not tasks.md): for every scenario id (`**<id>.<n>`) of `<plugin>/guides/catalog/<id>.md`,
 #       that id string must be in a test file of the project (under `*.test.*` · `*.spec.*` · `__tests__` · `e2e` · `tests`, excluding node_modules · dist · build · .git) — otherwise "scenario test missing".
-#       A scenario that will not be built goes in tasks.md as `Excluded: <id>.<n> — <reason>` (with an empty reason it is not an exclusion). Only the existence of the name is checked — whether it passes is the project test run the stop gate looks at.
+#       A scenario that will not be built goes in tasks.md as `Excluded: <id>.<n> — <reason>` (with an empty reason it is not an exclusion). Only the existence of the name is checked — whether it passes is up to the project's test run.
 #       Not judged if there is no catalog directory (ORANGEKIT_CATALOG_DIR · otherwise the neighbouring `guides/catalog`), no PRD, or no catalog id attached in the PRD
 #       `assets` runs the same check together and carries the result in the asset-check evidence (the @assets line) — the closing path (`status --closing`) looks at that evidence
 #   conformance.sh status  [--tasks <tasks.md>] [--closing]
@@ -55,7 +55,7 @@
 #   any other code (ui-probe reported defects: 1) it is "defects left after comparison" — it does not close (fix, compare again with the same command, and the new line becomes the latest).
 #   `assets` also leaves one line in the same file on every run: field 2 is `@assets`, field 6 the exit code (0 · 1; no line when undecidable). It is not counted as a screen.
 # Screen id matching rule — the **first token** of the table's first cell (backticks removed, e.g. `376:9168 Home` -> 376:9168) must equal field 2 of an evidence line character for character for that row to count as compared.
-# Row status (the same vocabulary as the end-of-turn gate): starts with `excluded|n/a` (or the Korean 제외) = excluded · starts with `unverified` (or the Korean 미검증) = unverified (an environment with no simulator — a verification path is written instead) · starts with `done|implemented` (or the Korean 구현 · 완료) = closed · anything else (todo · missing elements · blank) = unfinished.
+# Row status (vocabulary): starts with `excluded|n/a` (or the Korean 제외) = excluded · starts with `unverified` (or the Korean 미검증) = unverified (an environment with no simulator — a verification path is written instead) · starts with `done|implemented` (or the Korean 구현 · 완료) = closed · anything else (todo · missing elements · blank) = unfinished.
 #
 # Needs: bash · awk · grep · cksum. With jq it uses manifest.json, without it it scans the screen documents (screens/**.md).
 #           compare --url needs node + playwright (ui-probe's requirement) — without them it is undecidable (exit 2) and no evidence is left.
@@ -122,7 +122,7 @@ load_manifest() {
 }
 
 # Screen map table -> "id<TAB>name<TAB>route<TAB>class<TAB>status". Class: excluded · unverified · closed · open
-# The section title and status vocabulary are the same as scripts/build-gate.sh 2-f — if the two count differently one of them becomes false.
+# This file is canonical for the section title and status vocabulary (the stop gate does not read the table — it looks at the pass records in conformance.log).
 rows() {
   [ -n "$TASKS" ] && [ -f "$TASKS" ] || return 0
   awk '
@@ -146,7 +146,7 @@ rows() {
     }' "$TASKS"
 }
 # What the **latest** evidence line of a screen id says: none (no line · a looked-only line) · clean (field 6 is 0 · a shot with a control test attached) · defect (any other code — ui-probe reported defects).
-# The same judgment lives in _ev of scripts/build-gate.sh 2-f — if the two count differently, one of them becomes false
+# The stop gate (build-gate 2-r) also looks at the same pass record per screen — if the two count differently, one of them becomes false
 ev_state() {
   [ -f "$LOG" ] || { printf 'none'; return 0; }
   awk -F'|' -v id="$1" '$2 == id { c = $6; u = $3; f = 1 } END { if (!f || c == "look" || (c == "shot" && u !~ /^shot:./)) print "none"; else if (c == "0" || c == "shot") print "clean"; else print "defect" }' "$LOG"

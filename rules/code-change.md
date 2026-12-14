@@ -56,7 +56,7 @@ record the hypothesis that turned out right in the commit message (so the next p
 ## Implementation Ladder (before writing)
 
 Before writing new code, scan from the top and **stop at the first rung that catches.**
-Rung 0 ("should this exist at all") has its canonical source in T0 "Minimal change" — this card picks up after that.
+Rung 0 is "should this exist at all" — build only what was requested. Files outside the scope, refactoring, abstraction and new dependencies wait for a separate request, and inside the file you are fixing, comments·formatting unrelated to the request stay as they are (but this is never grounds for dropping what the planning or technical documents decided — the absolute standard).
 It has the same shape as "Priority of Solution Means" for harness assets (`harness-change.md`); this is the app-code counterpart.
 
 | Rung | Ask | If it catches |
@@ -129,9 +129,9 @@ leave `unverified: reason — verification path`.
 
 ## Extra Requirements by Reversibility Class
 
-**The canonical source is the "Reversibility classification" table in the T0 operating rules, injected every session.** Do not copy it here —
+**The canonical source is the "Class Decision" table in `.claude/rules/reversibility.md`.** Do not copy it here —
 a copy was kept here and it did drift: the table that used to sit here wrote Reversible as "none" and
-erased T0's `/completion-review`. With two values in one context, the later one wins.
+erased the canonical table's `/completion-review`. With two values in one context, the later one wins.
 
 ## Before Adding a Dependency (a pre-install check, not a post-install audit)
 

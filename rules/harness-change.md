@@ -69,8 +69,7 @@ If it is not there, **check the official documentation and add it with the sourc
 
 Folding undecidable into block produces a false positive, and **a false positive makes the user switch the hook off,
 and a hook that is off blocks nothing.** Do not assert absence, and do not assert presence.
-(Precedent: `UNDECIDABLE` in `<plugin-root>/scripts/build-gate.sh` ·
-`<plugin-root>/scripts/guide-freshness.sh --offline`)
+(Precedent: `<plugin-root>/scripts/guide-freshness.sh --offline`)
 
 **Decide an exemption by the first token — never exempt by substring match (`*x*`).** An exception in a guard opens on
 "what does this command run" (the first token·subcommand), and when a command is chained with a connector (`;` `&&` `||`),
