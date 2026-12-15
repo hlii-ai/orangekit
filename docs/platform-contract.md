@@ -205,6 +205,10 @@ checked: 2026-12-06 · source: https://code.claude.com/docs/en/hooks (§JSON out
 | `{"decision":"block","reason":…}` · exit 2 (stderr) | Claude cannot stop and **keeps working** | **the model** (`reason`) |
 | `{"continue":false,"systemMessage":…}` | Claude **stops processing entirely** | the user only (`systemMessage` is a warning display) |
 | `hookSpecificOutput.additionalContext` | the conversation continues (feedback, not an error) | the model |
+| top-level `{"additionalContext":…}` · `systemMessage` alone | nothing happens | the model never sees it (`systemMessage` is shown to the user) |
+
+> Measured (2026-12-15 · `claude -p`, a Stop hook that emits a token sentence on the first stop only): the `hookSpecificOutput` form → the model answered with the token and the hook ran twice (the conversation continued once).
+> The top-level form → the hook ran once and the token never appeared. `build-gate`'s "waiting-stop notice" (1.26.0) uses the first form.
 
 > Measured (2026-12-06 · `claude -p`, two projects differing only in the Stop hook, prompt "Reply with exactly: hello"):
 > `continue:false + systemMessage` → ended after 1 turn, the model never saw the message. `decision:block + reason` → the model received the reason and carried out the instruction on turn 2.

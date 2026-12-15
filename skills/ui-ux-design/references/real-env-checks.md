@@ -27,13 +27,14 @@ bash ${CLAUDE_SKILL_DIR}/scripts/usage-test.sh --flows dev/active/<task>/usage-f
 **The PRD decides the scope.** The skeleton makes one flow per "Screen" cell of §3.1, and a mistake-path slot (`wrong` · `fix`, `"field":"F-…"`) per input field of §3.4 (an F- whose input-form cell is not empty).
 Write the PRD ids (FR · F-) in a flow's `covers` — an id that is in no flow's `covers` and not in the top-level `excluded` (`{"id","reason"}` · **a reason is required**), and an input field that no `wrong`/`fix` points at, are "not covered" and this run is exit 1.
 If there is no PRD (§3.1 · §3.4 tables), it is skipped as undecidable (not a defect).
+When one screen implements several FRs (including aliases, where another phase document writes the same feature under a different id), write **all** of them in that flow's `covers` — an operator screen passed with 15 flows still left 4 aliases "left" because they were never written down (run10).
 
 Mistake paths are derived from the behavior-contract "interaction quality baseline" and the shared-function catalog (wrong value · fixing for phone · email · PIN, back for a stacked screen, pressing twice when there is a submit, re-login when there is a login, denial when there is a device permission).
 
 | Mistake path `{"mistake":…}` | Arguments | What is taken as failure |
 | --- | --- | --- |
-| `wrong` | `field` · `target` · `value` · `submit` (blur if absent) · `expect` (error text) · `advances` | **no visible error text** (aria-invalid · a red border · the browser's default validation alone are not enough) · the screen advances · the typed value is erased · the submit is disabled with no reason |
-| `fix` | `field` · `target` (selectors of several cells for a code) · `value` · `times` · `formatted` | cannot be erased with Backspace · cannot be entered again after erasing (a PIN cannot be corrected) |
+| `wrong` | `field` · `target` · `value` · `submit` (blur if absent) · `expect` (error text) · `advances` — for a non-text input (choice cards · slider · stepper · list · date), `steps` (the wrong-action steps) instead of `target`/`value` | **no visible error text** (aria-invalid · a red border · the browser's default validation alone are not enough · text inside a webview iframe is checked too) · the screen advances · the typed value is erased · the submit is disabled with no reason |
+| `fix` | `field` · `target` (selectors of several cells for a code) · `value` · `times` · `formatted` — for a non-text input, `steps` (the steps that change the choice) + `expect` (the changed result) | cannot be erased with Backspace · cannot be entered again after erasing (a PIN cannot be corrected) · picking again leaves the result unchanged |
 | `back` | `via` (button·history) · `restore` · `preserve` | the screen does not change · it is not the previous screen · a blank screen · with `preserve`, the input of the **previous screen** returned to (and of this screen after going forward) disappears |
 | `leave` | `target` · `value` · `to` · `preserve` | a different screen after leaving and returning · a blank screen · the input is lost |
 | `reload` | `expect` | a blank screen · a different screen · a dead-end screen after reload |
@@ -41,6 +42,9 @@ Mistake paths are derived from the behavior-contract "interaction quality baseli
 | `double` | `target` | pressing twice sends the same change request (POST·PUT·PATCH·DELETE) 2 or more times |
 | `deny` | `trigger` · `expect` | permission not granted and no notice · no control left (it runs in a context with no permission given) |
 | `relogin` | `expect` · `steps` · `expectAfter` | clearing the session does not go to login · logging in again does not come back |
+
+**Environment inputs** — a flow's `"env"`: `geolocation` (location) · `permissions` · `devices:"fake"` (fake camera · microphone) · `authenticator:true` (a virtual biometric authenticator, WebAuthn). Steps `{"upload":…,"files":[…]}` (photo · file — paths relative to the flow file) · `{"geo":{…}}` (move). Fake devices and the authenticator are Chromium-only, so in an iOS run only that flow runs in Chromium and a memo is left.
+What a browser truly cannot do (the device's own biometric prompt · receiving a push · API fields with no screen) goes in `excluded` with a reason — it is not a pass; the closing gate shows it separately under what is left, as "excluded with a reason".
 
 **Dead-end states** are measured at each `{"screen":"name"}` marker: `no-controls` · `only-disabled` (the only controls left are disabled with no reason) · `no-way-back` (not a top level, and no back · close · navigation).
 An **intended** dead-end screen such as done · an error terminus is waived with `deadEndOk: "reason"`, and to switch the screen sweep off use `"sweep": false` — both leave a **count** in the summary line (the stop gate does not look at this count — the person is the one who reads whether the reason is right).

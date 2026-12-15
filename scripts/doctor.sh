@@ -1783,6 +1783,9 @@ run_self_test() {
             if printf '%s' "$out" | jq -e '.continue == false' >/dev/null 2>&1; then
               bad "$(basename "$f") [$event]: continue:false output (ends the session — a block is decision:block)"; continue
             fi
+            if printf '%s' "$out" | jq -e 'has("additionalContext")' >/dev/null 2>&1; then
+              bad "$(basename "$f") [$event]: top-level additionalContext (silently dropped — put it inside hookSpecificOutput · measured 2026-12-15)"; continue
+            fi
           else
             bad "$(basename "$f") [$event]: plain-text output (this event requires JSON)"; continue
           fi
@@ -3349,11 +3352,12 @@ run_consumer() {
     # Two verify values are used: ① a common form where the existing table recognises a fragment (npm run build) ② a bare script the table does not know —
     # the block case can be proven only with ②. `echo "a && npm run build"` is passed by the existing table anyway, because segment splitting
     # does not know quotes (a known limit, not the target of this case).
-    local vcfg="$up/orangekit.config.json" vcfg_bak="" vcmd_v='npm run db:migrate && npm run build && curl -fsS http://localhost:3000/readyz' vcmd_s='bash scripts/verify.sh' vcmd_c='npm run build && cd apps/mobile && npx expo-doctor' vver vcase vwant
+    local vcfg="$up/orangekit.config.json" vcfg_bak="" vcmd_v='npm run db:migrate && npm run build && curl -fsS http://localhost:3000/readyz' vcmd_s='bash scripts/verify.sh' vcmd_c='npm run build && cd apps/mobile && npx expo-doctor' vcmd_p='npm run build && (cd apps/mobile && npx expo-doctor)' vver vcase vwant
     [ -f "$vcfg" ] && { vcfg_bak="$tmp/verify-cfg.bak"; cp "$vcfg" "$vcfg_bak"; }
     # a cd piece is the same when the end of the path actually moved to matches (cd with an absolute path) · a line that masks failure with `|| true` · `; true` is not evidence (even when the command holds a `|`, it is split only into first field = verify · last field = expectation)
     for vcase in "$vcmd_v|$vcmd_v|pass" "$vcmd_s|$vcmd_s|pass" "$vcmd_s|echo $vcmd_s|block" \
                  "$vcmd_c|npm run build && (cd /work/apps/mobile && npx expo-doctor)|pass" "$vcmd_c|npm run build; cd apps/mobile; npx expo-doctor || true|block" "$vcmd_c|npm run build; cd apps/mobile; npx expo-doctor; true|block" \
+                 "$vcmd_p|npm run build && (cd apps/mobile && npx expo-doctor --verbose) >/tmp/m.log|pass" "$vcmd_p|npm run build; cd /work/apps/mobile; npx expo-doctor|pass" "$vcmd_p|npm run build && (cd apps/mobile && npx expo-doctor || true)|block" \
                  "$vcmd_s|pkill -f vite || true; bash scripts/verify.sh|pass" \
                  "$vcmd_s|bash scripts/verify.sh; docker compose down || true|pass" \
                  "$vcmd_s|bash scripts/verify.sh 2>&1 || true|block" "$vcmd_s|(bash scripts/verify.sh) &>/dev/null || true|block"; do
@@ -3518,6 +3522,19 @@ run_consumer() {
             || bad "build-gate: $glabel → passed (miss)" "it cannot see a session that committed and finished — the 0 blocks of the 2026-12 runs"
         fi
       done
+      # Even at a waiting stop, the result check (2-r) tells the **model** (hookSpecificOutput.additionalContext) what is left, once, and does not block ·
+      # stopping again in the same state is silent (run10: across 48 stops while waiting on subagents, the number of screens left was never visible)
+      local gw1 gw2 gwcfg="$up/orangekit.config.json" gwbak="" gwin
+      [ -f "$gwcfg" ] && { gwbak="$tmp/gw-cfg.bak"; cp "$gwcfg" "$gwbak"; }
+      jq -n '{techStack:{app:{sourceDir:"apps/orangekit-missing"}}}' > "$gwcfg"
+      gline 1 "$(gE)" > "$vt"; printf '%s\n' "$gh0" > "$up/.claude/.orangekit/session-base-head"; rm -f "$up/.claude/.orangekit/waiting-seen"
+      gwin=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g18","background_tasks":[{"id":"t1","type":"subagent","status":"running"}]}' "$vt")
+      gw1=$(printf '%s' "$gwin" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      gw2=$(printf '%s' "$gwin" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
+      if printf '%s' "$gw1" | jq -e '(.hookSpecificOutput.additionalContext // "" | test("apps/orangekit-missing")) and (has("decision") | not)' >/dev/null 2>&1 && [ -z "$gw2" ]; then
+        ok "build-gate: a stop while waiting on subagents → does not block, tells the model what is left once · silent in the same state"
+      else bad "build-gate: the what-is-left notice at a waiting stop is off" "it must be one non-blocking hookSpecificOutput.additionalContext · a re-stop in the same state must print nothing (1st: ${gw1:0:80} · 2nd: ${gw2:0:80})"; fi
+      if [ -n "$gwbak" ]; then cp "$gwbak" "$gwcfg"; else rm -f "$gwcfg"; fi; rm -f "$up/.claude/.orangekit/waiting-seen"
       # Stopping again with nothing changed after a send-back is lowered to a notice (no endless loop). The first stop of a new prompt blocks again
       gline 1 "$(gE)" > "$vt"; printf '%s\n' "$gh0" > "$up/.claude/.orangekit/session-base-head"; local g1o g2o g3o
       g1o=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"g11"}' "$vt" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null) || true
@@ -3634,7 +3651,7 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     rcheck "the latest result of one flow is a failure" block "Feature verification" "$(rrun r11)"
     cp "$ufx/flow-ok.json" "$up/dev/active/feat/usage-flows.json"; rh=$(cksum < "$up/dev/active/feat/usage-flows.json" | awk '{ print $1 }')
     jq -r '.flows[].id' "$up/dev/active/feat/usage-flows.json" | while IFS= read -r rf; do printf '2026-12-15T00:00:00Z|%s|pass|1|0|0/0|0|desktop:chromium|-|%s|0|0|0|0\n' "$rf" "$rh"; done > "$up/.claude/.orangekit/usage-test.log"
-    rcheck "a feature (FR-004) is dropped via the flow file's \"excluded\" and the rest pass — excluded is not a pass" block "Feature verification" "$(rrun r12)"
+    rcheck "a feature (FR-004) is dropped via the flow file's \"excluded\" and the rest pass — excluded is not a pass (counted separately as an excluded-with-a-reason among what is left)" block "1 excluded with a reason" "$(rrun r12)"
     printf '2026-12-15T00:00:00Z|old|pass|1|0|0/0|0|desktop:chromium|-|999|0|0|0|0\n' > "$up/.claude/.orangekit/usage-test.log"
     rcheck "the flow file was edited and not rerun (only the old hash exists)" block "Feature verification" "$(rrun r13)"
     # two active works — the passes of the two flow files are combined

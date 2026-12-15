@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pick</title>
+<style>body{font:16px sans-serif;padding:16px}button,iframe{font-size:16px;min-height:44px}[aria-pressed=true]{outline:3px solid #333}</style>
+<h1>Pick · Upload</h1>
+<div role="radiogroup" aria-label="Kind"><button id="a" role="radio" aria-checked="false">Apple</button><button id="b" role="radio" aria-checked="false">Pear</button></div>
+<p id="picked"></p><p id="err" role="alert"></p>
+<button id="next" type="button">Next</button>
+<iframe id="wv" title="Webview" src="slider.html" style="width:100%;height:160px;border:1px solid #999"></iframe>
+<button id="photo" type="button">Upload photo</button><input id="file" type="file" accept="image/*" hidden><p id="up"></p>
+<button id="where" type="button">My location</button><p id="pos"></p>
+<a href="index.html">Back</a>
+<script>
+let pick='';for(const id of ['a','b'])document.getElementById(id).addEventListener('click',e=>{pick=e.target.textContent;for(const x of ['a','b'])document.getElementById(x).setAttribute('aria-checked',String(x===id));document.getElementById('picked').textContent='Picked: '+pick;document.getElementById('err').textContent='';});
+document.getElementById('next').addEventListener('click',()=>{if(!pick){document.getElementById('err').textContent='Pick one';return;}location.href='done.html';});
+document.getElementById('photo').addEventListener('click',()=>document.getElementById('file').click());
+document.getElementById('file').addEventListener('change',e=>{const f=e.target.files[0];document.getElementById('up').textContent=f?'Uploaded: '+f.name:'';});
+document.getElementById('where').addEventListener('click',()=>navigator.geolocation.getCurrentPosition(p=>{document.getElementById('pos').textContent='Lat '+p.coords.latitude.toFixed(1);},()=>{document.getElementById('pos').textContent='Location unavailable';}));
+</script>

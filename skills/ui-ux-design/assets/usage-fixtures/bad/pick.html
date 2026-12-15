@@ -1,0 +1,14 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pick (defective)</title>
+<style>body{font:16px sans-serif;padding:16px}button{font-size:16px;min-height:44px}</style>
+<h1>Pick · Upload</h1>
+<div role="radiogroup" aria-label="Kind"><button id="a" role="radio" aria-checked="false">Apple</button><button id="b" role="radio" aria-checked="false">Pear</button></div>
+<p id="picked"></p>
+<button id="next" type="button">Next</button>
+<button id="photo" type="button">Upload photo</button><input id="file" type="file" accept="image/*" hidden><p id="up"></p>
+<a href="index.html">Back</a>
+<script>
+// Defects: pressing "Next" without picking stops silently · picking again leaves the label on the first choice · the uploaded photo is ignored
+let pick='';for(const id of ['a','b'])document.getElementById(id).addEventListener('click',e=>{if(!pick){pick=e.target.textContent;document.getElementById('picked').textContent='Picked: '+pick;}});
+document.getElementById('next').addEventListener('click',()=>{if(pick)location.href='done.html';});
+document.getElementById('photo').addEventListener('click',()=>document.getElementById('file').click());
+</script>

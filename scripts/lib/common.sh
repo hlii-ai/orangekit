@@ -141,7 +141,8 @@ orangekit_count_lines() {
 #   SessionStart / UserPromptSubmit : plain stdout becomes the context as-is
 #   PreCompact  : plain stdout becomes the **summary instructions** (10,000-character limit). additionalContext is not in this event's supported list
 #   SessionEnd  : output is discarded — whatever should be kept, the caller writes to a file (default budget 1.5 seconds; a plugin hook's timeout cannot raise it)
-#   Stop        : additionalContext (JSON)
+#   Stop · SubagentStop · PostToolUse · PostToolBatch : hookSpecificOutput.additionalContext (JSON) — does not block; it goes to the model.
+#                 A top-level {additionalContext} is silently dropped (measured 2026-12-15: in claude -p the top-level Stop form reached the model 0 times, the hookSpecificOutput form arrived)
 #   (checked against the official hooks docs 2026-12-11 — docs/platform-contract.md section 5. It used to emit JSON for PreCompact and SessionEnd too: that reached nowhere)
 #   Stop        : block = decision:"block"+reason (sends the model back). continue:false ends the session — never use it to block
 #   PreToolUse                      : hookSpecificOutput supported
@@ -162,14 +163,7 @@ orangekit_emit_context() {
     SessionEnd)
       :                       # an event whose output is discarded — emit nothing
       ;;
-    Stop|SubagentStop|PostToolUse|PostToolBatch)
-      if command -v jq >/dev/null 2>&1; then
-        jq -n --arg c "$text" '{additionalContext: $c}'
-      else
-        printf '{"additionalContext":%s}\n' "$(orangekit_json_escape "$text")"
-      fi
-      ;;
-    PreToolUse)
+    Stop|SubagentStop|PostToolUse|PostToolBatch|PreToolUse)
       if command -v jq >/dev/null 2>&1; then
         jq -n --arg e "$event" --arg c "$text" \
           '{hookSpecificOutput:{hookEventName:$e, additionalContext:$c}}'

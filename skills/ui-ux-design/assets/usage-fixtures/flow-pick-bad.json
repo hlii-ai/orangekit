@@ -1,0 +1,9 @@
+{"flows":[
+ {"id": "F-pick-bad", "name": "Pick defects (no error shown · picking again changes nothing)",
+  "steps": [{"go": "bad/pick.html"}, {"screen": "Pick", "root": true},
+   {"mistake": "wrong", "field": "F-kind", "steps": [{"click": "#next"}]},
+   {"mistake": "fix", "field": "F-kind", "steps": [{"click": "#a"}, {"click": "#b"}], "expect": {"text": "Picked: Pear"}},
+   {"mistake": "wrong", "field": "F-kind", "steps": []},
+   {"mistake": "fix", "field": "F-kind", "steps": [{"click": "#b"}]}]},
+ {"id": "F-upload-bad", "name": "Ignores the uploaded photo",
+  "steps": [{"go": "bad/pick.html"}, {"screen": "Pick", "root": true}, {"upload": "#photo", "files": ["ok/photo.png"]}, {"expect": {"text": "Uploaded: photo.png"}}]}]}

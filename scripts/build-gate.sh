@@ -39,7 +39,8 @@ orangekit_edge "build" "build-gate"   # automatic at Stop — records the traver
 # The orchestrator (routing P4) launches slices and stops many times while it waits for notifications (measured 2026-12: 23 times in one session). Sending it
 # back each time with "verification did not run" would have the main session touching the same files as the subagents. Judge at the stop after all the delegated work has returned.
 # (`background_tasks` = only work in progress · official docs hooks §Stop input. Shell tasks such as a dev server left running are not counted.)
-[ "$(orangekit_num "${BG_WORK:-0}")" -gt 0 ] && exit 0
+# It does not block, but it does look at the result check (2-r) — only when what is left has changed does it tell the model, once (see _WAITING below). run10: across 48 stops while waiting, the number of screens left was never visible, so the check slipped to one batch at the very end
+_WAITING=0; [ "$(orangekit_num "${BG_WORK:-0}")" -gt 0 ] && _WAITING=1
 
 # Infinite-loop prevention is done **where the block is emitted** (`_block`) — bailing out here on `stop_hook_active` alone would allow one block per prompt
 # (per whole session when headless): after one "verification did not run" send-back, the plan · screen comparison verdicts would never run again.
@@ -465,7 +466,8 @@ _verify_cmd_ran() {   # is there a V line that actually ran ${VERIFY_CMD}? — i
       return 0 }
     BEGIN { want = squash(ENVIRON["ORANGEKIT_VERIFY_CMD"]); if (want == "") exit 1
       m = split(want, raw, /&&|;/); k = 0
-      for (i = 1; i <= m; i++) { q = squash(raw[i]); if (q != "") part[++k] = q }
+      # Grouping parentheses `(a && b)` do not stick to the pieces — left as `(cd x` · `b)` they break the cd rule and a line run as `b --flag)` goes unrecognized (run10 R10-S1-3)
+      for (i = 1; i <= m; i++) { q = squash(raw[i]); gsub(/^[({ ]+|[ )}]+$/, "", q); if (q != "") part[++k] = q }
       if (k == 0) exit 1 }
     substr($0, 1, 2) == "Z\t" { ts = substr($0, 3); next }
     substr($0, 1, 2) != "V\t" { next }
@@ -676,7 +678,9 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
     _ucov=$({ bash "$_UT" --coverage-only --flows "$_ut_tmp" --prd "$_UPRD" 2>/dev/null || true; } | { grep -oE '(FR|F)-[A-Za-z0-9_.-]+' || true; } | sort -u)
     rm -f "$_ut_tmp" 2>/dev/null || true; rm -rf "$_UPRD" 2>/dev/null || true
     _um=$(grep -c . <<<"$_ucov" || true)
-    [ "${_um:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Feature verification: ${_um} PRD features · input fields have no passing usage test yet (e.g. $(awk 'NR <= 6' <<<"$_ucov" | tr '\n' ' ')) — build flows that really use them in the browser with \`usage-test.sh\` (\`/ui-ux-design\`) and make them pass. List in a flow's covers only features its steps actually pass through (excluded is not a pass · if the tool is missing and the result is \"unverified\", install it and run, or report it as left)"
+    # Of what is left, count separately the ones a flow file "excluded" with a reason (it wrote that the browser cannot confirm them) — they are not treated as passed; this only separates what is for a person to look at from what has not been done yet (run10: 53 were one lump)
+    _uex=$(jq -r '(.excluded // [])[] | select(((.reason // "") | tostring | gsub("[[:space:]]"; "")) != "") | .id | tostring | sub("\\.[A-Za-z]+$"; "")' "$ORANGEKIT_ROOT"/dev/active/*/usage-flows.json 2>/dev/null | sort -u | grep -cxFf - <(printf '%s\n' "$_ucov") || true)
+    [ "${_um:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Feature verification: ${_um} PRD features · input fields have no passing usage test yet (of those, $(orangekit_num "${_uex:-0}") excluded with a reason · the rest have no test. e.g. $(awk 'NR <= 6' <<<"$_ucov" | tr '\n' ' ')) — build flows that really use them in the browser with \`usage-test.sh\` (\`/ui-ux-design\`) and make them pass. List in a flow's covers only features its steps actually pass through (excluded is not a pass · if the tool is missing and the result is \"unverified\", install it and run, or report it as left)"
   fi
 fi
 _RV="$_RV_STD${_RV_STD:+${_RV_LEFT:+$'\n'}}$_RV_LEFT"
@@ -686,6 +690,13 @@ elif [ -n "$_RV_LEFT" ]; then
   FR_BLOCK=$(printf 'Something is **still left** against the planning documents · design standard.\n\n%s\n\nFinish implementing and verifying what is left. If you must stop now, report what is left and why.' "$_RV_LEFT")
 fi
 [ -z "$FR_BLOCK" ] || PLAN_KEY=$(printf 'result|%s' "$_RV" | cksum | awk '{ print $1 }')
+if [ "$_WAITING" -eq 1 ]; then   # delegated work is still running — do not block. Tell the model only when what is left differs from the last notice (Stop additionalContext goes to the model · measured 2026-12-15)
+  if [ -n "$FR_BLOCK" ] && [ "$(cat "$(orangekit_state_dir)/waiting-seen" 2>/dev/null || true)" != "$PLAN_KEY" ]; then
+    { mkdir -p "$(orangekit_state_dir)" && printf '%s' "$PLAN_KEY" > "$(orangekit_state_dir)/waiting-seen"; } 2>/dev/null || true
+    orangekit_emit_context Stop "$(printf '%s\n\n(Delegated work is still running, so this does not block — fold it into the next delegation or the slice closing. If there is nothing to do, just keep waiting)' "$FR_BLOCK")"
+  fi
+  exit 0
+fi
 
 # A state already announced is not blocked again at the first stop of a new prompt (a notice) — so it does not block every question · chat turn of a session that edited source once. If the state changes (PLAN_KEY) it blocks again
 if [ "$BUILD_RAN" -eq 1 ] && [ -n "$FR_BLOCK" ] && [ "$STOP_ACTIVE" != "true" ] && [ -n "$PLAN_KEY" ] \

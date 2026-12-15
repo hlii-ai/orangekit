@@ -1,0 +1,10 @@
+{"flows":[
+ {"id": "F-pick", "name": "Pick (choice cards · webview slider) · photo · location", "env": {"geolocation": {"latitude": 37.57, "longitude": 126.98}, "authenticator": true},
+  "steps": [{"go": "ok/pick.html"}, {"screen": "Pick", "root": true},
+   {"mistake": "wrong", "field": "F-kind", "steps": [{"click": "#next"}], "expect": "Pick one"},
+   {"mistake": "fix", "field": "F-kind", "steps": [{"click": "#a"}, {"click": "#b"}], "expect": {"text": "Picked: Pear"}},
+   {"mistake": "wrong", "field": "F-amount", "steps": [{"fill": "#wv >> internal:control=enter-frame >> #r", "value": "18"}, {"click": "#wv >> internal:control=enter-frame >> #ok"}]},
+   {"mistake": "fix", "field": "F-amount", "steps": [{"fill": "#wv >> internal:control=enter-frame >> #r", "value": "7"}], "expect": {"selector": "#wv >> internal:control=enter-frame >> text=Value: 7"}},
+   {"upload": "#photo", "files": ["ok/photo.png"]}, {"expect": {"text": "Uploaded: photo.png"}},
+   {"click": "#where"}, {"expect": {"text": "Lat 37.6"}},
+   {"geo": {"latitude": 35.18, "longitude": 129.08}}, {"click": "#where"}, {"expect": {"text": "Lat 35.2"}}]}]}

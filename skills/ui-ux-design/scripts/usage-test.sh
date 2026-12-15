@@ -31,6 +31,11 @@
 #   An input field (F-, one whose input-form cell is not empty) must have one `wrong` or `fix` step that points at that field with `"field":"F-…"`.
 #   forward steps:     {"go":"path"} {"click":"selector | text=phrase"} {"fill":"selector","value":".."} {"type":"selector","value":".."} {"press":"Enter"}
 #                      {"select":"selector","value":".."} {"check":"selector"} {"wait":"selector"} {"waitMs":300} {"expect":{"url":..,"text":..,"selector":..,"absent":..,"value":{"target":..,"equals":..}}}
+#                      {"upload":"a file input | the control that opens a file chooser when pressed","files":["path relative to the flow file",…]} {"geo":{"latitude":..,"longitude":..}} (move the location)
+#   flow environment:  a flow's "env":{"geolocation":{"latitude":..,"longitude":..},"permissions":["camera",…],"devices":"fake","authenticator":true} —
+#                      location · permissions · fake camera/microphone · virtual biometric authenticator (WebAuthn). Fake devices and the authenticator are Chromium-only — on another engine only that flow runs in Chromium and it is noted in the summary line
+#   non-text inputs (choice cards · slider · stepper · list · date): wrong takes "steps":[the wrong-action steps…] (the control is pressed inside the steps instead of submit) — the judgement is the same (an error text is visible and the screen does not advance · text inside a webview iframe counts too).
+#                      fix takes "steps":[the steps that change the choice…] + "expect":{…the changed result} — it passes only if the changed result is visible. Empty steps, or a fix with no expect, is a configuration error (a failure)
 #   screen marker:     {"screen":"name","root":true|false,"sweep":false,"deadEndOk":"reason"} — measures the dead-end state at this spot and leaves a screenshot.
 #                      root = a top level that need not have a way back (the first screen · a tab root). The first screen is root by default. deadEndOk is the reason for an intended dead-end screen (done · an error terminus) — it is left in the report as a waiver
 #   mistake path:      {"mistake":"back|reload|offline|double|wrong|fix|leave|deny|relogin", "field":"F-…"(the input field this mistake path tests), …} — a wrong value (wrong) · fixing a typo (fix) · back (back) · leaving midway and returning (leave) ·
@@ -219,11 +224,13 @@ run_runner() {
   local cfg
   cfg=$(node -e '
     const [flows,base,out,platform,engine,tools,state,ignore,allow,timeout]=process.argv.slice(1);
-    const f=JSON.parse(require("fs").readFileSync(flows,"utf8"));
+    const f=JSON.parse(require("fs").readFileSync(flows,"utf8")); const dir=require("path").dirname(require("path").resolve(flows));
     const allowStatus=allow.split(",").map(s=>s.trim()).filter(Boolean).map(s=>{const i=s.indexOf(":");return {code:Number(i<0?s:s.slice(0,i)),prefix:i<0?null:s.slice(i+1).trim()||null};}).filter(a=>a.code>=100&&a.code<600);
-    process.stdout.write(JSON.stringify({flows:f.flows||[],base,out,platform:platform==="desktop"?null:platform,engine,toolsDir:tools,state:state||null,ignore:ignore||null,allowStatus,timeout:Number(timeout)}));
+    process.stdout.write(JSON.stringify({flows:f.flows||[],base,out,dir,platform:platform==="desktop"?null:platform,engine,toolsDir:tools,state:state||null,ignore:ignore||null,allowStatus,timeout:Number(timeout)}));
   ' "$1" "$2" "$3" "$4" "$5" "$TOOLS_DIR" "$STATE" "$IGNORE" "$ALLOW" "$TIMEOUT") || return 2
-  RESULT=$(node "$RUNNER" "$cfg" 2>/dev/null); return $?
+  # The config is passed as a file — with many flows a single argument exceeded Linux's argument length limit (128KiB) and the runner could not start (run10: the flow file had to be split to run)
+  local cf rc=0; cf=$(mktemp) || return 2; printf '%s' "$cfg" > "$cf"
+  RESULT=$(node "$RUNNER" "@$cf" 2>/dev/null) || rc=$?; rm -f "$cf"; return "$rc"
 }
 
 # The ui-probe sweep (I1~I11) per screen — only for screens whose URL can be opened directly. Output: flow<TAB>screen<TAB>defect count (-1 = could not run)<TAB>first defect
@@ -279,7 +286,9 @@ report() {
     [ "$res" = pass ] && ok "flow passed"
     local contact; contact=$(printf '%s' "$j" | jq -r ".flows[$i].contact // empty"); [ -n "$contact" ] && printf '  screen sheet (input for the model to evaluate): %s\n' "$contact"
     [ "$COV_UNCOV" -gt 0 ] && bad "not covered ${COV_UNCOV}, so this flow is not counted as a pass (\"PRD coverage\" above)"
-    line=$(printf '%s|%s|%s|%s|%s|%s/%s|%s|%s|%s|%s|%s|%s|%s|%s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$fid" "$res" "$screens" "$dead" "$mf" "$mt" "$rt" "$plat" "$(printf '%s' "${unv:--}" | tr '|\n' '  ')" "${fh:-0}" "$wv" "$so" "$COV_UNCOV" "$COV_EXC")
+    local fnote memo; fnote=$(printf '%s' "$j" | jq -r ".flows[$i].note // empty"); [ -z "$fnote" ] || skip "$fnote"
+    memo="${unv}${unv:+${fnote:+ · }}${fnote}"; [ -n "$memo" ] || memo=-
+    line=$(printf '%s|%s|%s|%s|%s|%s/%s|%s|%s|%s|%s|%s|%s|%s|%s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$fid" "$res" "$screens" "$dead" "$mf" "$mt" "$rt" "$plat" "$(printf '%s' "$memo" | tr '|\n' '  ')" "${fh:-0}" "$wv" "$so" "$COV_UNCOV" "$COV_EXC")
     printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true
     printf '| %s | %s | %s | %s | %s/%s | %s | %s |\n' "$fid" "$res" "$screens" "$dead" "$mf" "$mt" "$rt" "$sd" >> "$md"
     [ "$res" = fail ] && USAGE_FAILED=$((USAGE_FAILED+1))
@@ -371,6 +380,8 @@ run_self_test() {
     if [ "$rc" -eq 0 ] && [ "$(printf '%s' "$jo" | jq -r '.engine')" = webkit ] && [ "$(printf '%s' "$jo" | jq -r '.device')" = "iPhone 15" ]; then ok "--platform ios → the same flow passes on WebKit + iPhone 15 (0 sweep defects per screen)"; else bad "the iOS runtime flow is off (exit $rc)" "$(printf '%s' "$jo" | jq -c '{engine,device,f:.failedFlows}' 2>/dev/null)"; fi
     [ "$(awk -F'|' '$2=="F-ok"{print $8}' "$t/st2/usage-test.log" | tail -1)" = "ios:webkit" ] && ok "the platform cell of the summary line = ios:webkit" || bad "the platform cell of the summary line is off" "$(cat "$t/st2/usage-test.log" 2>/dev/null)"
     [ "$(printf '%s' "$jo" | jq -r '.flows[0].viewport.width')" = 390 ] && ok "a mobile platform is 390 wide" || bad "it is ios but the viewport is not 390"
+    rc=0; jo=$(ORANGEKIT_STATE_DIR="$t/st3" bash "$SELF_ABS" --flows "$fx/flow-pick-ok.json" --base "$base" --platform ios --no-sweep --json 2>/dev/null) || rc=$?
+    if [ "$rc" -eq 0 ] && printf '%s' "$jo" | jq -r '.flows[0].note // ""' | grep -q 'Chromium' && awk -F'|' '$2=="F-pick"{print $9}' "$t/st3/usage-test.log" | tail -1 | grep -q 'Chromium'; then ok "on iOS a virtual-authenticator · fake-device flow → only that flow runs in Chromium and it is noted in the summary line (it does not pretend to be webkit)"; else bad "the iOS handling of a Chromium-only flow is off (exit $rc)" "$(printf '%s' "$jo" | jq -c '.flows[0]|{note,stepFail}' 2>/dev/null) $(tail -1 "$t/st3/usage-test.log" 2>/dev/null)"; fi
   fi
 
   sec "Defect flow (flow-bad — must be blocked for the intended reason)"
@@ -389,6 +400,18 @@ run_self_test() {
   if [ "$r1" = back ] && printf '%s' "$jo" | jq -r '.flows[2].mistakes[0].why' | grep -q 'the input typed on the previous screen disappeared'; then ok "reason check: back (preserve) — fails if the input (n) of the **previous screen** you came back to is empty (F-bad-back)"; else bad "the loss of previous-screen input was not detected: ${r1:-none}" "$(printf '%s' "$jo" | jq -c '.flows[2].mistakes')"; fi
   r1=$(printf '%s' "$jo" | jq -r '[.flows[3].mistakes[]|select(.ok|not)|.kind]|join(",")')
   if [ "$r1" = wrong ] && printf '%s' "$jo" | jq -r '.flows[3].mistakes[0].why' | grep -q 'no error text is visible (aria-invalid'; then ok "reason check: wrong — fails if there is only aria-invalid · a red border and no error text (F-bad-silent)"; else bad "an error with no text passed: ${r1:-none}" "$(printf '%s' "$jo" | jq -c '.flows[3].mistakes')"; fi
+
+  sec "Non-text inputs · environment inputs (choice · webview slider · photo upload · location · virtual authenticator)"
+  rc=0; jo=$(ORANGEKIT_STATE_DIR="$t/stp" bash "$SELF_ABS" --flows "$fx/flow-pick-ok.json" --base "$base" --platform desktop --no-sweep --json 2>/dev/null) || rc=$?
+  r1=$(printf '%s' "$jo" | jq -r '[.flows[0].mistakes[]|"\(.kind):\(.ok)"]|join(",")' 2>/dev/null)
+  if [ "$rc" -eq 0 ] && [ "$r1" = "wrong:true,fix:true,wrong:true,fix:true" ]; then ok "wrong/fix (steps) on choice cards · a slider inside a webview (iframe) · photo upload · location (env + geo) · virtual authenticator → pass"; else bad "the normal flow for non-text inputs failed (exit $rc): $r1" "$(printf '%s' "$jo" | jq -c '.flows[0]|{stepFail,m:[.mistakes[]|select(.ok|not)]}' 2>/dev/null)"; fi
+  rc=0; jo=$(ORANGEKIT_STATE_DIR="$t/stp" bash "$SELF_ABS" --flows "$fx/flow-pick-bad.json" --base "$base" --platform desktop --no-sweep --json 2>/dev/null) || rc=$?
+  r1=$(printf '%s' "$jo" | jq -r '.flows[0].mistakes|map(.why)|join("\n")' 2>/dev/null)
+  if [ "$rc" -eq 1 ] && <<<"$r1" grep -q 'no error is visible anywhere for a wrong action' && <<<"$r1" grep -q 'the result did not change' && [ "$(<<<"$r1" grep -c 'configuration error')" = 2 ]; then ok "reason check: stops silently (wrong) · picking again changes nothing (fix) · empty steps · fix with no expect (configuration error 2)"; else bad "the defects for non-text inputs were not blocked for the intended reason (exit $rc)" "$r1"; fi
+  printf '%s' "$jo" | jq -r '.flows[1].stepFail.why // ""' | grep -q 'Uploaded: photo.png' && ok "reason check: a screen that ignores the uploaded photo → step fails (\"Uploaded\" never appears)" || bad "a screen that ignores the uploaded file passed" "$(printf '%s' "$jo" | jq -c '.flows[1]' 2>/dev/null | head -c 300)"
+  # The config goes as a file (@path) — the runner starts even when a single argument would exceed 128KiB (Linux argument limit · run10)
+  jq -n --arg pad "$(head -c 140000 /dev/zero | tr '\0' 'x')" '{flows:[],base:"about:blank",out:"'"$t"'/big",pad:$pad}' > "$t/big.json"
+  ro=$(node "$RUNNER" "@$t/big.json" 2>/dev/null); <<<"$ro" grep -q '"undecidable":null' && ok "a 140KB config is received as a file and the runner starts" || bad "the runner could not read a large config passed as a file" "$(printf '%s' "$ro" | head -c 200)"
 
   sec "Waivers · sweep-off show in the summary line"
   printf '{"flows":[{"id":"F-w","name":"An intended dead-end screen","steps":[{"go":"bad/trap.html"},{"screen":"Terminus","root":false,"sweep":false,"deadEndOk":"an intended terminus screen (fixture)"}]}]}' > "$t/w.json"

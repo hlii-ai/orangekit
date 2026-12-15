@@ -113,6 +113,13 @@ export async function runSteps(page, steps, o = {}) {
       else if (s.press !== undefined) await page.keyboard.press(s.press);
       else if (s.select !== undefined) await loc(page, s.select).selectOption(String(s.value ?? ''), { timeout });
       else if (s.check !== undefined) await loc(page, s.check).check({ timeout });
+      else if (s.upload !== undefined) {   // upload a file · photo — straight into a file input, otherwise into the file chooser that opens on click. Paths are relative to the flow file
+        const files = [].concat(s.files || []).map((f) => path.resolve(o.dir || process.cwd(), String(f))); const l = loc(page, s.upload);
+        if (!files.length) throw new Error('configuration error: upload needs files (paths of the files to upload)');
+        if (await l.evaluate((e) => e.tagName === 'INPUT' && e.type === 'file', null, { timeout }).catch(() => false)) await l.setInputFiles(files, { timeout });
+        else { const [fc] = await Promise.all([page.waitForEvent('filechooser', { timeout }), l.click({ timeout })]); await fc.setFiles(files); }
+      }
+      else if (s.geo !== undefined) await page.context().setGeolocation({ accuracy: 10, ...s.geo });   // move the location — on top of the permission the flow's env.geolocation turned on
       else if (s.wait !== undefined) await loc(page, s.wait).waitFor({ state: 'visible', timeout });
       else if (s.waitMs !== undefined) await sleep(Number(s.waitMs));
       else if (s.expect !== undefined) { const w = await expectCond(page, s.expect, timeout); if (w) throw new Error(`not what was expected — ${w}`); }
@@ -125,8 +132,17 @@ export async function runSteps(page, steps, o = {}) {
 }
 
 // ── Mistake paths ────────────────────────────────────────────────────────
-async function anyFeedback(page, targetSel) {   // is an error · a notice visible (role=alert · status · aria-invalid · a describedby text)
-  return page.evaluate((ts) => {
+async function anyFeedback(page, targetSel) {   // is an error · a notice visible (role=alert · status · aria-invalid · a describedby text) — notices inside a webview (iframe) count too
+  const top = await feedbackIn(page.mainFrame(), targetSel);
+  for (const f of page.frames()) if (f !== page.mainFrame()) top.alerts.push(...(await feedbackIn(f, null)).alerts);
+  return top;
+}
+async function textAnyFrame(page, text) {   // is the text visible in any frame
+  for (const f of page.frames()) if (await f.getByText(text, { exact: false }).first().isVisible().catch(() => false)) return true;
+  return false;
+}
+async function feedbackIn(frame, targetSel) {
+  return frame.evaluate((ts) => {
     const vis = (e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
     const alerts = [...document.querySelectorAll('[role=alert],[role=status],[aria-live=assertive],[aria-live=polite],.error,[class*=error]')].filter((e) => vis(e) && (e.innerText || '').trim());
     const t = ts ? document.querySelector(ts) : null;
@@ -211,7 +227,18 @@ const MISTAKES = {
   },
   // wrong value: an error is visible · the input remains · the screen does not advance (if submit is blocked, a reason must be visible)
   async wrong(ctx, m) {
-    const { page } = ctx; if (!m.target) return { ok: false, why: 'configuration error: wrong needs a target (the input)' };
+    const { page } = ctx;
+    if (m.steps !== undefined) {   // a non-text input (choice · slider · stepper · list) — the wrong action is done as forward steps and the judgement is the same (an error is visible and the screen does not advance)
+      if (!Array.isArray(m.steps) || !m.steps.length) return { ok: false, why: 'configuration error: wrong has empty steps (write the wrong action as steps)' };
+      const u0 = page.url();
+      try { await runSteps(page, m.steps, { base: ctx.base, timeout: ctx.timeout, dir: ctx.dir }); } catch (e) { return { ok: false, why: `got stuck doing the wrong action — ${e.message}` }; }
+      await sleep(m.waitMs || 700);
+      if (!m.advances && page.url() !== u0) return { ok: false, why: `the screen advanced on a wrong action (${page.url()})` };
+      const fb = await anyFeedback(page, null);
+      const shown = m.expect ? await textAnyFrame(page, m.expect) : (fb.alerts.length > 0 || !!fb.describedby);
+      return shown ? { ok: true } : { ok: false, why: m.expect ? `the expected error text "${m.expect}" is not visible for a wrong action` : 'no error is visible anywhere for a wrong action (no alert · no linked text — webview contents were checked too)' };
+    }
+    if (!m.target) return { ok: false, why: 'configuration error: wrong needs a target (the input) or steps (the wrong action)' };
     const u0 = page.url(); const t = loc(page, m.target);
     await t.fill(String(m.value ?? ''), { timeout: 4000 });
     if (m.submit) {
@@ -225,14 +252,20 @@ const MISTAKES = {
     if (!m.advances && page.url() !== u0) return { ok: false, why: `the screen advanced on a wrong value (${page.url()})` };
     const fb = await anyFeedback(page, m.target);
     // The error must be **visible text** — with only aria-invalid · a red border · the browser's default validation, the user does not know what is wrong
-    const shown = m.expect ? await page.getByText(m.expect, { exact: false }).first().isVisible().catch(() => false) : (fb.alerts.length > 0 || !!fb.describedby);
+    const shown = m.expect ? await textAnyFrame(page, m.expect) : (fb.alerts.length > 0 || !!fb.describedby);
     if (!shown) return { ok: false, why: m.expect ? `the expected error text "${m.expect}" is not visible for a wrong value` : (fb.invalid ? 'no error text is visible (aria-invalid · color · the default validation display only — what is wrong must be shown in words)' : 'no error is visible anywhere for a wrong value (no alert · no linked text)') };
     if (m.retain !== false) { const v = await t.inputValue().catch(() => null); if (v !== null && v === '' && String(m.value ?? '') !== '') return { ok: false, why: 'the typed value was erased when the error appeared — it must be kept so it can be corrected' }; }
     return { ok: true };
   },
   // fix: the last character can be erased (Backspace) and entered again. The same for a code split into cells (PIN)
   async fix(ctx, m) {
-    const { page } = ctx; if (!m.target) return { ok: false, why: 'configuration error: fix needs a target (the input or the code cells)' };
+    const { page } = ctx;
+    if (m.steps !== undefined) {   // a non-text input — do the steps that change the choice; the changed result must be visible as expect says
+      if (!Array.isArray(m.steps) || !m.steps.length || !m.expect || typeof m.expect !== 'object') return { ok: false, why: 'configuration error: fix needs both steps (the steps that change the choice) and expect (the changed result)' };
+      try { await runSteps(page, m.steps, { base: ctx.base, timeout: ctx.timeout, dir: ctx.dir }); } catch (e) { return { ok: false, why: `got stuck changing the choice — ${e.message}` }; }
+      const w = await expectCond(page, m.expect, 3000); return w ? { ok: false, why: `changed the choice but the result did not change — ${w}` } : { ok: true };
+    }
+    if (!m.target) return { ok: false, why: 'configuration error: fix needs a target (the input or the code cells) or steps+expect (changing the choice)' };
     const val = String(m.value ?? ''); const n = Math.max(1, Number(m.times || 1)); const cells = page.locator(m.target); const cnt = await cells.count();
     const filledOf = async () => (await cells.evaluateAll((els) => els.map((e) => e.value))).filter((v) => v !== '').length;
     if (cnt > 1) {
@@ -286,7 +319,7 @@ const MISTAKES = {
     await settle(page, 2500);
     if (m.expect) { const w = await expectCond(page, m.expect, 3000); if (w) return { ok: false, why: `it does not go to the login screen after the session is cleared — ${w}` }; }
     if (Array.isArray(m.steps)) {
-      try { await runSteps(page, m.steps, { base: ctx.base, timeout: ctx.timeout }); } catch (e) { return { ok: false, why: `the way to log in again is blocked — ${e.message}` }; }
+      try { await runSteps(page, m.steps, { base: ctx.base, timeout: ctx.timeout, dir: ctx.dir }); } catch (e) { return { ok: false, why: `the way to log in again is blocked — ${e.message}` }; }
       if (m.expectAfter) { const w = await expectCond(page, m.expectAfter, 4000); if (w) return { ok: false, why: `it does not come back after logging in again — ${w}` }; }
     }
     return { ok: true };
@@ -294,9 +327,14 @@ const MISTAKES = {
 };
 
 // ── Running a flow ────────────────────────────────────────────────────────
-async function runFlow(browser, flow, o, deviceOpts) {
-  const ctx = await browser.newContext({ ...(deviceOpts || {}), viewport: (deviceOpts || o.platform) ? VIEWPORT : VIEWPORT_DESKTOP, ...(o.state ? { storageState: o.state } : {}) });
+async function runFlow(browser, flow, o, deviceOpts, fakeBrowser) {
+  // Flow environment (env) — location · permissions · fake camera/microphone (devices:"fake") · virtual biometric authenticator (authenticator). Fake devices and the authenticator are Chromium-only, so on another engine only that flow runs in Chromium + the device profile, and a memo is left
+  const env = flow.env || {}; const needsCr = env.devices === 'fake' || !!env.authenticator; let note = null;
+  if (needsCr) { browser = await fakeBrowser(); if (o.engine !== 'chromium') note = `unverified: this flow (fake devices · authenticator) is Chromium-only, so it ran in Chromium with the device profile instead of ${o.engine}`; }
+  const perms = [...new Set([...(env.permissions || []), ...(env.geolocation ? ['geolocation'] : [])])];
+  const ctx = await browser.newContext({ ...(deviceOpts || {}), viewport: (deviceOpts || o.platform) ? VIEWPORT : VIEWPORT_DESKTOP, ...(o.state ? { storageState: o.state } : {}), ...(env.geolocation ? { geolocation: { accuracy: 10, ...env.geolocation } } : {}), ...(perms.length ? { permissions: perms } : {}) });
   const page = await ctx.newPage();
+  if (env.authenticator) { const cdp = await ctx.newCDPSession(page); await cdp.send('WebAuthn.enable'); await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } }); }
   const rt = { console: [], page: [], failed: [] }; let curStep = -1; const seen = new Set();
   const ignore = o.ignore ? new RegExp(o.ignore) : null;
   const allow = (o.allowStatus || []);
@@ -307,9 +345,9 @@ async function runFlow(browser, flow, o, deviceOpts) {
   page.on('response', (r) => { const s = r.status(); if (s >= 400 && !/favicon/.test(r.url()) && !allow.some((a) => a.code === s && (!a.prefix || new URL(r.url()).pathname.startsWith(a.prefix)))) add('failed', r.url(), { url: r.url().slice(0, 160), status: s }); });
   page.on('requestfailed', (r) => { const f = r.failure()?.errorText || ''; if (/favicon/.test(r.url()) || /ERR_ABORTED/.test(f)) return; if (ctx._offline) return; add('failed', r.url(), { url: r.url().slice(0, 160), status: f }); });
 
-  const out = { id: flow.id, name: flow.name || flow.id, prd: flow.prd || [], screens: [], mistakes: [], runtime: rt, stepFail: null, userAgent: null };
+  const out = { id: flow.id, name: flow.name || flow.id, prd: flow.prd || [], screens: [], mistakes: [], runtime: rt, stepFail: null, userAgent: null, note };
   const steps = flow.steps || []; const shotDir = path.join(o.out, flow.id); fs.mkdirSync(shotDir, { recursive: true });
-  const cx = { page, context: ctx, base: o.base, timeout: (o.timeout || 8) * 1000, prev: null, snaps: {} };
+  const cx = { page, context: ctx, base: o.base, dir: o.dir, timeout: (o.timeout || 8) * 1000, prev: null, snaps: {} };
   let prevScreen = null;
   try {
     out.userAgent = await page.evaluate(() => navigator.userAgent).catch(() => null);
@@ -335,7 +373,7 @@ async function runFlow(browser, flow, o, deviceOpts) {
       }
       // snapshot the input per screen (URL) before leaving — preserve of back compares the input of the previous screen
       try { const s0 = await page.evaluate(inPageSrc); if (s0 && s0.inputs.some((x) => x.value)) cx.snaps[s0.url] = s0.inputs; } catch { /* mid screen transition */ }
-      try { await runSteps(page, [s], { base: o.base, timeout: cx.timeout }); }
+      try { await runSteps(page, [s], { base: o.base, timeout: cx.timeout, dir: o.dir }); }
       catch (e) { out.stepFail = { step: i, action: JSON.stringify(s).slice(0, 100), why: e.message }; break; }
     }
   } finally {
@@ -360,7 +398,8 @@ async function contactSheet(browser, screens, file) {
 
 // ── Direct run ────────────────────────────────────────────────────────
 async function main() {
-  const o = JSON.parse(process.argv[2] || '{}');
+  const a = process.argv[2] || '{}';   // the config also comes as a file path (@file) — with many flows it exceeds the argument length limit (Linux 128KiB) (run10)
+  const o = JSON.parse(a.startsWith('@') ? fs.readFileSync(a.slice(1), 'utf8') : a); o.engine = o.engine === 'webkit' ? 'webkit' : 'chromium';
   const bail = (reason, hint) => { process.stdout.write(JSON.stringify({ undecidable: reason, hint: hint || null }) + '\n'); process.exit(2); };
   const ENGINE = o.engine === 'webkit' ? 'webkit' : 'chromium';
   const roots = [['cwd', process.cwd()]]; if (o.toolsDir) roots.push(['tools', o.toolsDir]);
@@ -369,12 +408,14 @@ async function main() {
   for (const [label, root] of roots) {
     const req = createRequire(path.join(root, 'usage-test.resolve.cjs'));
     for (const n of ['playwright', 'playwright-core', '@playwright/test']) {
-      try { const m = await import(pathToFileURL(req.resolve(n)).href); const e = m[ENGINE] || m.default?.[ENGINE]; if (e) { cands.push({ eng: e, devices: m.devices || m.default?.devices || {}, from: `${label}:${n}` }); break; } } catch (e) { errs.push(`${label}/${n}: ${e.code || e.message}`); }
+      try { const m = await import(pathToFileURL(req.resolve(n)).href); const e = m[ENGINE] || m.default?.[ENGINE]; if (e) { cands.push({ eng: e, cr: m.chromium || m.default?.chromium, devices: m.devices || m.default?.devices || {}, from: `${label}:${n}` }); break; } } catch (e) { errs.push(`${label}/${n}: ${e.code || e.message}`); }
     }
   }
   if (!cands.length) bail('playwright could not be found', `npm i -D playwright && npx playwright install ${ENGINE}\n(${errs.join(' / ')})`);
-  let browser = null, devices = {}; const lerrs = [];
-  for (const c of cands) { try { browser = await c.eng.launch({ headless: true }); devices = c.devices; break; } catch (e) { lerrs.push(`${c.from}: ${String(e.message).split('\n')[0]}`); } }
+  let browser = null, devices = {}, cr = null, fake = null; const lerrs = [];
+  for (const c of cands) { try { browser = await c.eng.launch({ headless: true }); devices = c.devices; cr = c.cr; break; } catch (e) { lerrs.push(`${c.from}: ${String(e.message).split('\n')[0]}`); } }
+  // The fake-device Chromium is launched only when the first flow that needs it comes up — kept separate so another flow's permission-denial (deny) test is not overridden by auto-grant
+  const fakeBrowser = async () => fake || (fake = await cr.launch({ headless: true, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }));
   if (!browser) bail(`${ENGINE} could not be launched`, `npx playwright install ${ENGINE}\n(${lerrs.join(' / ')})`);
   let deviceOpts = null, deviceName = null;
   if (o.platform === 'ios' || o.platform === 'android') {
@@ -382,9 +423,9 @@ async function main() {
   }
   fs.mkdirSync(o.out, { recursive: true });
   const results = [];
-  try { for (const f of o.flows) results.push(await runFlow(browser, f, o, deviceOpts)); }
-  catch (e) { await browser.close(); bail(e.message); }
-  await browser.close();
+  try { for (const f of o.flows) results.push(await runFlow(browser, f, o, deviceOpts, fakeBrowser)); }
+  catch (e) { await browser.close(); if (fake) await fake.close(); bail(e.message); }
+  await browser.close(); if (fake) await fake.close();
   process.stdout.write(JSON.stringify({ undecidable: null, engine: ENGINE, platform: o.platform || 'desktop', device: deviceName, viewport: o.platform ? VIEWPORT : VIEWPORT_DESKTOP, flows: results }) + '\n');
 }
 

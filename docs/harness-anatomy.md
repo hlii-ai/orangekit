@@ -370,7 +370,8 @@ Three devices correspond 1:1 to the three causes of v2's death.
 | Event | The shape that enters the context |
 | --- | --- |
 | SessionStart · UserPromptSubmit · UserPromptExpansion | **plain stdout** |
-| PreCompact · SessionEnd · Stop · SubagentStop · PostToolUse | `{"additionalContext": …}` |
+| PreCompact | **plain stdout** — it becomes the summary instruction · SessionEnd output is discarded |
+| Stop · SubagentStop · PostToolUse · PostToolBatch | `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}` — a top-level `{"additionalContext"}` is silently dropped (measured 2026-12-15, 1.26.0) |
 | PreToolUse | `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}` |
 | Stop, blocking | `{"decision":"block","reason":…}` — sends the model back. **`continue:false` ends the turn and `systemMessage` is shown to the user only** |
 

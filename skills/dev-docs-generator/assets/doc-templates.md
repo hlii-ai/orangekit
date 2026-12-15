@@ -152,7 +152,7 @@ Whoever finishes a slice turns on its checks — only boxes whose completion evi
 - What works when it is done: {what becomes functional from the user's point of view}
 - Contract: {only when both sides are in play — which row of wire-contract.md §4 it uses}
 - Completion evidence: {the test file path per layer (a row of the plan.md test-strategy table) · for Costly or above `Review: orangekit-reviewer <date>` · the demo path · for a screen slice, `/design-conformance` — the comparison evidence line of this slice's screen + the screen map row `done · compared <date>` + `ui-probe` 0 defects (including the result of actually pressing the inputs) · 0 occlusions + the path of a journey test that checks the Screen behavior rows by **pressing the place the user presses**}
-- [ ] {task item — with a clear completion condition}
+- [ ] {task item — with a clear completion condition} · {for a screen slice} [ ] `/design-conformance` — this slice's screens (by whoever built them, on the stack they ran)
 
 ### S2. {slice title}
 - Blocked by: S1
@@ -164,7 +164,7 @@ Whoever finishes a slice turns on its checks — only boxes whose completion evi
 - Reversibility class: Reversible (verification) — a fix that comes out of here follows the class of the slice it belongs to
 - What works when it is done: everything is checked again **after** the last fix, anything out of line has been fixed, and the work is closed
 - Completion evidence: `full verification @ <commit>` (if the source changes after that commit, this cell is unfinished again) · the full test suite · a re-run log of the browser journeys (after the last fix) · the usage test — the latest `usage-test.sh` line is pass for every flow (after the last edit of the screen sources) · `/design-conformance` over everything — `conformance.sh status --closing` 0 defects (the **latest** comparison evidence line of every row has exit code 0) · `conformance.sh assets` 0 defects (evidence line `@assets … 0` — including the cross-check of the "Live functions" · "Asset exclusions" · "Field components" · "Shared components" tables) · the composite PNG handed once to `orangekit-reviewer` (design lens), Important and above fixed, then compared again · a build that succeeds without the input bundle · the `/completion-review` result (the FR cross-check table · review records · document cross-check — Step 4.5 of that skill is canonical)
-- [ ] re-run the full verification (in an empty environment) · [ ] full screen-map comparison with `/design-conformance` — fix the screens that are out of line · [ ] build without the input bundle · [ ] show plan.md "Check exclusions" to the reviewer · [ ] `/completion-review` — fix the reported unimplemented and unreviewed items and run it again
+- [ ] re-run the full verification (in an empty environment) · [ ] `conformance.sh status --closing` 0 defects — compare only the screens the slices left with `/design-conformance` and fix them · [ ] build without the input bundle · [ ] show plan.md "Check exclusions" to the reviewer · [ ] `/completion-review` — fix the reported unimplemented and unreviewed items and run it again
 ```
 
 ### Slice rules

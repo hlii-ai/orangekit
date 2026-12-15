@@ -1,4 +1,4 @@
-<!-- orangekit-rule-version: 3.56.0 -->
+<!-- orangekit-rule-version: 3.57.0 -->
 <!-- **Do not add paths: frontmatter.** The moment you do, this turns into conditional loading and
      stops appearing at session start. This card is needed "before work begins", so
      it has to be loaded already at a point when no file has been opened yet.
@@ -39,8 +39,8 @@ without an explicit request. Before declaring the framework · package manager �
 | P2-A | A Figma file (URL) was given and there is no design bundle — before the PRD | `/figma-asset-extractor` |
 | P2 | There is no matching PRD in `dev/docs/prd/` | `/prd-generator` → `/prd-reviewer` |
 | P3 | The work spans sessions (multiple tasks) | `/dev-docs-generator` |
-| P4 | Always | Implement the slices of `tasks.md` in the plan's order. With several slices you may split them among delegates — pass the slice id + the `tasks.md` path, and whoever finishes checks that block. A behavior change goes through `/test-driven-development` |
-| P5 | **The reversibility class sets the intensity** | Reversible → self-verification · Costly or higher → `orangekit-reviewer`. When closing, `/completion-review`; if there is a design bundle, `/design-conformance` before it |
+| P4 | Always | Implement the slices of `tasks.md` in the plan's order. With several slices you may split them among delegates — pass the slice id + the `tasks.md` path, and whoever finishes **fills that block's completion evidence** and checks it — for a screen slice that includes `/design-conformance` right where they ran the stack. A behavior change goes through `/test-driven-development` |
+| P5 | **The reversibility class sets the intensity** | Reversible → self-verification · Costly or higher → `orangekit-reviewer`. When closing, `/completion-review`; if there is a design bundle, first compare only the remaining screens with `conformance.sh status --closing` |
 | P6 | **Irreversible** | `orangekit-reviewer` multi-lens fan-out (+ optional `/codex-cross-check`) |
 
 The numbers mark an order, not an obligation — do not create documents for items already met.
