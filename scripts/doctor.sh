@@ -3460,7 +3460,8 @@ run_consumer() {
                  "only a subagent edits, no verification|g4|block|were not run" "subagent edits, main runs tsc afterwards|g5|pass|" \
                  "subagent edits after main tsc|g6|block|last edit" "old tsc in a subagent, main runs tsc again after its edit|g13|pass|" \
                  "a read after verification (2>/dev/null · a pipe) is not an edit|g14|pass|" "a redirect to another file after verification is not an edit|g15|pass|" \
-                 "a redirect to a changed file after verification is an edit|g16|block|last edit" "a session that edited only a design helper script under dev/docs|g17|pass|"; do
+                 "a redirect to a changed file after verification is an edit|g16|block|last edit" "a session that edited only a design helper script under dev/docs|g17|pass|" \
+                 "a session that edited only a plan helper script under dev/active|g19|pass|" "edit in a product dev folder (apps/web/src/dev), no verification|g20|block|were not run"; do
       IFS='|' read -r glabel gsid gwant gneed <<< "$gcase"
       rm -rf "$tmp/$gsid"
       case "$gsid" in
@@ -3478,6 +3479,10 @@ run_consumer() {
         g16) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB 'echo x > src/Card.tsx')"; } > "$vt" ;;
         g17) gline 1 "$(printf '{"type":"tool_use","name":"Edit","input":{"file_path":"%s/dev/docs/design/merge.py"}}' "$up")" > "$vt"
              mkdir -p "$up/dev/docs/design"; printf 'x = 1\n' > "$up/dev/docs/design/merge.py" ;;
+        g19) gline 1 "$(printf '{"type":"tool_use","name":"Edit","input":{"file_path":"%s/dev/active/feat/artifacts/gen_screens.py"}}' "$up")" > "$vt"
+             mkdir -p "$up/dev/active/feat/artifacts"; printf 'x = 1\n' > "$up/dev/active/feat/artifacts/gen_screens.py" ;;
+        g20) gline 1 "$(printf '{"type":"tool_use","name":"Edit","input":{"file_path":"%s/apps/web/src/dev/panel.ts"}}' "$up")" > "$vt"
+             mkdir -p "$up/apps/web/src/dev"; printf 'export const p = %s;\n' "$RANDOM" > "$up/apps/web/src/dev/panel.ts" ;;
       esac
       printf 'export const A = () => <div>%s</div>;\n' "$RANDOM" > "$up/src/Card.tsx"
       gout=$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"%s"}' "$vt" "$gsid" \
@@ -3491,7 +3496,7 @@ run_consumer() {
         [ "$gwant" = pass ] && ok "build-gate: $glabel → passes" \
           || bad "build-gate: $glabel → passed (miss)" "it cannot see subagent edits or an edit after verification — the cause of 0 blocks in the OT26 3 runs"
       fi
-      rm -rf "$tmp/$gsid"; [ "$gsid" != g17 ] || rm -rf "$up/dev"
+      rm -rf "$tmp/$gsid"; case "$gsid" in g17|g19) rm -rf "$up/dev" ;; g20) rm -rf "$up/apps" ;; esac
     done
     # ⓑ-2 Committed edits · waiting · repeats — 3.51.0 (measured 2026-12: in a session that committed per slice the tree was clean so the gate bailed out at step 1,
     #      the "block" was continue:false so it could not send the model back, and the hook could not read its input on Linux — all three are proved here)

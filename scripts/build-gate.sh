@@ -129,7 +129,7 @@ fi
 # dart is the Flutter app axis — leave it out and a session that only edited .dart passes with no verification
 [ -z "$CHANGED" ] && { _gate_note "not judged: no changed files"; exit 0; }   # = SRC_CHANGED empty below, without its three greps
 SRC_CHANGED=$(grep <<<"$CHANGED" -E '\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|swift|dart|rb|php|vue|svelte)$' \
-  | grep -vE '\.(config|test|spec)\.' | grep -vE '(^|/)dev/docs/|^\s*$' || true)   # design / doc helper scripts under dev/docs are not product source
+  | grep -vE '\.(config|test|spec)\.' | grep -vE '^dev/|^\s*$' || true)   # root dev/ (docs · plan helper scripts under dev/active) is not product source — a product dev folder (apps/x/dev/) still counts
 
 # PRD documents are judged too. While only source counted, a design-only session was outside the gate altogether — a PRD review raised
 # serious findings, none was applied, and this gate let it through as "no changed source" (2026-12).
