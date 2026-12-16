@@ -1,7 +1,8 @@
 {"flows":[
- {"id":"F-reach-long","name":"Long screen · inner scroll · full screen · modal · wrapped text link — a person reaches them","steps":[
+ {"id":"F-reach-long","name":"Long screen · inner scroll · full screen · modal · wrapped text link · absolute tab bar pinned to the edge — a person reaches them","steps":[
   {"go":"ok/long.html"},{"screen":"Long screen","root":true},{"click":"#go"},{"expect":{"text":"Pressed"}},
   {"go":"ok/shell.html"},{"screen":"Shell","root":true},{"click":"#go"},{"expect":{"text":"Pressed"}},
   {"go":"ok/fullscreen.html"},{"screen":"Full screen","root":true},{"click":"#shot"},{"expect":{"text":"Captured"}},
   {"go":"ok/modal.html"},{"screen":"Modal","root":true},{"click":"#ok"},{"expect":{"text":"Pressed"}},
-  {"go":"ok/wrapped.html"},{"screen":"Wrapped link","root":true},{"click":"#privacy"},{"expect":{"text":"Pressed"}}]}]}
+  {"go":"ok/wrapped.html"},{"screen":"Wrapped link","root":true},{"click":"#privacy"},{"expect":{"text":"Pressed"}},
+  {"go":"ok/tabbar.html"},{"screen":"Absolute tab bar","root":true},{"click":"#go"},{"expect":{"text":"Pressed"}}]}]}

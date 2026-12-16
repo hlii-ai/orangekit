@@ -120,7 +120,10 @@ function inFrameProbe(el, a) {
     if (!out.pass) { out.cx = pts[0][0]; out.cy = pts[0][1]; }
     if (!out.pass) {
       out.cover = t ? descOf(t) : '(empty spot)'; out.bar = null;
-      for (let n = t; n && n !== html; n = up(n)) { const s = cs(n); if (s.position === 'fixed' || s.position === 'sticky') { const b = n.getBoundingClientRect(); if (b.height < vh * 0.6) out.bar = { t: b.top, b: b.bottom }; break; } }
+      // what covers it is a bar stuck to a screen edge (fixed · sticky, or an absolute layer pinned to the top · bottom edge — many apps build the tab bar this way) — a person drags a little more and presses outside the bar
+      for (let n = t; n && n !== html; n = up(n)) { const s = cs(n), b = n.getBoundingClientRect(), edge = b.bottom >= vh - 1 || b.top <= 1;
+        if (s.position === 'fixed' || s.position === 'sticky') { if (b.height < vh * 0.6) out.bar = { t: b.top, b: b.bottom }; break; }
+        if (s.position === 'absolute' && edge && b.height < vh * 0.6 && !within(n, el)) { out.bar = { t: b.top, b: b.bottom }; break; } }
     }
     if (out.pass || !out.bar) return out;
   }
