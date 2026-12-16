@@ -10,7 +10,7 @@ paths:
   - "api/**"
   - "lib/**"
 ---
-<!-- orangekit-rule-version: 3.55.0 -->
+<!-- orangekit-rule-version: 3.57.5 -->
 <!-- Universal rules of backend design. Stack-specific traps belong to stack-*.md, and secret placement, input and authorization boundaries belong to security.md, so they are not here.
      Basis: in the product-development comparison evaluation (2026-11, 5 harnesses x 3 runs), outputs with only the rule cards installed collapsed at the same spots
      in all three runs — SQL inside route files (46% of handlers) · no request ID in responses · 4xx not declared in the spec · no idempotency key on point mutations.

@@ -9,7 +9,7 @@ paths:
   - "android/**"
   - "lib/**"
 ---
-<!-- orangekit-rule-version: 3.40.0 -->
+<!-- orangekit-rule-version: 3.57.5 -->
 
 # Code Change Card
 

@@ -4,7 +4,7 @@ paths:
   - "scripts/**"
   - "hooks/**"
 ---
-<!-- orangekit-rule-version: 3.51.0 -->
+<!-- orangekit-rule-version: 3.57.5 -->
 <!--
   paths fires **only in a consumer project** (the plugin repository has no .claude/rules/).
   So the list holds only paths that are true in the consumer layout — the consumer's .claude/ assets·hooks·scripts·
