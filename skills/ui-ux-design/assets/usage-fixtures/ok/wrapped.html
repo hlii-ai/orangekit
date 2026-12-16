@@ -1,0 +1,4 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Wrapped link</title>
+<style>body{margin:0;font:16px/24px monospace}p{width:20ch;margin:16px;word-break:normal}span[role=link]{color:#06c;text-decoration:underline;cursor:pointer}</style>
+<p><span role="link" tabindex="0" id="terms">aaaaaaaaaaa</span> <span role="link" tabindex="0" id="privacy">Privacy Policy</span> bbbbbbbbbbbbb</p><p id="r"></p>
+<script>for (const id of ['terms','privacy']) document.getElementById(id).addEventListener('click',()=>{document.getElementById('r').textContent=id==='privacy'?'Pressed':'Other link'})</script>

@@ -3461,7 +3461,9 @@ run_consumer() {
                  "subagent edits after main tsc|g6|block|last edit" "old tsc in a subagent, main runs tsc again after its edit|g13|pass|" \
                  "a read after verification (2>/dev/null · a pipe) is not an edit|g14|pass|" "a redirect to another file after verification is not an edit|g15|pass|" \
                  "a redirect to a changed file after verification is an edit|g16|block|last edit" "a session that edited only a design helper script under dev/docs|g17|pass|" \
-                 "a session that edited only a plan helper script under dev/active|g19|pass|" "edit in a product dev folder (apps/web/src/dev), no verification|g20|block|were not run"; do
+                 "a session that edited only a plan helper script under dev/active|g19|pass|" "edit in a product dev folder (apps/web/src/dev), no verification|g20|block|were not run" \
+                 "after verification, copying another repo into a container + a grep inside the container is not an edit|g21|pass|" "after verification, copying a changed file out of the project (as the source) is not an edit|g22|pass|" \
+                 "after verification, a cp to a changed file (destination) is an edit|g23|block|last edit" "after verification, sed -i on a changed file is an edit|g24|block|last edit" "after verification, a same-name cp into the directory of a changed file is an edit|g25|block|last edit"; do
       IFS='|' read -r glabel gsid gwant gneed <<< "$gcase"
       rm -rf "$tmp/$gsid"
       case "$gsid" in
@@ -3474,6 +3476,11 @@ run_consumer() {
         # the index appends subagents after main — picked by line order, the old verification at second 2 hides the new one at second 9
         g13) { gline 5 "$(gE)"; gline 9 "$(gB 'npx tsc --noEmit')"; } > "$vt"; gline 2 "$(gB 'npx tsc --noEmit')" | gsub g13 ;;
         # a command (9) after verification (5) — even if it names a changed file, it is not stale verification unless it **writes** to that file (run10: blocked 6 times by grep · 2>/dev/null · > /tmp)
+        g21) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB "docker exec c1 rm -rf /tmp/x; docker cp /tmp/other-repo/src c1:/tmp/x/src && docker exec c1 sh -c 'grep -c A /tmp/x/src/Card.tsx'")"; } > "$vt" ;;
+        g22) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB 'cp src/Card.tsx /tmp/orangekit-other/src/Card.tsx')"; } > "$vt" ;;
+        g23) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB 'cp /tmp/orangekit-g23.tsx src/Card.tsx')"; } > "$vt" ;;
+        g24) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB "sed -i.bak 's/A/B/' src/Card.tsx")"; } > "$vt" ;;
+        g25) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB 'cp /tmp/x/Card.tsx src/')"; } > "$vt" ;;
         g14) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB 'cat src/Card.tsx 2>/dev/null | head -5')"; } > "$vt" ;;
         g15) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB 'wc -l src/Card.tsx > /tmp/orangekit-g15.txt')"; } > "$vt" ;;
         g16) { gline 1 "$(gE)"; gline 5 "$(gB 'npx tsc --noEmit')"; gline 9 "$(gB 'echo x > src/Card.tsx')"; } > "$vt" ;;

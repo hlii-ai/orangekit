@@ -192,6 +192,7 @@ _merge_subagents
 _session_touched() {   # the T lines of the index = the old pass: "E<TAB>file" · "B<TAB>cwd<TAB>command (newlines as \037)"
   ORANGEKIT_SRC_LIST="${1:-$WORK_CHANGED}" ORANGEKIT_ROOTS="$ORANGEKIT_ROOT
 $(cd "$ORANGEKIT_ROOT" 2>/dev/null && pwd -P)" awk '
+    substr($0, 1, 2) == "Z\t" { ts = substr($0, 3); next }
     substr($0, 1, 2) != "T\t" { next }
     { $0 = substr($0, 3) }
     # A bounded mention — look at the characters on both sides so `a.ts` does not match inside `data.tsx`
@@ -269,6 +270,7 @@ $(cd "$ORANGEKIT_ROOT" 2>/dev/null && pwd -P)" awk '
     }
     # "?" unresolvable · "@rel" relative with no known cwd · otherwise an absolute normalized path
     function resolve(base, t) {
+      if (t ~ /^~\// && ENVIRON["HOME"] != "") t = ENVIRON["HOME"] substr(t, 2)
       if (t == "" || t ~ /[$`*?{]|\[/ || t ~ /^~/) return "?"
       if (t ~ /^\// || t ~ /^[A-Za-z]:[\\\/]/) return norm(t)
       if (base == "") { t = norm("/" t); return "@" substr(t, 2) }
@@ -284,10 +286,13 @@ $(cd "$ORANGEKIT_ROOT" 2>/dev/null && pwd -P)" awk '
       return endswith(r, "/" wi)                                          # outside both spellings of the root (an alias) — suffix
     }
     function count_mentions(s,   i) { for (i = 1; i <= n; i++) if (!hit[i] && (mention(s, w[i]) || mention_base(s, b[i], w[i]))) hit[i] = 1 }
-    function count_target(t,   r, i) {
+    # The edit time (2-d) is kept only when the **write target is exactly that file inside the project** — a source read · another repo · a container path · a command that merely names the file is not an edit
+    function stamp(i) { if (ts == "") lt[i] = "?"; else if (lt[i] != "?" && ts > lt[i]) lt[i] = ts }
+    function count_target(t,   r, i, k) {
       r = resolve(cwd, t)
       if (r == "?") { unresolved = 1; return }
-      for (i = 1; i <= n; i++) if (!hit[i] && touches(r, w[i])) hit[i] = 1
+      for (i = 1; i <= n; i++) if (touches(r, w[i])) { hit[i] = 1
+        if (r == "@" w[i]) stamp(i); else for (k = 1; k <= nr; k++) if (ROOTS[k] != "" && r == ROOTS[k] "/" w[i]) stamp(i) }
     }
     # One segment — tokens a..e. Words, redirect targets, then the command decides which words it writes.
     function judge(a, e,   i, d, nw, W, k, c, j, sc, inpl, nf, F, last, sub_, txt) {
@@ -304,15 +309,19 @@ $(cd "$ORANGEKIT_ROOT" 2>/dev/null && pwd -P)" awk '
         W[++nw] = T[i]
       }
       k = 1
-      while (k <= nw && (W[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || W[k] ~ /^(sudo|env|time|nice|nohup|command|builtin|exec)$/)) k++
+      while (k <= nw && (W[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/ || W[k] ~ /^(sudo|env|time|nice|nohup|command|builtin|exec|do|then|else)$/)) k++
       c = (k <= nw) ? W[k] : ""; sub(/.*\//, "", c)
       if (c == "cd" || c == "pushd") {
         if (k < nw && W[k + 1] != "-") { j = resolve(cwd, W[k + 1]); cwd = (j == "?" || substr(j, 1, 1) == "@") ? "" : j } else cwd = ""
-      } else if (c ~ /^(rm|rmdir|touch|truncate|unlink|tee|mv|shred)$/) {
+      } else if (c ~ /^(rm|rmdir|touch|truncate|unlink|tee|shred)$/) {
         for (j = k + 1; j <= nw; j++) if (W[j] !~ /^-/) count_target(W[j])
-      } else if (c ~ /^(cp|install|ln|rsync)$/) {
+      } else if (c ~ /^(cp|mv|install|ln|rsync)$/) {                      # the destination; if it is a directory, <destination>/<source name>; mv also the source
         last = ""; for (j = k + 1; j <= nw; j++) if (W[j] !~ /^-/) last = W[j]
-        if (last != "") count_target(last)
+        for (j = k + 1; j <= nw; j++) if (W[j] !~ /^-/) {
+          if (W[j] == last) { count_target(last); continue }
+          if (c == "mv") count_target(W[j])
+          d = W[j]; sub(/.*\//, "", d); count_target(last "/" d)
+        }
       } else if (c == "sed" || c == "gsed") {
         inpl = 0; sc = 0; nf = 0
         for (j = k + 1; j <= nw; j++) {
@@ -340,7 +349,7 @@ $(cd "$ORANGEKIT_ROOT" 2>/dev/null && pwd -P)" awk '
     # A Windows file_path (C:\…\src\a.ts) never ended in "/src/a.ts" — an Edit-only session was never blocked there (N3)
     /^E\t/ { p = substr($0, 3); if (p ~ /^[A-Za-z]:\\/) gsub(/\\/, "/", p)
              for (i = 1; i <= n; i++)
-               if (!hit[i] && (p == w[i] || substr(p, length(p) - length(w[i])) == "/" w[i])) hit[i] = 1
+               if (p == w[i] || substr(p, length(p) - length(w[i])) == "/" w[i]) { hit[i] = 1; stamp(i) }
              next }
     /^B\t/ { line = substr($0, 3); i = index(line, "\t")
              cwd = substr(line, 1, i - 1); cwd = (cwd == "") ? "" : norm(cwd)
@@ -353,9 +362,10 @@ $(cd "$ORANGEKIT_ROOT" 2>/dev/null && pwd -P)" awk '
              s0 = 1
              for (i = 1; i <= nt + 1; i++) if (i > nt || substr(T[i], 1, 1) == "\001") { if (i > s0) judge(s0, i - 1); s0 = i + 1 }
              next }
-    END { for (i = 1; i <= n; i++) if (hit[i]) print w[i] }' "$ORANGEKIT_TI"
+    END { for (i = 1; i <= n; i++) if (hit[i]) print w[i] "\t" lt[i] }' "$ORANGEKIT_TI"   # path<TAB>last edit time (empty if none · ? for an entry with no time)
 }
-WORK_CHANGED=$(_session_touched)
+TOUCHED=$(_session_touched)
+WORK_CHANGED=$(cut -f1 <<<"$TOUCHED")
 [ -z "$WORK_CHANGED" ] && { _gate_note "not judged: no source or PRD touched by this session"; exit 0; }
 _gate_note "judgement reached: this session changed source or PRD files"
 PRD_CHANGED=$(grep <<<"$WORK_CHANGED" -E '(^|/)docs/prd/.*\.md$' | grep -vE '(^|/)input-text/' || true)
@@ -500,38 +510,13 @@ elif [ "$BUILD_RAN" -eq 0 ]; then _verify_cmd_ran && BUILD_RAN=1; else _verify_c
 # ── 2-d. Did verification run **after the last edit**? ─────────────────
 # "Once, somewhere in the session" is not grounds for passing — a file edited after the tests ran has never been verified. In the OT26 evaluation (2026-11),
 # in the run where the main agent coded directly the last source edit came **after** the last verification, and the defect-fix phase (stages 4~6) was like that in all 3 runs.
-# The time is the index's Z line (ISO UTC for main and subagents alike). An edit = the source path of an Edit·Write, or a Bash write segment
-# (`sed -i` · `>`/`>>` · `tee` · `cp`/`mv` destination) that points at a changed file of this session. An edit and a verification inside the same assistant entry
-# (the same time) count as the verification being later. If an entry without a time is mixed in (an old cache) no order judgment is made — undecidable.
-_last_edit_ts() {   # $1 target file list (newline-separated) — if absent, every source this session changed
-  ORANGEKIT_SRC_LIST="${1:-$SRC_CHANGED}" awk '
-    function endswith(s, t) { return length(s) >= length(t) && substr(s, length(s) - length(t) + 1) == t }
-    function is_src(p,   i) { if (p ~ /^[A-Za-z]:\\/) gsub(/\\/, "/", p)
-      for (i = 1; i <= n; i++) if (p == w[i] || endswith(p, "/" w[i])) return 1
-      return 0 }
-    function mentions(s,   i, k, pre, post, p) {
-      for (i = 1; i <= n; i++) { p = b[i]; k = index(s, p)
-        while (k > 0) { pre = (k > 1) ? substr(s, k - 1, 1) : ""; post = substr(s, k + length(p), 1)
-          if (pre !~ /[A-Za-z0-9_.-]/ && post !~ /[A-Za-z0-9_.-]/) return 1
-          k2 = index(substr(s, k + 1), p); k = (k2 > 0) ? k + k2 : 0 } }
-      return 0 }
-    # a redirection is a write only when its **target** is a changed file — `2>/dev/null` · `=>` · `> /tmp/x` · `2>&1` are not edits
-    function redir_hits(s,   t) {
-      while (match(s, /[^<>=]>>?[ \t]*[^ \t&|;<>]+/)) { t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); sub(/^[^>]*>>?[ \t]*/, "", t); if (mentions(t)) return 1 }
-      return 0 }
-    BEGIN { n = split(ENVIRON["ORANGEKIT_SRC_LIST"], w, "\n"); for (i = 1; i <= n; i++) { b[i] = w[i]; sub(/.*\//, "", b[i]) } }
-    substr($0, 1, 2) == "Z\t" { ts = substr($0, 3); next }
-    substr($0, 1, 2) != "T\t" { next }
-    { l = substr($0, 3) }
-    l ~ /^E\t/ { if (is_src(substr(l, 3))) { if (ts == "") miss = 1; else if (ts > last) last = ts } ; next }
-    l ~ /^B\t/ { c = l; sub(/^B\t[^\t]*\t/, "", c); gsub(/\037/, " ", c)
-      if ((c ~ /(^|[ \t;&|(])(sed|gsed)[ \t]+-[A-Za-z]*i|(^|[ \t;&|(])tee[ \t]|(^|[ \t;&|(])(cp|mv|install)[ \t]/ && mentions(c)) || redir_hits(c)) {
-        if (ts == "") miss = 1; else if (ts > last) last = ts } }
-    END { if (miss) print "?"; else print last }' "$ORANGEKIT_TI"
-}
+# The time is the index's Z line (ISO UTC for main and subagents alike). The edit time comes out of the write analysis in 1-b, per file (the second column of TOUCHED) — the path of an Edit·Write,
+# or a Bash write segment whose **target** is that file inside the project. Judging separately by "a write word + the file name somewhere in the command" counted a copy that only read it as the source ·
+# another repo · a container path (`docker cp` + a grep inside the container) as an edit (2026-12-16). A write whose target cannot be determined leaves no time — undecidable.
+# An edit and a verification inside the same assistant entry (the same time) count as the verification being later. If an entry without a time is mixed in (an old cache) no order judgment is made — undecidable.
 EDIT_TS=""
 if [ "$BUILD_RAN" -eq 1 ]; then
-  EDIT_TS=$(_last_edit_ts)
+  EDIT_TS=$(awk -F'\t' '$1 ~ /(^|\/)docs\/prd\/.*\.md$/ { next } $2 == "?" { m = 1 } $2 > l { l = $2 } END { print m ? "?" : l }' <<<"$TOUCHED")
   if [ -n "$EDIT_TS" ] && [ "$EDIT_TS" != "?" ] && [ -n "$VERIFY_TS" ] && [[ "$EDIT_TS" > "$VERIFY_TS" ]]; then
     BUILD_RAN=0; STALE_VERIFY="$VERIFY_TS"
   fi

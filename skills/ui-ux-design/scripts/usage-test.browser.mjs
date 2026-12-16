@@ -110,11 +110,14 @@ function inFrameProbe(el, a) {
   const inside = RR - L >= 1 && B - T >= 1;
   const out = { name: nameOf(el), R: { l: R.left, t: R.top, r: R.right, b: R.bottom }, vw, vh, inside, fixed, pass: false };
   if (inside) {
-    const cx = (L + RR) / 2, cy = (T + B) / 2; out.cx = cx; out.cy = cy;
-    let t = document.elementFromPoint(cx, cy);
-    while (t && t.shadowRoot) { const m = t.shadowRoot.elementFromPoint(cx, cy); if (!m || m === t) break; t = m; }
     const itv = (n) => (n && n.closest ? n.closest('a[href],button,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=option],input,select,textarea,label') : null);
-    out.pass = !!t && (within(el, t) || (el.labels && Array.from(el.labels).some((l) => within(l, t))) || (el.control && el.control === t) || (!!itv(t) && itv(t) === itv(el)));
+    const at = (x, y) => { let t = document.elementFromPoint(x, y); while (t && t.shadowRoot) { const m = t.shadowRoot.elementFromPoint(x, y); if (!m || m === t) break; t = m; } return t; };
+    const mine = (t) => !!t && (within(el, t) || (el.labels && Array.from(el.labels).some((l) => within(l, t))) || (el.control && el.control === t) || (!!itv(t) && itv(t) === itv(el)));
+    // a person presses on the drawn text — a text link that wraps has someone else's spot at its box centre, so after the box centre look at the centre of each line fragment
+    const pts = [[(L + RR) / 2, (T + B) / 2]];
+    for (const q of el.getClientRects()) { const l = Math.max(q.left, L), r = Math.min(q.right, RR), tp = Math.max(q.top, T), b = Math.min(q.bottom, B); if (r - l >= 1 && b - tp >= 1) pts.push([(l + r) / 2, (tp + b) / 2]); }
+    let t = null; for (const [x, y] of pts) { const h = at(x, y); if (!t) t = h; if (mine(h)) { t = h; out.cx = x; out.cy = y; out.pass = true; break; } }
+    if (!out.pass) { out.cx = pts[0][0]; out.cy = pts[0][1]; }
     if (!out.pass) {
       out.cover = t ? descOf(t) : '(empty spot)'; out.bar = null;
       for (let n = t; n && n !== html; n = up(n)) { const s = cs(n); if (s.position === 'fixed' || s.position === 'sticky') { const b = n.getBoundingClientRect(); if (b.height < vh * 0.6) out.bar = { t: b.top, b: b.bottom }; break; } }
