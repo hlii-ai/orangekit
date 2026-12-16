@@ -11,6 +11,7 @@
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
+import * as Hands from './usage-test.browser.mjs';   // hands — every action of this runner (press · type · scroll) is done only the way a person can
 
 const CFG = JSON.parse(process.argv[2] || '{}');
 // Run engine — chromium by default (same as before). If the target platform is iOS, webkit + the iPhone device description; if Android, chromium + the Android device description (--platform of ui-probe.sh)
@@ -116,7 +117,7 @@ function inPageCollect(opts) {
     const GENERIC = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-sans-serif|ui-serif|ui-monospace|ui-rounded|-apple-system|blinkmacsystemfont|inherit|initial|emoji|math|fangsong)$/;
     // Is it actually painted — a local font and a web font are checked the same way: if the width measured with that family equals the width
     // measured with the monospace AND serif fallbacks, the family does not exist in this environment (the browser painted a fallback).
-    // document.fonts does not know local fonts, and fonts.check() returns true when there is no @font-face, so both miss this case.
+    // document.fonts does not know local fonts, and the check of fonts returns true when there is no @font-face, so both miss this case.
     const available = (fam) => {
       const mk = (ff) => { const sp = document.createElement('span'); sp.textContent = 'mmmmmmmmmmlliWW@'; sp.style.cssText = `position:absolute;left:-9999px;top:0;font-size:72px;white-space:nowrap;font-family:${ff}`; document.body.appendChild(sp); const w = sp.getBoundingClientRect().width; sp.remove(); return w; };
       const q = `"${fam.replace(/"/g, '')}"`;
@@ -134,7 +135,7 @@ function inPageCollect(opts) {
   } catch { /* unsupported */ }
 
   // -- layout: interactive and heading elements hidden behind a fixed bar (bottom nav, header) (WARN).
-  //    With the page scrolled to the end, count elements that overlap a position: fixed|sticky element and are not descendants of that bar.
+  //    With the page scrolled to the end (the caller drags it down like a person before calling — if it cannot, it stays put), count elements that overlap a position: fixed|sticky element and are not descendants of that bar.
   //    (OT26 2026-12: one deliverable's step-checkpoint card was hidden behind the bottom nav and never visible)
   const occluded = [];
   try {
@@ -146,7 +147,6 @@ function inPageCollect(opts) {
       return vis(el) && r.height > 24 && r.height < vh * 0.5 && r.width > window.innerWidth * 0.5;
     });
     if (bars.length) {
-      window.scrollTo(0, document.documentElement.scrollHeight);
       const cands = Array.from(document.querySelectorAll('button, a[href], input, select, textarea, h1, h2, h3, [role="button"]')).filter(vis);
       for (const bar of bars) {
         const b = bar.getBoundingClientRect();
@@ -161,7 +161,6 @@ function inPageCollect(opts) {
           }
         }
       }
-      window.scrollTo(0, 0);
     }
   } catch { /* layout verdict impossible — leave it empty */ }
   const extra = { assets: { brokenImages: brokenImages.slice(0, 10), failedFonts: failedFonts.slice(0, 10) }, layout: { occluded: occluded.slice(0, 8), total: occluded.length } };
@@ -426,17 +425,18 @@ async function auditInteraction(page, vpName) {
   const start = page.url();
   const state = () => page.evaluate(() => ({ d: document.querySelectorAll('[role=dialog],[role=listbox],[role=menu],[role=grid],dialog[open],[popover]:popover-open').length }));
   for (const f of found.fields) {
-    const frame = page.locator(`[data-probe-frame="${f.i}"]`).first(); const dead = []; let pressed = 0;
+    const frame = page.locator(`[data-probe-frame="${f.i}"]`).first(); const dead = []; let pressed = 0, unreach = null;
     for (const [where, x, y] of [['left', 0.1, 0.5], ['label text spot', 0.3, 0.35], ['center', 0.5, 0.5], ['top', 0.5, 0.2], ['bottom', 0.5, 0.82], ['right', 0.93, 0.5]]) {
       await page.evaluate(() => { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); });
-      await frame.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+      const rr = await Hands.reach(page, frame, { timeout: 1500 });
+      if (!rr.ok && rr.kind === 'unreachable') { unreach = rr; break; }   // an input a person cannot reach — a defect, not "unmeasured"
       const b = await frame.boundingBox().catch(() => null); if (!b) break;
       const px = b.x + b.width * x, py = b.y + b.height * y;
       // If another control inside the frame (an eye · a clear button) or something outside it (a fixed bar) is at that point, it is not this input's share
       const mine = await page.evaluate(([X, Y, i]) => { const t = document.elementFromPoint(X, Y); const fr = document.querySelector(`[data-probe-frame="${i}"]`); if (!t || !fr || !(fr === t || fr.contains(t))) return false;
         const o = t.closest('button,a[href],select,textarea,input,[role=button],[role=link],[role=combobox]'); return !o || o.getAttribute('data-probe-field') === String(i) || !fr.contains(o); }, [px, py, f.i]);
       if (!mine) continue;
-      pressed++; const before = await state(); await page.mouse.click(px, py); await page.waitForTimeout(60);
+      pressed++; const before = await state(); await Hands.pressAt(page, { x: px, y: py }); await page.waitForTimeout(60);
       if (page.url() !== start) { res.stopped = `pressing "${f.name}" navigated away -- the remaining inputs were not measured`; return res; }
       const hit = await page.evaluate((i) => { const a = document.activeElement; const fr = document.querySelector(`[data-probe-frame="${i}"]`); if (!a || a === document.body) return false; if (a.getAttribute('data-probe-field') === String(i) || (fr && fr.contains(a) && a !== fr)) return true;
         // a code-cell group (PIN · OTP) normally moves focus to the first empty cell when pressed — if it moved to a sibling input inside the same parent, it responded (WebKit always shows this move)
@@ -445,13 +445,15 @@ async function auditInteraction(page, vpName) {
       if (after.d > before.d) { await page.keyboard.press('Escape'); await page.waitForTimeout(80); if ((await state()).d > before.d) { res.checked++; res.stopped = `the picker opened by "${f.name}" does not close with Escape -- the remaining inputs were not measured`; return res; } }
       else if (!hit) dead.push(where);
     }
+    if (unreach) { res.checked++; res.defects.push({ kind: 'unreachable', name: f.name, viewport: vpName, why: unreach.why }); continue; }
     if (!pressed) { covered.push(f.name); continue; }   // if it could not be pressed even once it is not a pass but unmeasured (covered by a modal or banner)
     res.checked++;
     if (dead.length) res.defects.push({ kind: 'dead-frame', name: f.name, viewport: vpName, why: `the real input inside the ${f.frameH}px frame is ${f.inputH}px -- spots that do nothing when pressed: ${dead.join(' · ')}` });
     if (f.icons) res.warnings.push({ kind: 'icon', name: f.name, viewport: vpName, why: `${f.icons} trailing icon(s) inside the frame are not controls -- an icon that has something to do when pressed (open a picker · show · clear) must be a button` });
   }
   for (const t of found.twins) {
-    const el = page.locator(`[data-probe-twin="${t.i}"]`).first(); await el.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+    const el = page.locator(`[data-probe-twin="${t.i}"]`).first(); const rr = await Hands.reach(page, el, { timeout: 1500 });
+    if (!rr.ok && rr.kind === 'unreachable') { res.checked++; res.defects.push({ kind: 'unreachable', name: t.name, viewport: vpName, why: rr.why }); continue; }
     const b = await el.boundingBox().catch(() => null); if (!b) continue;
     // Background changes such as the blur validation of the previous input or a clock do not count as a response -- clear the focus first and compare with the amount of change over the same time before pressing
     await page.evaluate(() => { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); });
@@ -459,7 +461,7 @@ async function auditInteraction(page, vpName) {
     await page.evaluate(() => { window.__probeM = 0; window.__probeO = new MutationObserver((l) => { window.__probeM += l.length; }); window.__probeO.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true }); });
     await page.waitForTimeout(350);
     const idle = await page.evaluate(() => { const n = window.__probeM; window.__probeM = 0; return n; });
-    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); await page.waitForTimeout(350);
+    await Hands.pressAt(page, { x: b.x + b.width / 2, y: b.y + b.height / 2 }); await page.waitForTimeout(350);
     if (page.url() !== start) { res.stopped = `pressing "${t.name}" navigated away`; return res; }
     const moved = await page.evaluate((n0) => { const n = window.__probeM; window.__probeO.disconnect(); return n > n0 || (document.activeElement && document.activeElement !== document.body); }, idle);
     res.checked++;
@@ -549,14 +551,13 @@ async function auditSweep(page, vpName) {
   for (const f of found.i1) {   // I1
     const loc = page.locator(`[data-probe-sweep="i1-${f.k}"]`).first();
     try {
-      await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
       const orig = await loc.inputValue({ timeout: 1000 });
-      await loc.fill(f.email ? 'a'.repeat(288) + '@example.com' : '1'.repeat(300), { timeout: 2000 });
+      await Hands.paste(page, loc, f.email ? 'a'.repeat(288) + '@example.com' : '1'.repeat(300), { timeout: 2000 });   // a person pastes 300 characters too
       const kept = (await loc.inputValue({ timeout: 1000 })).length;
       await loc.blur({ timeout: 1000 }).catch(() => {});
       await page.waitForTimeout(500);
       const fb = kept >= 300 ? await feedback(`i1-${f.k}`, f.before) : true;
-      await loc.fill(orig, { timeout: 2000 }).catch(() => {});
+      await Hands.type(page, loc, orig, { timeout: 2000 }).catch(() => {});
       await loc.blur({ timeout: 1000 }).catch(() => {});
       if (page.url() !== start) { res.push({ id: 'I1', level: 'undecidable', viewport: vpName, name: f.name, why: 'the screen moved while typing — the rest of the sweep stopped' }); return res; }
       if (kept >= 300 && !fb) res.push({ id: 'I1', level: 'defect', viewport: vpName, name: f.name, why: 'no length limit and no immediate alert — it accepts 300 characters as is and within 500ms of blur there is no aria-invalid · linked error message · role=alert' });
@@ -568,20 +569,19 @@ async function auditSweep(page, vpName) {
       const root = page.locator(`[data-probe-sweep="i3-${g.k}"]`).first();
       const cells = g.kind === 'cells' ? root.locator('input[maxlength="1"]') : root;
       const n = g.kind === 'cells' ? await cells.count() : 1;
-      await root.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
-      await cells.first().click({ timeout: 2000 });
+      await Hands.press(page, cells.first(), { timeout: 2000 });
       await page.keyboard.type('12345678'.slice(0, g.n), { delay: 30 });
       await page.waitForTimeout(150);
       const vals = async () => { const o = []; for (let i = 0; i < n; i++) o.push(await cells.nth(i).inputValue({ timeout: 1000 })); return o.join(''); };
       if (page.url() !== start) { res.push({ id: 'I3', level: 'undecidable', viewport: vpName, name: g.name, why: 'the screen moved when the code was filled (auto submit) — I3 for this screen stopped' }); await page.goBack().catch(() => {}); return res; }
       const filled = await vals();
       if (filled.length < g.n) { res.push({ id: 'I3', level: 'undecidable', viewport: vpName, name: g.name, why: `not filled to the end (${filled.length}/${g.n}) — no verdict` }); continue; }
-      await cells.first().click({ timeout: 2000 }); await page.waitForTimeout(150);
+      await Hands.press(page, cells.first(), { timeout: 2000 }); await page.waitForTimeout(150);
       if (page.url() !== start) { res.push({ id: 'I3', level: 'undecidable', viewport: vpName, name: g.name, why: 'the screen moved when the group was pressed — I3 for this screen stopped' }); await page.goBack().catch(() => {}); return res; }
       const after = await vals();
       const sel = g.kind === 'single' ? await cells.first().evaluate((el) => !!el.value && el.selectionStart === 0 && el.selectionEnd === el.value.length).catch(() => false) : false;
       if (after.length > 0 && !sel) res.push({ id: 'I3', level: 'warn', viewport: vpName, name: g.name, why: 'a filled code cell cannot be entered again after pressing it — after it is completely filled, pressing it must clear it or let you overwrite from the start' });
-      for (let i = 0; i < n; i++) await cells.nth(i).fill('', { timeout: 1000 }).catch(() => {});
+      for (let i = 0; i < n; i++) await Hands.type(page, cells.nth(i), '', { timeout: 1000 }).catch(() => {});
     } catch (e) { res.push({ id: 'I3', level: 'undecidable', viewport: vpName, name: g.name, why: String(e.message).split('\n')[0] }); }
   }
   return res;
@@ -831,22 +831,25 @@ async function auditDupSubmit(page, vpName) {
     for (const c of cands.slice(0, 2)) {
       if (page.url() !== start) break;
       try {
-        const ok = await page.evaluate((k) => {   // a field that cannot pass validation is filled with a value per type (generic · not forced) — if it still cannot pass, it is skipped
+        // a field that cannot pass validation is filled by a person with a value per type (generic · not forced) — if it still cannot pass, it is skipped
+        const need = await page.evaluate((k) => {
           const f = document.querySelector(`[data-probe-form="${k}"]`); const b = document.querySelector(`[data-probe-sweep="i9-${k}"]`);
-          if (!f || !b || b.disabled) return 'skip';
-          const setv = (e, v) => { const proto = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : e.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, v); e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); };
-          const VAL = { email: 'test@example.com', tel: '08123456789', number: '1', url: 'https://example.com', date: '2000-01-01', password: 'Passw0rd!a1' };
-          for (const e of Array.from(f.elements)) {
-            if (!e.willValidate || e.validity.valid) continue;
-            if (e.type === 'checkbox' || e.type === 'radio') e.click();
-            else if (e.tagName === 'SELECT') { const o = Array.from(e.options).find((x) => x.value); if (o) setv(e, o.value); }
-            else setv(e, e.type === 'number' && e.min ? e.min : VAL[e.type] || 'test');
-          }
-          return f.checkValidity() && !b.disabled ? 'go' : 'skip';
+          if (!f || !b || b.disabled) return null;
+          return Array.from(f.elements).filter((e) => e.willValidate && !e.validity.valid).slice(0, 12).map((e, j) => { e.setAttribute('data-probe-i9f', `${k}-${j}`); return { j, tag: e.tagName, type: e.type, min: e.min, opt: e.tagName === 'SELECT' ? ((Array.from(e.options).find((x) => x.value) || {}).value ?? null) : null }; });
         }, c.k);
+        const VAL = { email: 'test@example.com', tel: '08123456789', number: '1', url: 'https://example.com', date: '2000-01-01', password: 'Passw0rd!a1' };
+        for (const n of need || []) {
+          const fl = page.locator(`[data-probe-i9f="${c.k}-${n.j}"]`).first();
+          try {
+            if (n.type === 'checkbox' || n.type === 'radio') await Hands.tick(page, fl, true, { timeout: 1500 });
+            else if (n.tag === 'SELECT') { if (n.opt !== null) await Hands.pick(page, fl, n.opt, { timeout: 1500 }); }
+            else await Hands.type(page, fl, n.type === 'number' && n.min ? n.min : VAL[n.type] || 'test', { timeout: 1500 });
+          } catch { /* a field a person cannot fill — the check below decides */ }
+        }
+        const ok = need && await page.evaluate((k) => { const f = document.querySelector(`[data-probe-form="${k}"]`); const b = document.querySelector(`[data-probe-sweep="i9-${k}"]`); return f && b && f.checkValidity() && !b.disabled ? 'go' : 'skip'; }, c.k);
         if (ok !== 'go') continue;
         hits.clear(); armed = true;
-        await page.locator(`[data-probe-sweep="i9-${c.k}"]`).first().dblclick({ timeout: 2000 });
+        const sb = page.locator(`[data-probe-sweep="i9-${c.k}"]`).first(); const pt = await Hands.press(page, sb, { timeout: 2000 }); await Hands.pressAt(page, pt);   // the same point twice, quickly
         await page.waitForTimeout(700); armed = false;
         const dup = Array.from(hits.entries()).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1])[0];
         if (dup) res.push({ id: 'I9', level: 'defect', viewport: vpName, name: c.name, why: `duplicate submit — pressing an active submit button twice quickly sent the same change request ${dup[1]} times (${dup[0].slice(0, 100)}) — lock the button at once or prevent duplicate requests (nothing was sent to a real server · the response was only imitated)` });
@@ -885,6 +888,13 @@ async function auditSafeArea(page, vpName) {
     return out;
   });
   return hits.map((h) => ({ id: 'I11', level: 'warn', viewport: vpName, name: h.name, why: `no safe-area padding on the bottom fixed element — a control stuck ${h.gap}px from the bottom has no env(safe-area-inset-bottom) (the home indicator · Safari's bottom toolbar cover it, so pressing looks unresponsive${h.cover ? ' · viewport-fit=cover, so the inset really exists' : ''}${h.unreadable ? ` · ${h.unreadable} unreadable stylesheet(s)` : ''})` }));
+}
+
+// I12 (a defect if clear-cut · otherwise WARN) unreachable controls — can a person reach a control beyond the fold (below · above)? At the current height (mobile 844) and a lower one (mobile 667 · otherwise 600) it is **actually dragged with the wheel · a finger drag** (hands).
+//   Defect = it is confirmed that the screen does not move at all when dragged, because there is no scroll area or it is locked (body overflow hidden · a clipped root · fixed height) (fixed elements are left out). Moving but never getting in is a WARN.
+//   If it is unreachable only at the lower height, "the height is fixed to the design dimensions" — a design frame's dimensions are the size of the picture, not the size of the device.
+async function auditReach(page, vpName) {
+  return (await Hands.reachSweep(page)).map((x) => ({ id: 'I12', level: x.evident ? 'defect' : 'warn', viewport: vpName, name: x.name, why: x.why }));
 }
 
 // -- run -----------------------------------------------------------------
@@ -1103,9 +1113,12 @@ async function visit(vpName, opts = {}) {
     result.wait.warning = 'passing --ready <selector> is far more reliable — this is a stand-in wait';
   }
 
+  // drag to the end to measure what a fixed bar covers — if a person cannot drag down (scroll locked), measure in place
+  const scrolled = opts.reducedMotion ? 0 : await Hands.scrollEnd(page).catch(() => 0);
   const collected = await page.evaluate(
     `(${inPageCollect.toString()})(${JSON.stringify({ quality: CFG.quality, recon: CFG.recon, isMobile: vp.isMobile })})`
   );
+  if (scrolled) await Hands.scrollEnd(page, { dir: -1 }).catch(() => 0);
 
   if (opts.reducedMotion) {
     result.reducedMotion = await page.evaluate(() =>
@@ -1169,6 +1182,10 @@ async function visit(vpName, opts = {}) {
   if (sweepHere && vp.width < 600) {
     try { result.interaction.sweep.push(...await auditSafeArea(page, vpName)); }
     catch (e) { result.interaction.sweep.push({ id: 'I11', level: 'undecidable', viewport: vpName, name: '', why: String(e.message).split('\n')[0] }); }
+  }
+  if (sweepHere) {   // I12 — drag at two heights (the height is restored afterwards)
+    try { result.interaction.sweep.push(...await auditReach(page, vpName)); }
+    catch (e) { result.interaction.sweep.push({ id: 'I12', level: 'undecidable', viewport: vpName, name: '', why: String(e.message).split('\n')[0] }); }
   }
   if (sweepHere) {   // I9 comes after that — a submit changes the screen state (change requests are intercepted and only the response is imitated)
     try { result.interaction.sweep.push(...await auditDupSubmit(page, vpName)); }

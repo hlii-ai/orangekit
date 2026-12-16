@@ -1,0 +1,5 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Modal</title>
+<style>body{margin:0;overflow:hidden;font:16px sans-serif;height:1300px}#dlg{position:fixed;left:16px;right:16px;top:60px;max-height:60%;overflow-y:auto;background:#fff;border:1px solid #333;padding:16px}#dlg div{height:700px}#ok{font-size:16px;min-height:44px}</style>
+<h1>Background</h1><button type="button" id="bg">Background button</button>
+<div id="dlg" role="dialog" aria-modal="true" aria-label="Agree to terms"><p>Long terms</p><div></div><button id="ok" type="button">Agree</button><p id="r"></p></div>
+<script>document.getElementById('ok').addEventListener('click',()=>{document.getElementById('r').textContent='Pressed'})</script>

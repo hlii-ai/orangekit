@@ -4,8 +4,9 @@
 //   (1) measures the dead-end state of each screen (no controls · only disabled controls with no reason are left · no way back)
 //   (2) takes the mistake paths (back · reload · offline · pressing twice · a wrong value · fixing · leaving and returning · permission denied · re-login)
 //   (3) collects console errors · uncaught exceptions · failed requests throughout the flow
-// The result is one JSON blob on stdout. Another file can use only the step runner with `import { runSteps }` (ui-probe's --setup uses it to get to a screen).
+// The result is one JSON blob on stdout. Another file can use only the step runner with `import { runSteps }` (ui-probe's --setup uses it to get to a screen). ui-probe.browser.mjs uses the "hands" (reach · press · type · paste · pick · tick · upload · scrollEnd · reachSweep).
 //
+// Every action passes through the "hands" block below — only what a person can do (press what is visible · drag to reach · write with keys). Each screen marker is checked for reachability at two heights (mobile 844 → 667 · desktop default → 600).
 // Every verdict is the machine's — there is no model in this script. The one screenshot sheet (contact.png) is the input of the model's evaluation.
 // Playwright resolution is the same as ui-probe.browser.mjs (cwd → tools directory). If it is not found, {undecidable} and exit 2.
 import { createRequire } from 'node:module';
@@ -70,8 +71,266 @@ export function classifyDeadEnd(st, { root = false } = {}) {
   return null;
 }
 
+// ═══ hands start ═════════════════════════════════════════════════════
+// Only what a person can do — every action of both runners (usage-test · ui-probe) passes through this block (the self-test counts direct calls outside the block, which must be 0).
+// A control that is invisible, unreachable (scroll locked · height fixed) or covered cannot be pressed — there are no shortcuts such as auto-scroll · value injection · synthetic events.
+// How it reaches: on screen, press the spot · off screen, drag to it with the wheel (desktop) or a finger drag (touch) · mobile WebKit has no wheel, so it uses the same decision rule (only what can scroll moves).
+// The only exception: pickers the browser draws outside the page (select · date · time · color · file) are checked for reachability and then given the value.
+const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+const frames = (page, n = 2) => page.evaluate((k) => new Promise((res) => { const f = () => (--k > 0 ? requestAnimationFrame(f) : res()); requestAnimationFrame(f); }), n).catch(() => {});
+const handEnv = new WeakMap();
+async function envOf(page) {
+  let e = handEnv.get(page); if (e) return e;
+  const touch = await page.evaluate(() => navigator.maxTouchPoints > 0).catch(() => false);
+  e = { touch, engine: page.context().browser()?.browserType().name() || 'chromium', cdp: null }; handEnv.set(page, e); return e;
+}
+
+// Look at one element with a person's eyes (runs inside that element's frame — references no outer values). Is it on screen · is it the thing at that spot · if not, where and how should it be dragged
+function inFrameProbe(el, a) {
+  const vw = window.innerWidth, vh = window.innerHeight, html = document.documentElement, cs = (n) => getComputedStyle(n);
+  const up = (n) => n.parentElement || (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
+  const within = (x, y) => { for (let n = y; n; n = up(n)) if (n === x) return true; return false; };
+  const R = el.getBoundingClientRect();
+  const nameOf = (n) => String(n.getAttribute('aria-label') || n.innerText || n.value || n.getAttribute('title') || n.getAttribute('placeholder') || n.getAttribute('alt') || n.id || n.tagName.toLowerCase()).trim().replace(/\s+/g, ' ').slice(0, 30);
+  const descOf = (n) => '<' + n.tagName.toLowerCase() + (n.id ? '#' + n.id : typeof n.className === 'string' && n.className.trim() ? '.' + n.className.trim().split(/\s+/)[0] : '') + '>';
+  let L = Math.max(R.left, 0), T = Math.max(R.top, 0), RR = Math.min(R.right, vw), B = Math.min(R.bottom, vh);
+  const clips = []; let fixed = cs(el).position === 'fixed'; let abs = cs(el).position === 'absolute';
+  if (!fixed) for (let n = up(el); n && n !== html; n = up(n)) {   // ancestors that clip this element (scroll · clipping) — an absolutely positioned one is clipped only inside its own containing box
+    if (n === document.body) continue;
+    const s = cs(n), positioned = s.position !== 'static' || s.transform !== 'none';
+    if (!(abs && !positioned) && !/^(inline|contents)$/.test(s.display) && (s.overflowY !== 'visible' || s.overflowX !== 'visible')) {
+      const b = n.getBoundingClientRect(), box = { l: b.left + n.clientLeft, t: b.top + n.clientTop }; box.r = box.l + n.clientWidth; box.b = box.t + n.clientHeight;
+      clips.push({ n, box, oy: s.overflowY, ox: s.overflowX, sy: /^(auto|scroll|overlay)$/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 1, sx: /^(auto|scroll|overlay)$/.test(s.overflowX) && n.scrollWidth > n.clientWidth + 1 });
+      if (s.overflowY !== 'visible') { T = Math.max(T, box.t); B = Math.min(B, box.b); }
+      if (s.overflowX !== 'visible') { L = Math.max(L, box.l); RR = Math.min(RR, box.r); }
+    }
+    if (abs && positioned) abs = s.position === 'absolute';
+    if (s.position === 'fixed') { fixed = true; break; }
+  }
+  const inside = RR - L >= 1 && B - T >= 1;
+  const out = { name: nameOf(el), R: { l: R.left, t: R.top, r: R.right, b: R.bottom }, vw, vh, inside, fixed, pass: false };
+  if (inside) {
+    const cx = (L + RR) / 2, cy = (T + B) / 2; out.cx = cx; out.cy = cy;
+    let t = document.elementFromPoint(cx, cy);
+    while (t && t.shadowRoot) { const m = t.shadowRoot.elementFromPoint(cx, cy); if (!m || m === t) break; t = m; }
+    const itv = (n) => (n && n.closest ? n.closest('a[href],button,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=option],input,select,textarea,label') : null);
+    out.pass = !!t && (within(el, t) || (el.labels && Array.from(el.labels).some((l) => within(l, t))) || (el.control && el.control === t) || (!!itv(t) && itv(t) === itv(el)));
+    if (!out.pass) {
+      out.cover = t ? descOf(t) : '(empty spot)'; out.bar = null;
+      for (let n = t; n && n !== html; n = up(n)) { const s = cs(n); if (s.position === 'fixed' || s.position === 'sticky') { const b = n.getBoundingClientRect(); if (b.height < vh * 0.6) out.bar = { t: b.top, b: b.bottom }; break; } }
+    }
+    if (out.pass || !out.bar) return out;
+  }
+  // the way to reach — the nearest user-scrollable ancestor → otherwise the screen itself. The decision rule stands in for mobile WebKit: only what can scroll moves
+  const plan = { kind: 'none', axis: 'y', d: 0, rule: false, why: '', pts: [] };
+  let box = { l: 0, t: 0, r: vw, b: vh }, node = null;
+  const barNudge = inside && out.bar;   // what covers it is a fixed bar — push it out from behind the bar
+  const outY = (c) => c.oy !== 'visible' && (R.bottom <= c.box.t + 0.5 || R.top >= c.box.b - 0.5), outX = (c) => c.ox !== 'visible' && (R.right <= c.box.l + 0.5 || R.left >= c.box.r - 0.5);
+  if (barNudge) { plan.kind = 'vp'; plan.rule = true; node = document.scrollingElement || html; plan.axis = 'y'; plan.d = (R.top + R.bottom) / 2 - (out.bar.t < vh / 2 ? out.bar.b + (vh - out.bar.b) / 2 : out.bar.t / 2); }
+  else {
+    const c = clips.find((k) => outY(k) || outX(k));
+    if (c) {
+      const y = outY(c), dn = y ? R.top >= c.box.b - 0.5 : R.left >= c.box.r - 0.5; plan.axis = y ? 'y' : 'x';
+      const room = y ? (dn ? c.n.scrollHeight - c.n.clientHeight - c.n.scrollTop > 0.5 : c.n.scrollTop > 0.5) : (dn ? c.n.scrollWidth - c.n.clientWidth - c.n.scrollLeft > 0.5 : c.n.scrollLeft > 0.5);
+      if ((y ? c.sy : c.sx) && room) { plan.kind = 'el'; node = c.n; box = { l: Math.max(c.box.l, 0), t: Math.max(c.box.t, 0), r: Math.min(c.box.r, vw), b: Math.min(c.box.b, vh) }; plan.rule = true; plan.d = y ? (R.top + R.bottom) / 2 - (box.t + box.b) / 2 : (R.left + R.right) / 2 - (box.l + box.r) / 2; }
+      else { plan.why = (y ? c.sy : c.sx) ? 'end of scroll' : `inner area overflow ${y ? c.oy : c.ox}`; plan.d = dn ? 1 : -1; }
+    } else if (fixed) { plan.why = 'an element fixed to the screen is off the screen'; plan.d = R.top >= vh ? 1 : -1; }
+    else {
+      const root = cs(html), prop = root.overflowY !== 'visible' || root.overflowX !== 'visible' ? root : cs(document.body), which = prop === root ? 'html' : 'body';
+      const dnY = R.top >= vh - 0.5, upY = R.bottom <= 0.5, y = dnY || upY || !(R.right <= 0.5 || R.left >= vw - 0.5);
+      const se = document.scrollingElement || html, ov = y ? prop.overflowY : prop.overflowX, lock = ov === 'hidden' || ov === 'clip';
+      const room = y ? (dnY || !upY ? se.scrollHeight - vh - se.scrollTop > 0.5 : se.scrollTop > 0.5) : (R.left >= vw - 0.5 ? se.scrollWidth - vw - se.scrollLeft > 0.5 : se.scrollLeft > 0.5);
+      plan.axis = y ? 'y' : 'x'; plan.d = y ? (R.top + R.bottom) / 2 - vh / 2 : (R.left + R.right) / 2 - vw / 2;
+      if (lock) plan.why = `${which} overflow ${ov}`; else if (!(y ? se.scrollHeight > vh + 1 : se.scrollWidth > vw + 1)) plan.why = 'there is no draggable area (the content is not longer than the screen)'; else if (!room) plan.why = 'end of scroll';
+      if (!plan.why) { plan.kind = 'vp'; plan.rule = true; node = se; } else plan.kind = 'none';
+    }
+  }
+  plan.fixedBar = !!barNudge;
+  plan.raw = Math.abs(plan.d || 0);
+  const span = plan.axis === 'y' ? box.b - box.t : box.r - box.l;
+  plan.d = Math.max(-0.8 * span, Math.min(0.8 * span, plan.d || 0)); if (Math.abs(plan.d) < 1) plan.d = plan.d < 0 ? -1 : 1;
+  const fr = plan.kind === 'el' ? [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75]] : [[0.5, 0.5], [0.15, 0.35], [0.85, 0.65]];
+  const okPt = (x, y) => {
+    const h = document.elementFromPoint(x, y); if (!h || h.closest('canvas,video,iframe,[role=application]')) return false;
+    if (plan.kind === 'el') return within(node, h);
+    for (let n = h; n && n !== html; n = up(n)) { if (n === document.body) continue; const s = cs(n); if (/^(auto|scroll)$/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 1) return false; }
+    return true;
+  };
+  const cand = fr.map(([fx, fy]) => [box.l + (box.r - box.l) * fx, box.t + (box.b - box.t) * fy]);
+  plan.pts = cand.filter(([x, y]) => okPt(x, y)).slice(0, 3); if (!plan.pts.length) plan.pts = cand.slice(0, 1);
+  if (a && a.touch) {   // if touch-action at the spot the finger lands on blocks dragging in that direction, nothing moves
+    const [x, y] = plan.pts[0]; const h = document.elementFromPoint(x, y); const need = plan.axis === 'y' ? /pan-y|pan-up|pan-down|manipulation/ : /pan-x|pan-left|pan-right|manipulation/;
+    for (let n = h; n && n !== html; n = up(n)) { const ta = cs(n).touchAction; if (ta !== 'auto' && !need.test(ta)) { plan.rule = false; plan.why = plan.why || `touch-action ${ta}`; break; } if (n === node) break; }
+  }
+  if (a && a.apply && plan.rule && node) { if (plan.axis === 'y') node.scrollTop += plan.d; else node.scrollLeft += plan.d; }
+  out.plan = plan; return out;
+}
+const rectOf = (h) => h.evaluate((e) => { const r = e.getBoundingClientRect(); return [r.left, r.top]; });
+async function steady(page, h, t = 400) {   // until the position is the same twice (at most t ms) — wait for inertia · smooth scrolling after a drag to settle
+  const t0 = Date.now(); await frames(page, 2); let a = await rectOf(h).catch(() => null);
+  while (Date.now() - t0 < t) { await frames(page, 2); const b = await rectOf(h).catch(() => null); if (a && b && Math.abs(a[0] - b[0]) < 0.5 && Math.abs(a[1] - b[1]) < 0.5) return b; a = b; }
+  return a;
+}
+async function drag(page, e, x, y, dx, dy) {   // push the content by (dx, dy) from one point on the screen — the wheel or a finger drag
+  if (!e.touch) { await page.mouse.move(x, y); await page.mouse.wheel(dx, dy); return; }
+  e.cdp ||= await page.context().newCDPSession(page);
+  const vs = page.viewportSize() || { width: 390, height: 844 }, hx = dx / 2, hy = dy / 2;
+  const x0 = Math.max(4, Math.min(vs.width - 4, x + hx)), y0 = Math.max(4, Math.min(vs.height - 4, y + hy)), x1 = Math.max(4, Math.min(vs.width - 4, x - hx)), y1 = Math.max(4, Math.min(vs.height - 4, y - hy));
+  const send = (type, pts) => e.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
+  await send('touchStart', [{ x: x0, y: y0 }]);
+  for (let i = 1; i <= 8; i++) { await send('touchMove', [{ x: x0 + ((x1 - x0) * i) / 8, y: y0 + ((y1 - y0) * i) / 8 }]); await nap(12); }
+  await nap(80); await send('touchEnd', []);
+}
+async function tapAt(page, p) {
+  const e = await envOf(page);
+  if (e.touch) { try { await page.touchscreen.tap(p.x, p.y); return; } catch { /* a context without tap — use the mouse */ } }
+  await page.mouse.click(p.x, p.y);
+}
+const failText = (g, why, kind) => {
+  if (kind === 'covered') return `Covered: 「${g.name}」 has ${g.cover} at its position — a person cannot press it`;
+  const p = g.plan || { axis: 'y', d: 1, raw: 0 }, x = p.axis === 'x', dn = p.d > 0, R = g.R;
+  const gap = x ? (R.l >= g.vw - 0.5 ? R.l - g.vw : R.r <= 0.5 ? -R.r : p.raw) : (R.t >= g.vh - 0.5 ? R.t - g.vh : R.b <= 0.5 ? -R.b : p.raw);
+  return `Unreachable: 「${g.name}」 is ${Math.round(gap)}px ${x ? (dn ? 'right of' : 'left of') : (dn ? 'below' : 'above')} the screen, but ${why} — a person cannot press it`;
+};
+// Drag one element (handle) onto the screen and find a spot where it can be pressed. With hit=false it only needs to be brought on screen (the iframe itself that holds an inner frame)
+async function bring(page, h, o, hit) {
+  const e = await envOf(page), T = o.timeout ?? 8000, t0 = Date.now(), asRule = (e.touch && e.engine === 'webkit') || !!o.rule;
+  let stuck = 0, bars = 0, moved = false, steps = 0, coverT = 0, g = null;
+  while (Date.now() - t0 < T) {
+    const box = await h.boundingBox(); if (!box) { await nap(80); continue; }
+    g = await h.evaluate(inFrameProbe, { touch: e.touch });
+    const off = { x: box.x - g.R.l, y: box.y - g.R.t };
+    if (g.inside && (g.pass || !hit)) return { ok: true, point: { x: g.cx + off.x, y: g.cy + off.y }, name: g.name, g };
+    if (g.inside && !g.bar) {   // covered — wait a moment (animation · loading veil), and if it stays, a person cannot press it either
+      coverT = coverT || Date.now(); if (Date.now() - coverT > Math.min(T, 3000)) return { ok: false, kind: 'covered', name: g.name, why: failText(g, '', 'covered'), g };
+      await frames(page, 3); continue;
+    }
+    if (g.inside && g.bar && ++bars > 3) return { ok: false, kind: 'covered', name: g.name, why: failText(g, '', 'covered'), g };
+    const p = g.plan;
+    if (++steps > 30) break;
+    const before = await rectOf(h).catch(() => null);
+    if (asRule) { if (p.rule) await h.evaluate(inFrameProbe, { touch: e.touch, apply: true }); }
+    else { const [px, py] = p.pts[Math.min(stuck, p.pts.length - 1)]; await drag(page, e, px + off.x, py + off.y, p.axis === 'x' ? p.d : 0, p.axis === 'y' ? p.d : 0); }
+    const after = await steady(page, h);
+    if (before && after && Math.abs(after[0] - before[0]) + Math.abs(after[1] - before[1]) > 0.5) { moved = true; stuck = 0; } else if (++stuck >= 2) break;
+  }
+  if (!g) return { ok: false, kind: 'hidden', name: '', why: 'Not visible — it did not appear on screen in time' };
+  if (g.inside) return { ok: false, kind: 'covered', name: g.name, why: failText(g, '', 'covered'), g };   // on screen but covered to the end (under a fixed bar at the end)
+  const p = g.plan, why = !p ? 'it does not come onto the screen' : p.kind === 'none' || !moved ? `the screen does not move ${asRule ? 'by the scroll rule' : 'even when dragged with the wheel · a finger'}${p.why ? ` (scroll locked: ${p.why})` : ''}` : 'it does not come onto the screen even when dragged to the end';
+  return { ok: false, kind: 'unreachable', name: g.name, y: g.R.t, evident: !moved && !g.fixed, why: failText(g, why, 'unreachable'), g };
+}
+// Does a person reach one element on the screen — {ok:true, point} or {ok:false, kind:'unreachable'|'covered'|'hidden', why}. Inside an iframe, the outer frame is brought on screen first
+export async function reach(page, target, o = {}) {
+  const T = o.timeout ?? 8000;
+  try { if (target.waitFor) await target.waitFor({ state: 'visible', timeout: T }); } catch { return { ok: false, kind: 'hidden', name: '', why: `Not visible: ${String(target).slice(0, 80)} — it did not appear on screen within ${Math.round(T / 1000)} seconds` }; }
+  const hs = []; let r = null;
+  try {
+    let h = target.elementHandle ? await target.elementHandle({ timeout: T }) : target; hs.push(h);
+    for (let f = await h.ownerFrame(); f && f.parentFrame(); f = f.parentFrame()) { const fe = await f.frameElement(); hs.unshift(fe); }
+    for (let i = 0; i < hs.length; i++) { r = await bring(page, hs[i], o, i === hs.length - 1); if (!r.ok) break; }
+  } catch (e) { r = { ok: false, kind: 'hidden', name: '', why: `Not visible: ${String(e.message).split('\n')[0]}` }; }
+  finally { for (const x of hs) await x.dispose?.().catch(() => {}); }
+  delete r.g; return r;
+}
+const handErr = (r) => Object.assign(new Error(r.why), { hand: r });
+export async function press(page, target, o = {}) {   // a person presses — find a reachable spot and press that point. Returns the point pressed
+  const r = await reach(page, target, o); if (!r.ok) throw handErr(r);
+  await tapAt(page, r.point); return r.point;
+}
+export const pressAt = (page, point) => tapAt(page, point);   // press an already known point again (pressing twice)
+const SELALL = process.platform === 'darwin' ? 'Meta+a' : 'Control+a';
+const kindOf = (e) => { const t = e.tagName === 'INPUT' ? e.type : ''; return e.tagName === 'SELECT' ? 'select' : t === 'range' || e.getAttribute('role') === 'slider' ? 'range' : /^(date|time|datetime-local|month|week|color)$/.test(t) ? 'native' : t === 'file' ? 'file' : /^(checkbox|radio)$/.test(t) ? 'check' : 'text'; };
+async function rangeTo(page, target, v, o) {   // slider — with a keyboard, press to focus then Home → arrow keys; on a touch-only screen, press the matching spot on the track to approach the value
+  const rd = () => target.evaluate((e) => ({ v: Number(e.value ?? e.getAttribute('aria-valuenow')), min: Number(e.min ?? e.getAttribute('aria-valuemin') ?? 0), max: Number(e.max ?? e.getAttribute('aria-valuemax') ?? 100), step: Number(e.step) || 1 }));
+  const want = Number(v); let now = await press(page, target, o), k = await rd();
+  if ((await envOf(page)).touch) {
+    const bx = await target.boundingBox(), span = Math.max(1, k.max - k.min), inset = 8, usable = Math.max(1, bx.width - 2 * inset);
+    let x = bx.x + inset + ((want - k.min) / span) * usable;
+    for (let i = 0; i < 6; i++) { await pressAt(page, { x, y: now.y }); k = await rd(); if (k.v === want) return; x += ((want - k.v) / span) * usable; }
+  } else {
+    await page.keyboard.press('Home'); k = await rd();
+    for (let i = 0, n = Math.max(0, Math.min(2000, Math.round((want - k.min) / k.step))); i < n; i++) await page.keyboard.press('ArrowRight');
+  }
+  now = (await rd()).v; if (now !== want) throw new Error(`Could not set the slider to ${v} (now ${now})`);
+}
+export async function type(page, target, value, o = {}) {   // a person clicks the field and types — select all + clear + type (with append:true, continue without clearing)
+  const k = await target.evaluate(kindOf, null, { timeout: o.timeout ?? 8000 }).catch(() => 'text'), v = String(value ?? '');
+  if (k === 'range') return rangeTo(page, target, v, o);
+  if (k === 'native' || k === 'select' || k === 'file') { await reach(page, target, o).then((r) => { if (!r.ok) throw handErr(r); }); return k === 'select' ? target.selectOption(v) : target.fill(v); }   // pickers the browser draws outside — check reachability, then only the value
+  await press(page, target, o);
+  if (!o.append) { await page.keyboard.press(SELALL); await page.keyboard.press('Backspace'); }
+  if (v) { if (o.paste) await page.keyboard.insertText(v); else await page.keyboard.type(v, { delay: o.delay ?? 10 }); }
+}
+export const paste = (page, target, text, o = {}) => type(page, target, text, { ...o, paste: true });   // paste — a person pastes long text (the 300-character probe) too
+export async function pick(page, target, value, o = {}) {   // native select — check reachability, then choose
+  const r = await reach(page, target, o); if (!r.ok) throw handErr(r); return target.selectOption(String(value ?? ''));
+}
+export async function tick(page, target, want = true, o = {}) {   // checkbox · radio — if the state differs, a person presses once
+  if ((await target.isChecked({ timeout: o.timeout ?? 8000 })) === want) return;
+  await press(page, target, o);
+  if ((await target.isChecked()) !== want) throw new Error('Pressed it but the checked state did not change');
+}
+export async function upload(page, target, files, o = {}) {   // a file input (if visible, reachability is checked first) or an action that opens a file chooser when pressed
+  const isFile = await target.evaluate((e) => e.tagName === 'INPUT' && e.type === 'file', null, { timeout: o.timeout ?? 8000 }).catch(() => false);
+  if (isFile) { if (await target.isVisible().catch(() => false)) { const r = await reach(page, target, o); if (!r.ok) throw handErr(r); } return target.setInputFiles(files); }
+  const [fc] = await Promise.all([page.waitForEvent('filechooser', { timeout: o.timeout ?? 8000 }), press(page, target, o)]); return fc.setFiles(files);
+}
+// drag to the end (dir:-1 drags back up) — if a person cannot, it stays put. Used to measure "what shows only at the end", such as being covered by a fixed bar
+export async function scrollEnd(page, o = {}) {
+  const e = await envOf(page), dir = o.dir === -1 ? -1 : 1, rule = (e.touch && e.engine === 'webkit') || !!o.rule; let total = 0, stuck = 0;
+  for (let i = 0; i < 30 && stuck < 2; i++) {
+    const s = await page.evaluate(() => { const se = document.scrollingElement || document.documentElement; const r = getComputedStyle(document.documentElement), p = r.overflowY !== 'visible' ? r : getComputedStyle(document.body); return { y: se.scrollTop, max: se.scrollHeight - innerHeight, lock: p.overflowY === 'hidden' || p.overflowY === 'clip', vw: innerWidth, vh: innerHeight }; });
+    if (s.lock || (dir > 0 ? s.y >= s.max - 1 : s.y <= 1)) break;
+    const d = dir * Math.min(0.8 * s.vh, dir > 0 ? s.max - s.y : s.y);
+    if (rule) await page.evaluate((dd) => { (document.scrollingElement || document.documentElement).scrollTop += dd; }, d); else await drag(page, e, s.vw / 2, s.vh / 2, 0, d);
+    await frames(page, 2); const y1 = await page.evaluate(() => (document.scrollingElement || document.documentElement).scrollTop);
+    if (Math.abs(y1 - s.y) < 0.5) stuck++; else { stuck = 0; total += y1 - s.y; }
+  }
+  return total;
+}
+// Controls beyond the fold — and whether a person reaches them. With a modal open, only inside it; horizontally off-screen (carousel) · parked fixed overlays · invisible ones are left out. Only the farthest one per scroll area is actually dragged to
+function inPageReachCands() {
+  const vis = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width >= 4 && r.height >= 4 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.01 && s.pointerEvents !== 'none' && (s.clip === 'auto' || s.clip === '') && !e.closest('[aria-hidden="true"],[inert],[hidden]'); };
+  const modal = Array.from(document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')).find(vis);
+  const SEL = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=switch],[role=checkbox],[role=radio]';
+  const vw = innerWidth, vh = innerHeight, groups = new Map(), scs = new Map();
+  const scroller = (e) => { for (let n = e.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) if (/^(auto|scroll)$/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight + 1) return n; return null; };
+  for (const e of (modal || document).querySelectorAll(SEL)) {
+    if (!vis(e) || e.disabled || e.getAttribute('aria-disabled') === 'true') continue;
+    const r = e.getBoundingClientRect(), cx = (r.left + r.right) / 2, below = r.top >= vh - 1, above = r.bottom <= 1;
+    if (!(below || above) || cx < 0 || cx > vw) continue;
+    if (r.bottom + scrollY <= 0 || r.right + scrollX <= 0) continue;   // outside the front of the document (an off-screen device such as a skip link)
+    let parked = false, clipped = false, ab = getComputedStyle(e).position === 'absolute';
+    for (let n = e; n && n !== document.documentElement; n = n.parentElement) {
+      const s = getComputedStyle(n); if (s.position === 'fixed') { parked = true; break; }
+      if (n !== e && n !== document.body && (s.overflowY === 'hidden' || s.overflowY === 'clip') && !/^(inline|contents)$/.test(s.display) && !(ab && s.position === 'static')) { const b = n.getBoundingClientRect(); if (r.top >= b.bottom - 0.5 || r.bottom <= b.top + 0.5) { clipped = true; break; } }
+      if (ab && s.position !== 'static') ab = s.position === 'absolute';
+    }
+    if (parked || clipped) continue;
+    const sc = scroller(e); let k = scs.get(sc); if (k === undefined) { k = scs.size; scs.set(sc, k); }
+    const key = k + (below ? 'v' : '^'), far = below ? r.top : -r.bottom, cur = groups.get(key);
+    if (!cur || far > cur.far) groups.set(key, { e, far });
+  }
+  return Array.from(groups.values()).slice(0, 6).map((g, i) => { g.e.setAttribute('data-hands-reach', String(i)); return { i, name: String(g.e.getAttribute('aria-label') || g.e.innerText || g.e.value || g.e.getAttribute('title') || g.e.id || g.e.tagName.toLowerCase()).trim().replace(/\s+/g, ' ').slice(0, 30) }; });
+}
+export async function screenReach(page, o = {}) {
+  const cands = await page.evaluate(inPageReachCands), out = [];
+  try { for (const c of cands) { const r = await reach(page, page.locator(`[data-hands-reach="${c.i}"]`).first(), { timeout: o.timeout ?? 2500 }); if (!r.ok && r.kind === 'unreachable') out.push({ name: r.name || c.name, kind: r.kind, evident: !!r.evident, y: r.y, why: r.why }); } }
+  finally { await page.evaluate(() => document.querySelectorAll('[data-hands-reach]').forEach((e) => e.removeAttribute('data-hands-reach'))).catch(() => {}); }
+  return out;
+}
+// Look at two heights — the current one, then a lower screen (mobile 667 · desktop 600). If it is unreachable only at the lower height, the height is fixed to the design dimensions. The height is restored afterwards
+export async function reachSweep(page, o = {}) {
+  const vs = page.viewportSize(); if (!vs) return [];
+  const low = o.low || (vs.width < 600 ? 667 : 600), base = await screenReach(page); let lo = [];
+  if (low < vs.height) { await page.setViewportSize({ width: vs.width, height: low }); await frames(page, 3); try { lo = await screenReach(page); } finally { await page.setViewportSize(vs); await frames(page, 3); } }
+  const seen = new Set(base.map((b) => b.name));
+  return [...base.map((b) => ({ ...b, height: vs.height })), ...lo.filter((l) => !seen.has(l.name)).map((l) => ({ ...l, height: low, onlyLow: true, why: `At screen height ${low} it is unreachable (visible at ${vs.height}): 「${l.name}」 y ${Math.round(l.y)} — the height is fixed to the design dimensions` }))];
+}
+// ═══ hands end ═══════════════════════════════════════════════════════
+
 // ── Step runner ──────────────────────────────────────────────────────
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = nap;
 const loc = (page, t) => page.locator(t).first();
 
 async function settle(page, ms = 3000) {   // until the screen settles — the loading marker is gone and the body is the same twice in a row
@@ -107,17 +366,16 @@ export async function runSteps(page, steps, o = {}) {
     if (s.screen !== undefined || s.mistake !== undefined) continue;
     try {
       if (s.go !== undefined) await page.goto(new URL(s.go, base || page.url()).href, { waitUntil: 'load', timeout });
-      else if (s.click !== undefined) await loc(page, s.click).click({ timeout });
-      else if (s.fill !== undefined) await loc(page, s.fill).fill(String(s.value ?? ''), { timeout });
-      else if (s.type !== undefined) { const l = loc(page, s.type); await l.click({ timeout }); await page.keyboard.type(String(s.value ?? ''), { delay: 20 }); }
+      else if (s.click !== undefined) await press(page, loc(page, s.click), { timeout });
+      else if (s.fill !== undefined) await type(page, loc(page, s.fill), s.value, { timeout });   // fill = a person clicks the field and types (hands)
+      else if (s.type !== undefined) await type(page, loc(page, s.type), s.value, { timeout, append: true, delay: 20 });
       else if (s.press !== undefined) await page.keyboard.press(s.press);
-      else if (s.select !== undefined) await loc(page, s.select).selectOption(String(s.value ?? ''), { timeout });
-      else if (s.check !== undefined) await loc(page, s.check).check({ timeout });
+      else if (s.select !== undefined) await pick(page, loc(page, s.select), s.value, { timeout });
+      else if (s.check !== undefined) await tick(page, loc(page, s.check), true, { timeout });
       else if (s.upload !== undefined) {   // upload a file · photo — straight into a file input, otherwise into the file chooser that opens on click. Paths are relative to the flow file
-        const files = [].concat(s.files || []).map((f) => path.resolve(o.dir || process.cwd(), String(f))); const l = loc(page, s.upload);
+        const files = [].concat(s.files || []).map((f) => path.resolve(o.dir || process.cwd(), String(f)));
         if (!files.length) throw new Error('configuration error: upload needs files (paths of the files to upload)');
-        if (await l.evaluate((e) => e.tagName === 'INPUT' && e.type === 'file', null, { timeout }).catch(() => false)) await l.setInputFiles(files, { timeout });
-        else { const [fc] = await Promise.all([page.waitForEvent('filechooser', { timeout }), l.click({ timeout })]); await fc.setFiles(files); }
+        await upload(page, loc(page, s.upload), files, { timeout });
       }
       else if (s.geo !== undefined) await page.context().setGeolocation({ accuracy: 10, ...s.geo });   // move the location — on top of the permission the flow's env.geolocation turned on
       else if (s.wait !== undefined) await loc(page, s.wait).waitFor({ state: 'visible', timeout });
@@ -160,7 +418,7 @@ const MISTAKES = {
     if (!ctx.prev) return { ok: false, why: 'configuration error: the first screen has no back mistake path (there is no previous screen)' };
     if (m.via === 'button') {
       const b = before.back[0]; if (!b) return { ok: false, why: 'there is no back · close control on the screen, so it cannot be pressed' };
-      await page.getByText(b, { exact: false }).first().click({ timeout: 4000 }).catch(() => page.getByLabel(b).first().click({ timeout: 2000 }));
+      await press(page, page.getByText(b, { exact: false }).first(), { timeout: 4000 }).catch(() => press(page, page.getByLabel(b).first(), { timeout: 2000 }));
     } else await page.goBack({ waitUntil: 'load', timeout: 6000 }).catch(() => {});
     const after = await settle(page, 2500);
     if (!after || after.url === before.url) return { ok: false, why: `the screen stays the same after pressing back (${before.url})` };
@@ -198,10 +456,11 @@ const MISTAKES = {
   // offline: pressing must not get no response at all (it must announce the failure or show waiting)
   async offline(ctx, m) {
     const { page, context } = ctx; if (!m.trigger) return { ok: false, why: 'configuration error: offline needs a trigger (what to press)' };
-    const k0 = await bodyKey(page);
+    const k0 = await bodyKey(page); let pressFail = '';
     await context.setOffline(true);
     try {
-      await loc(page, m.trigger).click({ timeout: 4000 }).catch(() => {});
+      await press(page, loc(page, m.trigger), { timeout: 4000 }).catch((e) => { if (e.hand && e.hand.kind !== 'hidden') pressFail = e.message; });
+      if (pressFail) return { ok: false, why: `could not reach the control in the offline test — ${pressFail}` };
       await sleep(m.waitMs || 1200);
       const k1 = await bodyKey(page); const fb = await anyFeedback(page, null);
       const st = await page.evaluate(inPageSrc).catch(() => null);
@@ -218,8 +477,8 @@ const MISTAKES = {
     page.on('request', on);
     try {
       const l = loc(page, m.target); const u0 = page.url();
-      await l.click({ timeout: 4000 }); await sleep(60);
-      if (page.url() === u0 && await l.isVisible().catch(() => false) && await l.isEnabled().catch(() => false)) await l.click({ timeout: 800 }).catch(() => {});
+      const pt = await press(page, l, { timeout: 4000 }); await sleep(60);
+      if (page.url() === u0 && await l.isVisible().catch(() => false) && await l.isEnabled().catch(() => false)) await pressAt(page, pt).catch(() => {});   // the same point once more
       await sleep(m.waitMs || 800);
     } finally { page.off('request', on); }
     const dup = [...sent].filter(([, n]) => n >= 2);
@@ -240,13 +499,13 @@ const MISTAKES = {
     }
     if (!m.target) return { ok: false, why: 'configuration error: wrong needs a target (the input) or steps (the wrong action)' };
     const u0 = page.url(); const t = loc(page, m.target);
-    await t.fill(String(m.value ?? ''), { timeout: 4000 });
+    await type(page, t, m.value, { timeout: 4000 });
     if (m.submit) {
       const sb = loc(page, m.submit);
       if (await sb.isDisabled().catch(() => false)) {
         const st = await page.evaluate(inPageSrc); const fb = await anyFeedback(page, m.target);
         if (st.controls.disabledWithReason === 0 && !fb.alerts.length && !fb.describedby) return { ok: false, why: 'submit is disabled on a wrong value but no reason is visible' };
-      } else await sb.click({ timeout: 4000 }).catch(() => {});
+      } else await press(page, sb, { timeout: 4000 }).catch(() => {});
     } else await t.blur().catch(() => {});
     await sleep(m.waitMs || 700);
     if (!m.advances && page.url() !== u0) return { ok: false, why: `the screen advanced on a wrong value (${page.url()})` };
@@ -269,7 +528,7 @@ const MISTAKES = {
     const val = String(m.value ?? ''); const n = Math.max(1, Number(m.times || 1)); const cells = page.locator(m.target); const cnt = await cells.count();
     const filledOf = async () => (await cells.evaluateAll((els) => els.map((e) => e.value))).filter((v) => v !== '').length;
     if (cnt > 1) {
-      await cells.first().click({ timeout: 4000 }); await page.keyboard.type(val, { delay: 40 });
+      await press(page, cells.first(), { timeout: 4000 }); await page.keyboard.type(val, { delay: 40 });
       const f0 = await filledOf(); if (f0 !== val.length) return { ok: false, why: `${val.length} characters were typed into the code cells but only ${f0} cells were filled` };
       for (let i = 0; i < n; i++) await page.keyboard.press('Backspace');
       const f1 = await filledOf(); if (f1 !== val.length - n) return { ok: false, why: `after ${n} Backspace presses there should be ${val.length - n} cells but there are ${f1} — the code cannot be corrected` };
@@ -277,7 +536,7 @@ const MISTAKES = {
       const f2 = await filledOf(); if (f2 !== val.length) return { ok: false, why: `after erasing and typing again there are ${f2} cells (there should be ${val.length})` };
       return { ok: true };
     }
-    const t = cells.first(); await t.fill(''); await t.click({ timeout: 4000 }); await page.keyboard.type(val, { delay: 20 });
+    const t = cells.first(); await type(page, t, '', { timeout: 4000 }); await page.keyboard.type(val, { delay: 20 });
     const v0 = await t.inputValue(); if (v0 !== val && !m.formatted) return { ok: false, why: `${val.length} characters were typed but the value is "${v0}" (the input is cut or changed — if it has a format, formatted:true)` };
     for (let i = 0; i < n; i++) await page.keyboard.press('Backspace');
     const v1 = await t.inputValue(); if (v1.length >= v0.length) return { ok: false, why: `the value does not shrink on Backspace ("${v0}" → "${v1}") — it cannot be corrected` };
@@ -288,7 +547,7 @@ const MISTAKES = {
   // leave and return: after typing, leaving and coming back gives the same screen and (if declared) the input remains
   async leave(ctx, m) {
     const { page } = ctx; const before = await page.evaluate(inPageSrc);
-    if (m.target) await loc(page, m.target).fill(String(m.value ?? 'x'), { timeout: 4000 });
+    if (m.target) await type(page, loc(page, m.target), m.value ?? 'x', { timeout: 4000 });
     const filled = await page.evaluate(inPageSrc);
     if (m.to) await page.goto(new URL(m.to, before.url).href, { waitUntil: 'load', timeout: 8000 }); else await page.goBack({ waitUntil: 'load', timeout: 6000 }).catch(() => {});
     await settle(page, 1500);
@@ -302,7 +561,7 @@ const MISTAKES = {
   // permission denied: calling the function without permission gives a notice and another way remains (the context was opened with no permission given)
   async deny(ctx, m) {
     const { page } = ctx; if (!m.trigger) return { ok: false, why: 'configuration error: deny needs a trigger (the control that calls the function)' };
-    await loc(page, m.trigger).click({ timeout: 4000 }).catch(() => {});
+    await press(page, loc(page, m.trigger), { timeout: 4000 }).catch(() => {});
     await sleep(m.waitMs || 1500);
     const st = await page.evaluate(inPageSrc); const fb = await anyFeedback(page, null);
     const said = m.expect ? await page.getByText(m.expect, { exact: false }).first().isVisible().catch(() => false)
@@ -360,7 +619,10 @@ async function runFlow(browser, flow, o, deviceOpts, fakeBrowser) {
         const dead = st.controls ? classifyDeadEnd(st, { root }) : { type: 'no-state', why: 'could not read the screen state' };
         const shot = path.join(shotDir, `${String(out.screens.length + 1).padStart(2, '0')}-${String(s.screen).replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40)}.png`);
         await page.screenshot({ path: shot }).catch(() => {});
-        const rec = { id: s.screen, step: i, url: st.url, root, shot, dead: dead && !s.deadEndOk ? dead : null, waived: dead && s.deadEndOk ? { type: dead.type, reason: String(s.deadEndOk) } : null, sweep: s.sweep !== false, controls: st.controls, back: st.back };
+        // does the hand reach it — at the current height and a lower one (mobile 667 · desktop 600). A control a person clearly cannot reach is the fourth dead-end type, unreachable (deadEndOk does not waive it)
+        let reachDead = null, reachWarn = 0;
+        if (st.controls) { try { const items = await reachSweep(page); const ev = items.filter((x) => x.evident); reachWarn = items.length - ev.length; if (ev.length) reachDead = { type: 'unreachable', why: ev.slice(0, 3).map((x) => x.why).join(' / ') }; } catch { /* undecidable — not counted as a dead-end screen */ } }
+        const rec = { id: s.screen, step: i, url: st.url, root, shot, dead: reachDead || (dead && !s.deadEndOk ? dead : null), reachWarn, waived: dead && s.deadEndOk ? { type: dead.type, reason: String(s.deadEndOk) } : null, sweep: s.sweep !== false, controls: st.controls, back: st.back };
         out.screens.push(rec); cx.prev = prevScreen; prevScreen = rec;
         continue;
       }

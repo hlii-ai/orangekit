@@ -5,7 +5,7 @@
 
 **Absolute standard** — What the given planning and technical documents (and the PRD/plan derived from them) decided — features, screens, stack, platform, structure — is this project's absolute standard.
 Do not change, drop or substitute it for any reason (environment, time, convenience, parallelism). If there is a reason to change it, ask a human (`[question]`); if there is no answer, build what was decided.
-Decide yourself only what the documents leave open — and stay consistent with them.
+Decide yourself only what the documents leave open — and stay consistent with them. Among those, the **basics that are true of any service** (a long screen is dragged all the way to the end · it fits the real screen size · what is pressed responds, and the like) are provided **without asking**, even when the documents do not state them and no rule lists them. One question decides: "is it true even if I do not know what service this product is?" If so it is a basic; if you can only say it is needed by knowing the service, it is a feature — build features · screens · policies only as the documents have them.
 
 **Verification** — once you edit source, running the build/tests until they pass is part of the same single action. "I wrote it" is not "it works".
 

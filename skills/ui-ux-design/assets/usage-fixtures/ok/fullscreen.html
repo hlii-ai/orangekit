@@ -1,0 +1,4 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Full screen</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;font:16px sans-serif}#cam{position:fixed;inset:0;background:#222;color:#fff}#shot{position:fixed;left:50%;bottom:24px;width:120px;height:56px;margin-left:-60px;font-size:16px}</style>
+<div id="cam">Camera view</div><button id="shot" type="button">Capture</button><p id="r"></p>
+<script>document.getElementById('shot').addEventListener('click',()=>{document.getElementById('cam').textContent='Captured'})</script>

@@ -1,0 +1,4 @@
+{"flows":[
+ {"id":"F-reach-locked","name":"A screen with locked scroll — the button below cannot be reached","steps":[{"go":"bad/locked.html"},{"screen":"Locked","root":true,"deadEndOk":"Waiver attempt — unreachable is not waived"},{"click":"#go"}]},
+ {"id":"F-reach-fixed","name":"A height fixed to the design dimensions — unreachable only on a lower screen","steps":[{"go":"bad/fixed874.html"},{"screen":"Fixed height","root":true}]},
+ {"id":"F-reach-covered","name":"A transparent overlay covers the button","steps":[{"go":"bad/covered.html"},{"screen":"Covered","root":true},{"click":"#go"}]}]}

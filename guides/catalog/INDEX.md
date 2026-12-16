@@ -8,7 +8,7 @@ This catalog is the basis **when writing the PRD** (read only the items the prod
 ## Principles — three
 
 1. **The input wins.** If the planning document or the design says something different from an item, do what the input says (at the same quality). The catalog fills in only the details the input does not state — the basis is `assumption (default quality bar: <id>)`.
-2. **Specify only elements that exist.** The catalog is "how does this element behave", not "does this feature exist". Do not attach an item to an element the product does not have — each item's "What it does not do" is that line.
+2. **Specify only elements that exist.** The catalog is "how does this element behave", not "does this feature exist". Do not attach an item to an element the product does not have — each item's "What it does not do" is that line. This list is an example, not a limit — basics that are "true whatever the service is" are provided the same way even when not listed, and recorded as `assumption (default quality bar: screen)`. A new screen · menu · data · policy is not a basic but a feature (do not build it).
 3. **Build one.** If two or more screens use the same item, every screen uses one component (same look · position · behavior). Do not imitate a native capability (camera · location · permission) with an arbitrary screen.
 
 ## When the input collides, `[question]`
@@ -35,6 +35,16 @@ This catalog is the basis **when writing the PRD** (read only the items the prod
 - A disabled button shows its reason or explains it when pressed
 - Mobile input text 16px or larger (prevents iOS zoom) · the label is tied to the input · touch target 44px or larger
 - The display language is the single PRD `display language`, and copy comes from one dictionary
+
+## Screen common (every screen)
+
+- **Reachable** — when the content is longer than the screen, a person gets to the end with the wheel or a finger drag. Do not lock the scroll of the document · root area (lock it only when a draggable area of its own exists inside, as while a modal is open). Every action on the screen is either visible or reachable by dragging
+- **Fit the real screen** — a design frame's dimensions are the size of the picture, not the size of the device. Do not fix height · width to those numbers: what sticks to the top · bottom sticks to the screen edge and the middle grows or scrolls. On a shorter screen the primary button is still reachable and text and images do not overlap
+- **The keyboard does not cover** — with the keyboard up, the field being typed in and that field's submit button are still reachable
+- **Nothing is covered** — a fixed bar · safe area · floating button does not cover content or actions (end padding = bar height + safe-area)
+- **Nothing overflows** — long text · large type · a narrow screen wraps or shrinks the line. Nothing scrolls sideways or is clipped out of sight
+- The way out is `back-header` · `close`, and waiting · empty · error is `states` — every screen needs them (the item files are the source of truth)
+- If the design **explicitly** says otherwise, follow the input (principle 1). A design having drawn only one size is not explicit
 
 ## Items (18)
 

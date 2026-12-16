@@ -74,6 +74,9 @@
 #            **Nothing is sent to a real server** — during this sweep change requests are intercepted and only the response is imitated, and a document navigation is blocked with a 204. Disabled buttons · forms that cannot pass validation are skipped (required fields are filled with a value per type). The screen changes, so this is the very last step of the sweep
 #         I11 WARN — **on a mobile viewport (width < 600) only**: for a control (button · link · input · tab) stuck to the very bottom of the screen (within 16px) by position fixed/sticky, there is no env(safe-area-inset-bottom) (or constant()) in the element · an ancestor · a descendant → "no safe-area padding on the bottom fixed element".
 #            The iOS home indicator · Safari's floating bottom toolbar cover it, so pressing looks unresponsive (fine in emulation). The declaration is searched for in inline style · readable stylesheets (including inside @media), and a cross-origin stylesheet cannot be read, so that is written in the reason. Skipped on desktop
+#         I12 defect (exit 1 — only what is confirmed not to move the screen when dragged · anything else is a WARN) — **unreachable controls**: can a person reach a control beyond the fold (below · above)? At the current height (mobile 844) and a lower one (mobile 667 · otherwise 600) it is actually dragged with the wheel · a finger drag
+#            → "Unreachable: 「Continue」 is N px below the screen, but … the screen does not move (scroll locked: body overflow hidden)" · if only at the lower height, "the height is fixed to the design dimensions".
+#            **Every action of this tool (press · type · scroll) is done only the way a person can** (the "hands" of usage-test.browser.mjs) — an input that cannot be reached by pressing is a defect, not "unmeasured". Mobile WebKit has no wheel, so it uses the same decision rule, and the self-test proves its equivalence with a real drag
 #         I10 WARN — across several screens (--also-url), the structure of inputs with the same label (normalized) · the same autocomplete/type (no prefix · country select + input · fixed prefix + input · maxlength · inputmode) differs per screen → "the structure of same-name inputs differs between screens". Skipped if there is only one screen
 #            (I3: if a single input is selected as a whole it passes · if the screen moves while filling, it is left as undecidable level=undecidable and I3 for that screen stops)
 #       The quality measurements (contrast · touch target · body size · cursor · motion) are **WARN and do not raise the exit code** —
@@ -365,8 +368,8 @@ report() {   # $1 JSON
   [ -n "$ist" ] && warn "the control measurement ran only partly — the rest is unmeasured, not a pass" "$ist"
 
   if [ "$SWEEP" -eq 1 ] && [ "$(printf '%s' "$j" | jq -r '.interaction.sweep // "null"')" != "null" ]; then
-    sec "Interaction sweep (checked by value — I1·I4·I6·I9 defects · I2·I3·I5·I7·I8·I10·I11 WARN)"
-    local s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 su
+    sec "Interaction sweep (checked by value — I1·I4·I6·I9·I12 defects · I2·I3·I5·I7·I8·I10·I11 WARN)"
+    local s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s12w su
     s1=$(num "$(printf '%s' "$j" | jq -r '[.interaction.sweep[]|select(.id=="I1" and .level=="defect")]|length')")
     s2=$(num "$(printf '%s' "$j" | jq -r '[.interaction.sweep[]|select(.id=="I2")]|length')")
     s3=$(num "$(printf '%s' "$j" | jq -r '[.interaction.sweep[]|select(.id=="I3" and .level=="warn")]|length')")
@@ -378,6 +381,8 @@ report() {   # $1 JSON
     s9=$(num "$(printf '%s' "$j" | jq -r '[.interaction.sweep[]|select(.id=="I9" and .level=="defect")]|length')")
     s10=$(num "$(printf '%s' "$j" | jq -r '[.interaction.sweep[]|select(.id=="I10" and .level=="warn")]|length')")
     s11=$(num "$(printf '%s' "$j" | jq -r '[.interaction.sweep[]|select(.id=="I11" and .level=="warn")]|length')")
+    s12=$(num "$(printf '%s' "$j" | jq -r '[.interaction.sweep[]|select(.id=="I12" and .level=="defect")]|length')")
+    s12w=$(num "$(printf '%s' "$j" | jq -r '[.interaction.sweep[]|select(.id=="I12" and .level=="warn")]|length')")
     su=$(num "$(printf '%s' "$j" | jq -r '[.interaction.sweep[]|select(.level=="undecidable")]|length')")
     if [ "$s1" -gt 0 ]; then bad "no length limit and no immediate alert: ${s1} — it accepts 300 characters as is and does not announce a wrong input (maxlength · immediate error text · aria-invalid)" \
       "$(printf '%s' "$j" | jq -r '.interaction.sweep[]|select(.id=="I1" and .level=="defect")|"[\(.viewport)] 「\(.name)」"')"
@@ -385,6 +390,8 @@ report() {   # $1 JSON
     [ "$s4" -gt 0 ] && bad "input text under 16px: ${s4} — iOS zooms the screen in when typing and does not zoom back out (input font-size 16px or more)" "$(printf '%s' "$j" | jq -r '.interaction.sweep[]|select(.id=="I4")|"[\(.viewport)] 「\(.name)」 \(.why)"')"
     [ "$s6" -gt 0 ] && bad "a recording or picture used where the device function belongs: ${s6} — if the camera was opened, a real stream must show in that place" "$(printf '%s' "$j" | jq -r '.interaction.sweep[]|select(.id=="I6")|"[\(.viewport)] \(.name)  \(.why)"')"
     [ "$s9" -gt 0 ] && bad "duplicate submit: ${s9} — pressing the submit button twice quickly sends the same change request twice (lock the button at once or prevent duplicate requests)" "$(printf '%s' "$j" | jq -r '.interaction.sweep[]|select(.id=="I9" and .level=="defect")|"[\(.viewport)] 「\(.name)」  \(.why)"')"
+    [ "$s12" -gt 0 ] && bad "unreachable controls: ${s12} — a person cannot reach them even by dragging with the wheel · a finger (do not lock the scroll · do not fix the height to the design dimensions · what sticks to the top · bottom sticks to the screen edge)" "$(printf '%s' "$j" | jq -r '.interaction.sweep[]|select(.id=="I12" and .level=="defect")|"[\(.viewport)] \(.why)"')"
+    [ "$s12w" -gt 0 ] && warn "controls that are never reached even by dragging: ${s12w}" "$(printf '%s' "$j" | jq -r '.interaction.sweep[]|select(.id=="I12" and .level=="warn")|"[\(.viewport)] \(.why)"')"
     [ "$s2" -gt 0 ] && warn "disabled with no visible reason: ${s2} — say next to it, in words, why it cannot be pressed" "$(printf '%s' "$j" | jq -r '.interaction.sweep[]|select(.id=="I2")|"「\(.name)」"')"
     [ "$s3" -gt 0 ] && warn "a filled code cell cannot be entered again after pressing it: ${s3}" "$(printf '%s' "$j" | jq -r '.interaction.sweep[]|select(.id=="I3" and .level=="warn")|"「\(.name)」"')"
     [ "$s7" -gt 0 ] && warn "sub-screens with no visible way back: ${s7} — a back button in the header (a web app · webview has no browser back), and on iOS an edge swipe too" "$(printf '%s' "$j" | jq -r '.interaction.sweep[]|select(.id=="I7" and .level=="warn")|"「\(.name)」"')"
@@ -655,6 +662,17 @@ run_self_test() {
   [ "$sw" = 0 ] && ok "sweep-dup-clean.html → a submit with an immediate lock · an in-progress flag · disabled from the start gives no I9" || bad "sweep-dup-clean.html false positive: I9 ${sw}"
   sjrc=0; bash "$SELF_ABS" --url "file://$fx/sweep-dup-bad.html" --viewport mobile --quality off --json --out "$(mktemp -d)" >/dev/null 2>&1 || sjrc=$?
   [ "$sjrc" -eq 1 ] && ok "even only I9 gives exit 1 (including --json)" || bad "an I9 defect but --json exit ${sjrc}"
+  # I12 — unreachable controls: a locked body is a defect (a person drags and nothing moves), a draggable screen · an inner scroll shell gives none — looked at at two heights (844 · 667)
+  sw12() { printf '%s' "$RESULT" | jq -r '[(.interaction.sweep // [])[]|select(.id=="I12")|"\(.level):\(.name)"]|join(",")'; }
+  probe "file://$fx/sweep-reach-bad.html" ""
+  [ "$(sw12)" = "defect:Continue" ] && printf '%s' "$RESULT" | jq -r '.interaction.sweep[]|select(.id=="I12").why' | grep -q 'Unreachable: 「Continue」 is .*px below the screen.*scroll locked: body overflow hidden' && ok "sweep-reach-bad.html → 1300px of content in body overflow hidden · a button below → I12 defect \"Unreachable … scroll locked\"" || bad "I12 detection is off: $(sw12)" "it must be defect:Continue · the scroll-locked reason"
+  probe "file://$fx/sweep-reach-ok.html" ""; [ -z "$(sw12)" ] && ok "sweep-reach-ok.html → the same content on a draggable screen gives no I12 (a person drags and reaches it)" || bad "I12 on a draggable screen: $(sw12)"
+  probe "file://$fx/sweep-reach-shell.html" ""; [ -z "$(sw12)" ] && ok "sweep-reach-shell.html → the body is locked but an inner area scrolls, so no I12 (shell)" || bad "I12 on an inner-scroll shell: $(sw12)"
+  sjrc=0; bash "$SELF_ABS" --url "file://$fx/sweep-reach-bad.html" --viewport mobile --quality off --json --out "$(mktemp -d)" >/dev/null 2>&1 || sjrc=$?
+  [ "$sjrc" -eq 1 ] && ok "even only I12 gives exit 1 (including --json)" || bad "an I12 defect but --json exit ${sjrc}"
+  # hands — every action of both runners passes through the "hands" block of usage-test.browser.mjs: 0 direct calls outside the block (proof that the defect class is structurally gone)
+  local hl; hl=$(cat "$HERE/usage-test.browser.mjs" "$HERE/ui-probe.browser.mjs" | awk '/^\/\/ ═══ hands start/{h=1;next} /^\/\/ ═══ hands end/{h=0;next} !h' | grep -cE '\.fill\(|\.click\(|\.check\(|scrollIntoViewIfNeeded|window\.scrollTo')
+  [ "$hl" -eq 0 ] && ok "0 direct actions outside the hands — .fill( · .click( · .check( · scrollIntoViewIfNeeded · window.scrollTo are not outside the \"hands\" block in either .mjs" || bad "direct actions outside the hands: ${hl}" "$(cat "$HERE/usage-test.browser.mjs" "$HERE/ui-probe.browser.mjs" | awk '/^\/\/ ═══ hands start/{h=1;next} /^\/\/ ═══ hands end/{h=0;next} !h' | grep -nE '\.fill\(|\.click\(|\.check\(|scrollIntoViewIfNeeded|window\.scrollTo' | head -5)"
   # I10 — structure of same-name inputs across screens: WARN only when the two screens differ, none if they match · or if there is only one screen
   sw10() { printf '%s' "$RESULT" | jq -r '[(.interaction.sweep // [])[]|select(.id=="I10")|"\(.level):\(.name)"]|join(",")'; }
   ALSO_URLS="file://$fx/sweep-sig-b.html"; probe "file://$fx/sweep-sig-a.html" ""; ALSO_URLS=""

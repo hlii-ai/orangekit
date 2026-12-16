@@ -1089,6 +1089,7 @@ bash ${CLAUDE_SKILL_DIR}/scripts/ui-probe.sh --url http://localhost:3000 --ready
 | **Quality** | contrast ratio · touch target · body size · `cursor` · `prefers-reduced-motion` | No — WARN |
 | **Reconnaissance** | an inventory of buttons, links and inputs + selectors | No |
 | **Evidence** | a screenshot per viewport (`.claude/.orangekit/ui-probe/`, 5 most recent) | No |
+| **Reachable** (I12) | every action goes through a **human hand** (wheel · finger drag · keys), not a code shortcut — an action that does not move when dragged and so cannot be reached is a defect at both heights (844 · 667) | **Yes** (exit 1 if clear-cut, otherwise WARN) |
 
 Putting quality in WARN is the key judgement. **When a false positive like text over an image spreads into a
 block, the device gets turned off.** Only the 3 defect types raise the exit code.

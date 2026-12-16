@@ -31,6 +31,7 @@ The **canonical source of the behavior spec · acceptance scenarios of the share
 | Display language · regional format | The display language is **one**, from the input (PRD `Display language:`) · wording in another language is a `[question]` · dates · numbers · currency use that region's format | — |
 | Navigation · back · close | A way out that fits the screen's nature (stacked screen -> back, modal · sheet -> close, step flow -> previous step, tab root -> no back). A screen that is not a tab root gets a **visible back button**. PRD §3.1 writes each screen's nature and way out as a `.nav` row | `back-header` `close` `tabbar` |
 | Consistency | The same data · the same action is the same function on every screen. A shared function is **one component** that every screen imports (do not rebuild it per screen). If it is drawn differently from screen to screen, take the description with the most functions as the recommendation and raise a `[question]` | — |
+| Screen (every screen) | reachable · real screen size · keyboard · covered · overflow | INDEX "Screen common" |
 
 The numbers of a rule (length · range) are written in the PRD §3.4 rule table under an R- id, and the FR body points at that id.
 

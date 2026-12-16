@@ -42,6 +42,8 @@
 #                      re-login (relogin) · permission denied (deny) · offline (offline) · pressing twice (double). Arguments are in SKILL.md "Usage test". Derived from behavior-contract "interaction quality baseline"
 #
 # Verdict (one flow): pass = 0 dead-end screens · 0 failed mistake paths · 0 failed steps · 0 console error/exception/failed request · 0 screen-sweep (ui-probe) defects · ≥1 screen.
+#       **Actions are done by a person's hands** (press only what is visible, drag to what is off screen with the wheel · a finger, and a covered control cannot be pressed — no shortcuts). Each screen marker is checked for reachability at two heights (mobile 844 → 667 · desktop default → 600):
+#       a control that does not move the screen when dragged is the fourth dead-end type `unreachable` — not waived by deadEndOk, and the flow fails through the existing dead-end count cell (the summary line stays at 14 cells).
 #       fail = any of those. A flow with 0 mistake paths is pass but the mistake-path cell of the summary line is `0/0` (H5 only reports it).
 # Coverage (PRD basis): a required PRD id that is in no flow's covers and not in excluded · an input field with no mistake-path slot is "not covered" — this run is exit 1 and the not-covered cell of the summary line is that count. A skeleton with values still starting with `TODO` is not run.
 # Platform: auto (default) runs once per platform the PRD declares (`ui-probe.sh --print-platforms` — "iOS and Android" is both). Desktop is 1280x800, ios · android are a device description + 390x844.
@@ -412,6 +414,44 @@ run_self_test() {
   # The config goes as a file (@path) — the runner starts even when a single argument would exceed 128KiB (Linux argument limit · run10)
   jq -n --arg pad "$(head -c 140000 /dev/zero | tr '\0' 'x')" '{flows:[],base:"about:blank",out:"'"$t"'/big",pad:$pad}' > "$t/big.json"
   ro=$(node "$RUNNER" "@$t/big.json" 2>/dev/null); <<<"$ro" grep -q '"undecidable":null' && ok "a 140KB config is received as a file and the runner starts" || bad "the runner could not read a large config passed as a file" "$(printf '%s' "$ro" | head -c 200)"
+
+  sec "Hands — does a person reach it (a locked screen · a fixed height · a cover are blocked; a draggable screen · an inner scroll shell · full screen · a modal pass)"
+  rc=0; jo=$(ORANGEKIT_STATE_DIR="$t/sr" bash "$SELF_ABS" --flows "$fx/flow-reach-ok.json" --base "$base" --platform desktop --no-sweep --json 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] && ok "a draggable screen · an inner scroll shell · full screen · a modal over a locked body → a person reaches them and it passes (no false positive)" || bad "a reachable screen came out as a defect (exit $rc)" "$(printf '%s' "$jo" | jq -c '.flows[0]|{stepFail,dead:[.screens[]|.dead]}' 2>/dev/null)"
+  rc=0; jo=$(ORANGEKIT_STATE_DIR="$t/sr" bash "$SELF_ABS" --flows "$fx/flow-reach-ok.json" --base "$base" --platform android --no-sweep --json 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ] && ok "the same flow on Android (touch · finger drag) → passes" || bad "a reachable screen came out as a defect in a touch context (exit $rc)" "$(printf '%s' "$jo" | jq -c '.flows[0]|{stepFail,dead:[.screens[]|.dead]}' 2>/dev/null)"
+  rc=0; jo=$(ORANGEKIT_STATE_DIR="$t/sr" bash "$SELF_ABS" --flows "$fx/flow-reach-bad.json" --base "$base" --platform desktop --no-sweep --json 2>/dev/null) || rc=$?
+  [ "$rc" -eq 1 ] && ok "a flow with unreachable screens → exit 1" || bad "unreachable screens gave exit $rc" "$(printf '%s' "$jo" | head -c 200)"
+  r1=$(printf '%s' "$jo" | jq -r '.flows[0]|[.screens[0].dead.type, (.screens[0].dead.why|test("Unreachable: 「Continue」.*scroll locked: body overflow hidden")), (.stepFail.why|test("Unreachable.*scroll locked")), (.screens[0].waived == null)]|join(",")')
+  [ "$r1" = "unreachable,true,true,true" ] && ok "reason check: scroll locked → dead-end type unreachable · \"Unreachable … scroll locked: body overflow hidden\" · the pressing step is blocked for the same reason · not waived by deadEndOk" || bad "the reason for the locked screen is off: $r1" "$(printf '%s' "$jo" | jq -c '.flows[0]|{stepFail,dead:.screens[0].dead}')"
+  r1=$(printf '%s' "$jo" | jq -r '.flows[1]|[.screens[0].dead.type, (.screens[0].dead.why|test("^At screen height 600 it is unreachable \\(visible at 800\\): 「Next」 y [0-9]+ — the height is fixed to the design dimensions$")), (.stepFail == null)]|join(",")')
+  [ "$r1" = "unreachable,true,true" ] && ok "reason check: unreachable only at the lower height (600) — passes at the default height (800) · \"the height is fixed to the design dimensions\"" || bad "the reason for the fixed-height screen is off: $r1" "$(printf '%s' "$jo" | jq -c '.flows[1].screens[0].dead')"
+  r1=$(printf '%s' "$jo" | jq -r '.flows[2]|[(.stepFail.why|test("Covered: 「Save」 has <div#ov> at its position")), ([.screens[]|select(.dead)]|length)]|join(",")')
+  [ "$r1" = "true,0" ] && ok "reason check: a button covered by a transparent overlay → \"Covered: … has <div#ov> at its position\" (Playwright's auto-wait · scrolling does not cover for it)" || bad "the reason for the covered button is off: $r1" "$(printf '%s' "$jo" | jq -c '.flows[2].stepFail')"
+  [ "$(awk -F'|' '$2=="F-reach-locked"{print $3"|"$5}' "$t/sr/usage-test.log" | tail -1)" = "fail|1" ] && ok "summary line: F-reach-locked|fail · dead-end count cell 5 = 1 (the flow fails through the existing cell — 14 cells · gate unchanged)" || bad "the summary line is off" "$(grep reach "$t/sr/usage-test.log")"
+  rc=0; jo=$(ORANGEKIT_STATE_DIR="$t/sr" bash "$SELF_ABS" --flows "$fx/flow-reach-bad.json" --base "$base" --platform android --no-sweep --json 2>/dev/null) || rc=$?
+  r1=$(printf '%s' "$jo" | jq -r '.flows[1].screens[0].dead.why' | grep -c '^At screen height 667 it is unreachable (visible at 844)')
+  [ "$rc" -eq 1 ] && [ "$r1" = 1 ] && ok "mobile (Android) is lowered to 667 — a fixed height that is visible at 844 and unreachable only at 667 is caught" || bad "the mobile two-height verdict is off (exit $rc)" "$(printf '%s' "$jo" | jq -c '.flows[1].screens[0].dead')"
+  # the real drag (wheel · finger) and the decision rule (for mobile WebKit) must give the same verdict on every scroll fixture — if the rule is wrong, the WebKit verdict is false
+  local eq hl; eq=$(HANDS="$HERE/usage-test.browser.mjs" BASE="$base" TOOLS="$TOOLS_DIR" node --input-type=module -e '
+    import { createRequire } from "node:module"; import { pathToFileURL } from "node:url";
+    let pw = null; for (const r of [process.cwd(), process.env.TOOLS]) { try { const m = await import(pathToFileURL(createRequire(r + "/x.cjs").resolve("playwright")).href); pw = m.chromium ? m : m.default; break; } catch {} }
+    if (!pw) { console.log("NOPW"); process.exit(0); }
+    const H = await import(pathToFileURL(process.env.HANDS).href); const b = await pw.chromium.launch({ headless: true });
+    const { defaultBrowserType, viewport, screen, ...px } = pw.devices["Pixel 7"];
+    const cases = [["ok/long.html", "#go", true], ["ok/shell.html", "#go", true], ["ok/fullscreen.html", "#shot", true], ["ok/modal.html", "#ok", true], ["bad/locked.html", "#go", false], ["bad/fixed874.html", "#next", false], ["bad/pannone.html", "#go", false, true]];
+    let n = 0, bad = [];
+    for (const mobile of [true, false]) for (const [f, sel, want, mo] of cases) {
+      if (mo && !mobile) continue;
+      const ctx = await b.newContext(mobile ? { ...px, viewport: { width: 390, height: 667 } } : { viewport: { width: 1280, height: 600 } }); const got = [];
+      for (const rule of [false, true]) { const pg = await ctx.newPage(); await pg.goto(process.env.BASE + f); got.push((await H.reach(pg, pg.locator(sel).first(), { rule, timeout: 4000 })).ok); await pg.close(); }
+      n++; if (got[0] !== got[1] || got[0] !== want) bad.push((mobile ? "mobile " : "desktop ") + f + " drag=" + got[0] + " rule=" + got[1] + " expected=" + want);
+      await ctx.close();
+    }
+    await b.close(); console.log(bad.length ? "BAD " + bad.join(" ; ") : "OK " + n);' 2>&1)
+  case "$eq" in OK*) ok "gesture = rule: on ${eq#OK } scroll fixtures (mobile touch · desktop wheel × draggable screen · shell · full screen · modal · locked · fixed height · touch-action none) a real drag and the decision rule give the same verdict" ;; NOPW*) skip "gesture = rule proof unverified — playwright cannot be resolved" ;; *) bad "the gesture and the decision rule have diverged" "$eq" ;; esac
+  hl=$(cat "$HERE/usage-test.browser.mjs" "$HERE/ui-probe.browser.mjs" | awk '/^\/\/ ═══ hands start/{h=1;next} /^\/\/ ═══ hands end/{h=0;next} !h' | grep -cE '\.fill\(|\.click\(|\.check\(|scrollIntoViewIfNeeded|window\.scrollTo')
+  [ "$hl" -eq 0 ] && ok "0 direct actions outside the hands — .fill( · .click( · .check( · scrollIntoViewIfNeeded · window.scrollTo are not outside the \"hands\" block (both runners)" || bad "direct actions outside the hands: ${hl}" "$(cat "$HERE/usage-test.browser.mjs" "$HERE/ui-probe.browser.mjs" | awk '/^\/\/ ═══ hands start/{h=1;next} /^\/\/ ═══ hands end/{h=0;next} !h' | grep -nE '\.fill\(|\.click\(|\.check\(|scrollIntoViewIfNeeded|window\.scrollTo' | head -5)"
 
   sec "Waivers · sweep-off show in the summary line"
   printf '{"flows":[{"id":"F-w","name":"An intended dead-end screen","steps":[{"go":"bad/trap.html"},{"screen":"Terminus","root":false,"sweep":false,"deadEndOk":"an intended terminus screen (fixture)"}]}]}' > "$t/w.json"

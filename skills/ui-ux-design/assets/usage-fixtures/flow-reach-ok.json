@@ -1,0 +1,6 @@
+{"flows":[
+ {"id":"F-reach-long","name":"Long screen · inner scroll · full screen · modal — a person reaches them","steps":[
+  {"go":"ok/long.html"},{"screen":"Long screen","root":true},{"click":"#go"},{"expect":{"text":"Pressed"}},
+  {"go":"ok/shell.html"},{"screen":"Shell","root":true},{"click":"#go"},{"expect":{"text":"Pressed"}},
+  {"go":"ok/fullscreen.html"},{"screen":"Full screen","root":true},{"click":"#shot"},{"expect":{"text":"Captured"}},
+  {"go":"ok/modal.html"},{"screen":"Modal","root":true},{"click":"#ok"},{"expect":{"text":"Pressed"}}]}]}
