@@ -61,7 +61,7 @@ decision log first and write the PRD from those — a guess in a note becomes th
 
 **The AI decides only two things** — what the input does not say (`Assumption:`) and, in a conflict, a design that satisfies both. It does not decide to reduce or drop what the input said (`[owner]`).
 
-**Ask a person about what would split the implementation if you decided it yourself** — a conflict with no design that satisfies both, two readings of the same sentence, a value not in the input whose scope · cost · legal meaning is large. Write it in §6 as `[question]` with options · a recommendation · "until answered", and:
+**Ask a person about what would split the implementation if you decided it yourself** — a conflict with no design that satisfies both, two readings of the same sentence, a value not in the input whose scope · cost · legal meaning is large, **a runtime asset missing from the input** — hold the assets the documents use (images · sounds · models · animations · fonts · data files) against the input and sort them into present · to make (make them at this stage with the generation · conversion tools in the environment) · to receive, and ask only about the ones to receive. Until answered, prove the behavior with a test stand-in of the same format · same name — do not change the format or the way it is drawn. Write it in §6 as `[question]` with options · a recommendation · "until answered", and:
 
 | Situation | What to do |
 | --- | --- |
