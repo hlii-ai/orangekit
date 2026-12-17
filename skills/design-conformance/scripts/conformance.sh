@@ -42,7 +42,7 @@
 #       `assets` runs the same check together and carries the result in the asset-check evidence (the @assets line) — the closing path (`status --closing`) looks at that evidence
 #   conformance.sh status  [--tasks <tasks.md>] [--closing]
 #       All rows / with comparison evidence / comparison defects remaining / closed as done with no evidence / unfinished / unverified / excluded. Exit 1 if a row is closed with no evidence or has defects remaining.
-#       Unverified (`unverified: simulator required — <test · typecheck path>`) does not block --closing — but at least one existing path must follow the dash (otherwise it is a defect)
+#       Unverified (`unverified: <reason: simulator required · original asset needed> — <test · typecheck path>`) does not block --closing — but at least one existing path must follow the dash (otherwise it is a defect)
 #       --closing counts unfinished rows as defects too (when closing the work). Also, if there are rows closed as done and no unfinished row, there must be **asset-check evidence**
 #       (the latest line of `assets` with exit code 0) — missing or 1 is a defect
 #   conformance.sh --self-test      proves that fixtures with planted defects fail for the intended reason
@@ -983,11 +983,11 @@ cmd_status() {
     printf '%s' "$def_list"; [ "$cmpdef" -gt 12 ] && printf "      … and %s more\n" "$((cmpdef - 12))"
   fi
   if [ "$unv" -gt 0 ]; then
-    warn "unverified screens ${unv} — compare where a simulator exists (does not block closing)"
+    warn "unverified screens ${unv} — compare once the reason in the status (simulator · original asset) is met (does not block closing)"
     printf '%s' "$unv_list"
   fi
   if [ "$unvbad" -gt 0 ]; then
-    bad "unverified rows with no verification path written instead — ${unvbad}" "write the status as \`unverified: simulator required — <test · typecheck path>\`. The path must exist in the repository — a screen whose verification was not done instead is not unverified but unfinished"
+    bad "unverified rows with no verification path written instead — ${unvbad}" "write the status as \`unverified: <reason> — <test · typecheck path>\`. The path must exist in the repository — a screen whose verification was not done instead is not unverified but unfinished"
     printf '%s' "$unvbad_list"
   fi
   if [ "$noev" -eq 0 ] && [ "$cmpdef" -eq 0 ]; then ok "all ${ev} screens closed as done have defect-free latest comparison evidence"; fi
@@ -1503,6 +1503,10 @@ EOS
   run status --closing
   if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'unverified 1 ' && <<<"$out" grep -q 'unverified screens 1'; then ok "status --closing: an unverified row with an existing verification path is not blocked and is counted separately (exit 0)"
   else bad "an unverified row blocked --closing or was not counted (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf "$uh"'| 1:30 Hani | /h | unverified: original asset needed — `src/a.test.ts` |\n' > "$t/p/dev/active/x/tasks.md"
+  run status --closing
+  if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'unverified 1 '; then ok "status --closing: the same when the reason is the original asset — a path that proved the behavior with the stand-in does not block (exit 0)"
+  else bad "an original-asset unverified row was not accepted (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
   printf "$uh"'| 1:30 Native | /n | unverified: simulator required — src/none.test.ts |\n' > "$t/p/dev/active/x/tasks.md"
   run status --closing
   if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'unverified rows with no verification path'; then ok "status: an unverified row with no existing path is a defect (exit 1 · reason matches)"
