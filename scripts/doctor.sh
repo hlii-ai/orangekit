@@ -3659,6 +3659,9 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     jq '.flows[0].covers += ["FR-004"] | .excluded = []' "$ufx/flow-ok.json" > "$up/dev/active/feat/usage-flows.json"; rh=$(cksum < "$up/dev/active/feat/usage-flows.json" | awk '{ print $1 }')
     jq -r '.flows[].id' "$up/dev/active/feat/usage-flows.json" | while IFS= read -r rf; do printf '2026-12-15T00:00:00Z|%s|pass|1|0|0/0|0|desktop:chromium|-|%s|0|0|0|0\n' "$rf" "$rh"; done > "$up/.claude/.orangekit/usage-test.log"
     rcheck "every flow passed (the current flow file's hash)" pass "" "$(rrun r10)"
+    sed -i.bak 's/^2026-12-15T00:00:00Z/2026-12-02T00:00:00Z/' "$up/.claude/.orangekit/usage-test.log" && rm -f "$up/.claude/.orangekit/usage-test.log.bak"
+    rcheck "the pass lines are older than the last source edit (not used again after the fix)" block "only passes that ran after the last source edit" "$(rrun r10b)"
+    sed -i.bak 's/^2026-12-02T00:00:00Z/2026-12-15T00:00:00Z/' "$up/.claude/.orangekit/usage-test.log" && rm -f "$up/.claude/.orangekit/usage-test.log.bak"
     rf=$(jq -r '.flows[0].id' "$up/dev/active/feat/usage-flows.json"); printf '2026-12-15T00:00:09Z|%s|fail|1|0|0/0|0|desktop:chromium|-|%s|0|0|0|0\n' "$rf" "$rh" >> "$up/.claude/.orangekit/usage-test.log"
     rcheck "the latest result of one flow is a failure" block "Feature verification" "$(rrun r11)"
     cp "$ufx/flow-ok.json" "$up/dev/active/feat/usage-flows.json"; rh=$(cksum < "$up/dev/active/feat/usage-flows.json" | awk '{ print $1 }')

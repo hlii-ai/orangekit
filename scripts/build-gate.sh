@@ -514,9 +514,9 @@ elif [ "$BUILD_RAN" -eq 0 ]; then _verify_cmd_ran && BUILD_RAN=1; else _verify_c
 # or a Bash write segment whose **target** is that file inside the project. Judging separately by "a write word + the file name somewhere in the command" counted a copy that only read it as the source ·
 # another repo · a container path (`docker cp` + a grep inside the container) as an edit (2026-12-16). A write whose target cannot be determined leaves no time — undecidable.
 # An edit and a verification inside the same assistant entry (the same time) count as the verification being later. If an entry without a time is mixed in (an old cache) no order judgment is made — undecidable.
-EDIT_TS=""
+# the last edit time is also used by the usage-test evidence ("feature verification" below) — compute it whether or not a build ran.
+EDIT_TS=$(awk -F'\t' '$1 ~ /(^|\/)docs\/prd\/.*\.md$/ { next } $2 == "?" { m = 1 } $2 > l { l = $2 } END { print m ? "?" : l }' <<<"$TOUCHED")
 if [ "$BUILD_RAN" -eq 1 ]; then
-  EDIT_TS=$(awk -F'\t' '$1 ~ /(^|\/)docs\/prd\/.*\.md$/ { next } $2 == "?" { m = 1 } $2 > l { l = $2 } END { print m ? "?" : l }' <<<"$TOUCHED")
   if [ -n "$EDIT_TS" ] && [ "$EDIT_TS" != "?" ] && [ -n "$VERIFY_TS" ] && [[ "$EDIT_TS" > "$VERIFY_TS" ]]; then
     BUILD_RAN=0; STALE_VERIFY="$VERIFY_TS"
   fi
@@ -655,7 +655,8 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
     for _uf in "$ORANGEKIT_ROOT"/dev/active/*/usage-flows.json; do
       [ -f "$_uf" ] || continue
       _uh=$(cksum < "$_uf" | awk '{ print $1 }')
-      _upass=$({ awk -F'|' -v h="$_uh" '$10 == h { last[$2 "|" $8] = $3 } END { for (k in last) { split(k, a, "|"); if (last[k] != "pass") bad[a[1]] = 1; else seen[a[1]] = 1 } for (f in seen) if (!(f in bad)) print f }' "$(orangekit_state_dir)/usage-test.log" 2>/dev/null || true; } | sort -u)
+      # a pass line counts only if it ran **after** this session's last source edit — the same principle as 2-d (a pass not re-run after a fix is evidence about the product before the fix · run10 fix: 129 old passes were accepted as they were). If the edit time is unknown (?) nothing is filtered
+      _upass=$({ awk -F'|' -v h="$_uh" -v e="$EDIT_TS" '$10 == h && (e == "" || e == "?" || substr($1, 1, 19) >= substr(e, 1, 19)) { last[$2 "|" $8] = $3 } END { for (k in last) { split(k, a, "|"); if (last[k] != "pass") bad[a[1]] = 1; else seen[a[1]] = 1 } for (f in seen) if (!(f in bad)) print f }' "$(orangekit_state_dir)/usage-test.log" 2>/dev/null || true; } | sort -u)
       _upf="$_upf$(jq -c --arg p "$_upass" '($p | split("\n")) as $ok | .flows[]? | select(.id as $i | $ok | index($i))' "$_uf" 2>/dev/null || true)"$'\n'
     done
     { printf '{"id":"_none","name":"none","covers":[],"steps":[{"goto":"/"}]}\n'; printf '%s' "$_upf"; } | jq -s '{flows: ., excluded: []}' > "$_ut_tmp" 2>/dev/null \
@@ -665,7 +666,7 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
     _um=$(grep -c . <<<"$_ucov" || true)
     # Of what is left, count separately the ones a flow file "excluded" with a reason (it wrote that the browser cannot confirm them) — they are not treated as passed; this only separates what is for a person to look at from what has not been done yet (run10: 53 were one lump)
     _uex=$(jq -r '(.excluded // [])[] | select(((.reason // "") | tostring | gsub("[[:space:]]"; "")) != "") | .id | tostring | sub("\\.[A-Za-z]+$"; "")' "$ORANGEKIT_ROOT"/dev/active/*/usage-flows.json 2>/dev/null | sort -u | grep -cxFf - <(printf '%s\n' "$_ucov") || true)
-    [ "${_um:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Feature verification: ${_um} PRD features · input fields have no passing usage test yet (of those, $(orangekit_num "${_uex:-0}") excluded with a reason · the rest have no test. e.g. $(awk 'NR <= 6' <<<"$_ucov" | tr '\n' ' ')) — build flows that really use them in the browser with \`usage-test.sh\` (\`/ui-ux-design\`) and make them pass. List in a flow's covers only features its steps actually pass through (excluded is not a pass · if the tool is missing and the result is \"unverified\", install it and run, or report it as left)"
+    [ "${_um:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Feature verification: ${_um} PRD features · input fields have no passing usage test yet (of those, $(orangekit_num "${_uex:-0}") excluded with a reason · the rest have no test · only passes that ran after the last source edit count. e.g. $(awk 'NR <= 6' <<<"$_ucov" | tr '\n' ' ')) — build flows that really use them in the browser with \`usage-test.sh\` (\`/ui-ux-design\`) and make them pass. List in a flow's covers only features its steps actually pass through (excluded is not a pass · if the tool is missing and the result is \"unverified\", install it and run, or report it as left)"
   fi
 fi
 _RV="$_RV_STD${_RV_STD:+${_RV_LEFT:+$'\n'}}$_RV_LEFT"
