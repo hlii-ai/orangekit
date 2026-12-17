@@ -145,7 +145,7 @@ it('email.3 pasted whitespace is cleaned up and the value goes out lowercase', a
 ## 3. Birthdate · address · picker (`birthdate` · `address` · `picker`)
 
 Birthdate: **three numeric fields** for year · month · day (`inputMode="numeric"`, `maxLength` 4·2·2), and when the digit count fills, `ref.focus()` moves to the next field.
-Validation is whether `new Date(y, m-1, d)` comes back with the same y·m·d + no future. The value is `YYYY-MM-DD`. Do not build a custom calendar; if the input drew a calendar, use `<input type="date" min max>`.
+Validation is whether `new Date(y, m-1, d)` comes back with the same y·m·d + no future. The value is `YYYY-MM-DD`. If the input drew a calendar, use day · month · year `<select>`s + a confirm button (month names from `Intl.DateTimeFormat(display language, { month: 'long' })`) and set the value only on confirm — `<input type="date">` is drawn in the browser language and fires change when only the year or month changes, so do not use it. Do not build a month calendar grid.
 
 <!-- file: src/components/fields/dateValid.ts -->
 ```ts

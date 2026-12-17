@@ -97,7 +97,7 @@ Name: `autoComplete="name" textContentType="name"`, block only `/[\p{N}\p{Extend
 
 ## 3. Birthdate · address · picker (`birthdate` · `address` · `picker`)
 
-Birthdate defaults to three numeric fields (`keyboardType="number-pad"`, `maxLength` 4·2·2, `ref.focus()` to the next field when full); if the input drew a calendar, a platform picker (`@react-native-community/datetimepicker` is not in this pack's pkgs — to use it, add it with `expo install` and put it in pkgs · version pinning). The verdict function is the same as on the web.
+Birthdate defaults to three numeric fields (`keyboardType="number-pad"`, `maxLength` 4·2·2, `ref.focus()` to the next field when full); if the input drew a calendar, draw day · month · year lists + a Done button in a sheet and set the value only on Done (month names in the display language). The system date dialog (`@react-native-community/datetimepicker`) is drawn in the device language, so use it only when the display language follows the device language — it is not in this pack's pkgs; to use it, add it with `expo install` and put it in pkgs · version pinning (on iOS, the spinner with `locale` set + a Done button). The verdict function is the same as on the web.
 
 ```ts
 // src/lib/dateValid.ts — birthdate.2 a date that does not exist · the future

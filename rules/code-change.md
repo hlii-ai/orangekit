@@ -9,7 +9,7 @@ paths:
   - "android/**"
   - "lib/**"
 ---
-<!-- orangekit-rule-version: 3.57.5 -->
+<!-- orangekit-rule-version: 3.57.7 -->
 
 # Code Change Card
 
@@ -63,7 +63,7 @@ It has the same shape as "Priority of Solution Means" for harness assets (`harne
 | --- | --- | --- |
 | 1 | Does it already exist in this repository | Find it with grep and reuse it. Rewriting something that sits a few files away is the most common waste |
 | 2 | Does the standard library·runtime do it | Use it |
-| 3 | Does the platform do it natively | DB constraint > app code, CSS > JS, `<input type="date">` > a picker library |
+| 3 | Does the platform do it natively | DB constraint > app code, CSS > JS, `<details>` > an accordion library |
 | 4 | Does an already-installed dependency do it | Use it. **For adding a new one, see "Before Adding a Dependency" below** |
 | 5 | Can it be done in one line | Write the one line |
 | — | If none apply | The minimal implementation that works |
