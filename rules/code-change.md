@@ -9,7 +9,7 @@ paths:
   - "android/**"
   - "lib/**"
 ---
-<!-- orangekit-rule-version: 3.57.7 -->
+<!-- orangekit-rule-version: 3.57.10 -->
 
 # Code Change Card
 
@@ -113,7 +113,7 @@ The four-axis check right before quoting·extending earlier work is loaded every
 ## Shared Boundary (confirm before editing)
 
 Before editing a shared package (`packages/**` · a monorepo workspace · an internally distributed library),
-**survey every consumer with grep, present the list first, and get the user's confirmation.**
+**survey every consumer with grep, present the list first, and get the user's confirmation** (in a run with nobody to answer, leave the list as a `[question]` and proceed — never write that it was confirmed).
 A consumer may live outside this repository, and then the impact radius is invisible even to grep.
 
 Solving a problem that app code could solve by editing the shared package is scope expansion —

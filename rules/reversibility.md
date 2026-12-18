@@ -11,7 +11,7 @@ paths:
   - "**/migrations/**"
   - "dev/active/**"
 ---
-<!-- orangekit-rule-version: 3.56.0 -->
+<!-- orangekit-rule-version: 3.57.10 -->
 
 # The Work Axis — reversibility
 
@@ -29,6 +29,7 @@ Do not classify by size (S/M/L). Size demands human judgement, so it drifts, and
 | **Reversible** | everything else, test code included (default) | Proceed directly. Closing documentation is `/completion-review` |
 
 **If two or more apply, follow the higher one.** When it is ambiguous, treat it as Costly.
+This card's user confirmations · choices, in a **run with nobody to answer**, leave the options and the recommendation as a `[question]` and proceed as the documents decided (as recommended if they did not) — never write that it was confirmed.
 
 **Access policy decision point** — the patterns below look like code changes but are in essence **UX/access policy decisions**.
 Judge them on the auth axis (Irreversible), present the real difference between the options, and let the user choose:

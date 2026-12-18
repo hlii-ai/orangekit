@@ -516,6 +516,9 @@ elif [ "$BUILD_RAN" -eq 0 ]; then _verify_cmd_ran && BUILD_RAN=1; else _verify_c
 # An edit and a verification inside the same assistant entry (the same time) count as the verification being later. If an entry without a time is mixed in (an old cache) no order judgment is made — undecidable.
 # the last edit time is also used by the usage-test evidence ("feature verification" below) — compute it whether or not a build ran.
 EDIT_TS=$(awk -F'\t' '$1 ~ /(^|\/)docs\/prd\/.*\.md$/ { next } $2 == "?" { m = 1 } $2 > l { l = $2 } END { print m ? "?" : l }' <<<"$TOUCHED")
+# The edits that wipe usage-test passes are product source only — TOUCHED already comes from the source list (test · config names · docs · root dev/ left out); what remains is
+# plainly named files in test directories (e2e/ · tests/ · __tests__/). An edit with an unknown time is skipped and the last known one is used — turning the filter off when unknown accepted every old pass from before the fix (3.57.9 review)
+UT_EDIT_TS=$(awk -F'\t' '$1 ~ /(^|\/)(__tests__|tests?|e2e)\// || $2 == "?" { next } $2 > l { l = $2 } END { print l }' <<<"$TOUCHED")
 if [ "$BUILD_RAN" -eq 1 ]; then
   if [ -n "$EDIT_TS" ] && [ "$EDIT_TS" != "?" ] && [ -n "$VERIFY_TS" ] && [[ "$EDIT_TS" > "$VERIFY_TS" ]]; then
     BUILD_RAN=0; STALE_VERIFY="$VERIFY_TS"
@@ -632,8 +635,11 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
   done < <(find "$ORANGEKIT_ROOT/dev/docs/design" "$ORANGEKIT_ROOT/docs/input" -maxdepth 4 -name manifest.json -type f 2>/dev/null || true); fi
   _scr_all=$(grep -v '^$' <<<"$_scr_all" || true)
   if [ -n "$_scr_all" ]; then
-    # A screen = "id \t preview file name \t name". If the screen id (field 2) or the preview file name (field 4) of a conformance record matches, it is that screen (a screen with no preview is closed by id too)
-    _scr_ok=$({ awk -F'|' '$2 != "@assets" { last[$2] = $0 } END { for (k in last) { split(last[k], c, "|"); if (c[6] == "0" || (c[3] ~ /^shot:/ && c[6] == "shot")) { n = split(c[4], p, "/"); print c[2]; print p[n] } } }' "$(orangekit_state_dir)/conformance.log" 2>/dev/null || true; } | sort -u)
+    # A screen = "id \t preview file name \t name". The ids · preview file names of closed screens (comparison pass evidence · excluded rows · unverified rows with an evidence path)
+    # come from the screen-conformance judge (`conformance.sh settled`) — when the gate counted on its own, a screen rightly left unverified stayed "remaining" forever (3.57.9 review)
+    _CF="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/skills/design-conformance/scripts/conformance.sh"
+    _scr_ok=$(for _t in "$ORANGEKIT_ROOT"/dev/active/*/tasks.md; do [ -f "$_t" ] && [ -f "$_CF" ] || continue
+      CLAUDE_PROJECT_DIR="$ORANGEKIT_ROOT" ORANGEKIT_STATE_DIR="$(orangekit_state_dir)" bash "$_CF" settled --tasks "$_t" 2>/dev/null || true; done | sort -u)
     _scr_miss=$(awk -F'\t' 'NR == FNR { ok[$0] = 1; next } !(($1 != "" && ($1 in ok)) || ($2 != "" && ($2 in ok))) { print ($1 != "" ? $1 : $2) ($3 != "" ? " " $3 : "") }' <(printf '%s\n' "$_scr_ok") <(printf '%s\n' "$_scr_all") || true)
     _scr_n=$(grep -c . <<<"$_scr_all" || true); _scr_m=$(grep -c . <<<"$_scr_miss" || true)
     [ "${_scr_m:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Screen conformance: ${_scr_m} of ${_scr_n} design screens have no conformance-pass record yet (e.g. $(awk 'NR <= 5' <<<"$_scr_miss" | paste -sd ',' - | sed 's/,/, /g')) — compare each screen's browser result beside the design with \`/design-conformance\`"
@@ -655,8 +661,8 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
     for _uf in "$ORANGEKIT_ROOT"/dev/active/*/usage-flows.json; do
       [ -f "$_uf" ] || continue
       _uh=$(cksum < "$_uf" | awk '{ print $1 }')
-      # a pass line counts only if it ran **after** this session's last source edit — the same principle as 2-d (a pass not re-run after a fix is evidence about the product before the fix · run10 fix: 129 old passes were accepted as they were). If the edit time is unknown (?) nothing is filtered
-      _upass=$({ awk -F'|' -v h="$_uh" -v e="$EDIT_TS" '$10 == h && (e == "" || e == "?" || substr($1, 1, 19) >= substr(e, 1, 19)) { last[$2 "|" $8] = $3 } END { for (k in last) { split(k, a, "|"); if (last[k] != "pass") bad[a[1]] = 1; else seen[a[1]] = 1 } for (f in seen) if (!(f in bad)) print f }' "$(orangekit_state_dir)/usage-test.log" 2>/dev/null || true; } | sort -u)
+      # a pass line counts only if it ran **after** this session's last source edit — the same principle as 2-d (a pass not re-run after a fix is evidence about the product before the fix · run10 fix: 129 old passes were accepted as they were). The reference time is UT_EDIT_TS above (product source · edits with a known time only)
+      _upass=$({ awk -F'|' -v h="$_uh" -v e="$UT_EDIT_TS" '$10 == h && (e == "" || substr($1, 1, 19) >= substr(e, 1, 19)) { last[$2 "|" $8] = $3 } END { for (k in last) { split(k, a, "|"); if (last[k] != "pass") bad[a[1]] = 1; else seen[a[1]] = 1 } for (f in seen) if (!(f in bad)) print f }' "$(orangekit_state_dir)/usage-test.log" 2>/dev/null || true; } | sort -u)
       _upf="$_upf$(jq -c --arg p "$_upass" '($p | split("\n")) as $ok | .flows[]? | select(.id as $i | $ok | index($i))' "$_uf" 2>/dev/null || true)"$'\n'
     done
     { printf '{"id":"_none","name":"none","covers":[],"steps":[{"goto":"/"}]}\n'; printf '%s' "$_upf"; } | jq -s '{flows: ., excluded: []}' > "$_ut_tmp" 2>/dev/null \

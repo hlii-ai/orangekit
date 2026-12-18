@@ -42,9 +42,12 @@
 #       `assets` runs the same check together and carries the result in the asset-check evidence (the @assets line) — the closing path (`status --closing`) looks at that evidence
 #   conformance.sh status  [--tasks <tasks.md>] [--closing]
 #       All rows / with comparison evidence / comparison defects remaining / closed as done with no evidence / unfinished / unverified / excluded. Exit 1 if a row is closed with no evidence or has defects remaining.
-#       Unverified (`unverified: <reason: simulator required · original asset needed> — <test · typecheck path>`) does not block --closing — but at least one existing path must follow the dash (otherwise it is a defect)
+#       Unverified (`unverified: <reason: simulator required · original asset needed> — <test · typecheck path>`) does not block --closing — but at least one existing test file · typecheck config must follow the dash (otherwise it is a defect)
 #       --closing counts unfinished rows as defects too (when closing the work). Also, if there are rows closed as done and no unfinished row, there must be **asset-check evidence**
 #       (the latest line of `assets` with exit code 0) — missing or 1 is a defect
+#   conformance.sh settled [--tasks <tasks.md>]
+#       The judgement the stop gate asks for — the ids of closed screens (for comparison evidence, the preview file name too), one per line: comparison pass evidence · excluded rows · unverified rows with an evidence path.
+#       It uses the same functions as status (rows · the evidence judgement · unv_has_path) — if the gate counts on its own, one of them becomes false
 #   conformance.sh --self-test      proves that fixtures with planted defects fail for the intended reason
 #   conformance.sh -h | --help
 #
@@ -122,7 +125,7 @@ load_manifest() {
 }
 
 # Screen map table -> "id<TAB>name<TAB>route<TAB>class<TAB>status". Class: excluded · unverified · closed · open
-# This file is canonical for the section title and status vocabulary (the stop gate does not read the table — it looks at the pass records in conformance.log).
+# This file is canonical for the section title and status vocabulary (the stop gate does not read the table itself — it asks `settled`).
 rows() {
   [ -n "$TASKS" ] && [ -f "$TASKS" ] || return 0
   awk '
@@ -146,7 +149,7 @@ rows() {
     }' "$TASKS"
 }
 # What the **latest** evidence line of a screen id says: none (no line · a looked-only line) · clean (field 6 is 0 · a shot with a control test attached) · defect (any other code — ui-probe reported defects).
-# The stop gate (build-gate 2-r) also looks at the same pass record per screen — if the two count differently, one of them becomes false
+# The stop gate (build-gate 2-r) takes this judgement through `settled` — if the two count differently, one of them becomes false
 ev_state() {
   [ -f "$LOG" ] || { printf 'none'; return 0; }
   awk -F'|' -v id="$1" '$2 == id { c = $6; u = $3; f = 1 } END { if (!f || c == "look" || (c == "shot" && u !~ /^shot:./)) print "none"; else if (c == "0" || c == "shot") print "clean"; else print "defect" }' "$LOG"
@@ -936,17 +939,32 @@ cmd_assets() {
   return 0
 }
 
-# Does the verification an unverified row did instead (a test · typecheck path) exist in the repository — true if the status cell has even one path-looking token (one with a `/` or an extension)
+# Does the verification an unverified row did instead exist in the repository — true if a token of the status cell is a **test file · test directory · typecheck config** (tsconfig*).
+# Accepting any file (package.json · README) would close a screen as unverified that was never verified another way
 unv_has_path() {
   local tok td
   while IFS= read -r tok || [ -n "$tok" ]; do
     tok=${tok#./}; tok=${tok%%#*}; tok=$(printf '%s' "$tok" | sed -E 's/:[0-9]+(-[0-9]+)?$//')
     case "$tok" in ''|/*|~*|*://*|..*) continue ;; esac
-    case "$tok" in */*|*.[A-Za-z]*) ;; *) continue ;; esac
+    case "$tok" in *.test.*|*.spec.*|*_test.*|test_*|*/test_*|*[Tt]ests/*|*[Tt]est/*|*__tests__*|*e2e/*|*tsconfig*.json) ;; *) continue ;; esac
     [ -e "$ROOT/$tok" ] && return 0
     td=$(dirname "$TASKS"); [ -e "$td/$tok" ] && return 0
   done < <(printf '%s' "$1" | sed -E 's/^(미검증|[Uu]nverified)//' | tr -s '`,;()[:space:]' '\n' )
   return 1
+}
+
+# ── settled ──────────────────────────────────────────────────────────
+cmd_settled() {
+  [ -f "$LOG" ] && awk -F'|' '$2 != "@assets" { last[$2] = $0 } END { for (k in last) { split(last[k], c, "|"); if (c[6] == "0" || (c[3] ~ /^shot:./ && c[6] == "shot")) { n = split(c[4], p, "/"); print c[2]; print p[n] } } }' "$LOG"
+  find_tasks
+  local id cls st
+  while IFS=$'\t' read -r id _ _ cls st; do
+    case "$cls" in
+      excluded) printf '%s\n' "$id" ;;
+      unverified) unv_has_path "$st" && printf '%s\n' "$id" ;;
+    esac
+  done < <(rows)
+  return 0
 }
 
 # ── status ───────────────────────────────────────────────────────────
@@ -1523,6 +1541,16 @@ EOS
   run status
   if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'unverified rows with no verification path'; then ok "status: an unverified row of that wording with no existing path is a defect too"
   else bad "it did not catch an unverified row with no path in that wording (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  printf '{}\n' > "$t/p/package.json"
+  printf "$uh"'| 1:30 Native | /n | unverified: simulator required — `package.json` |\n' > "$t/p/dev/active/x/tasks.md"
+  run status
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'unverified rows with no verification path'; then ok "status: an existing file that is not a test · typecheck (package.json) is no evidence (exit 1 · reason matches)"
+  else bad "it took any file as evidence (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  # settled — the judgement the gate takes: only unverified rows with evidence · excluded · evidence rows; unverified rows with no evidence and open rows are left out
+  printf "$uh"'| 1:30 Native | /n | unverified: simulator required — `src/a.test.ts` |\n| 1:31 Bad | /b | unverified: simulator required — `package.json` |\n| 1:32 Gone | /g | excluded: dropped from the plan |\n| 1:33 Todo | /t | todo |\n' > "$t/p/dev/active/x/tasks.md"
+  run settled
+  if [ "$rc" -eq 0 ] && <<<"$out" grep -qx '1:30' && <<<"$out" grep -qx '1:32' && ! <<<"$out" grep -qx '1:31' && ! <<<"$out" grep -qx '1:33'; then ok "settled: unverified rows with evidence · excluded rows count as closed; unverified rows with no evidence · open rows are left out"
+  else bad "settled judges differently from status (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
 
   # 8. No table → undecidable (not a block)
   printf '# tasks\n\n## Slices\n' > "$t/p/dev/active/x/tasks.md"
@@ -1540,8 +1568,8 @@ CMD="${1:-}"; [ $# -gt 0 ] && shift
 case "$CMD" in
   -h|--help|'') sed -n '2,/^set -uo/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//'; [ -n "$CMD" ] && exit 0 || exit 2 ;;
   --self-test) run_self_test ;;
-  plan|compare|assets|fields|status) ;;
-  *) printf 'unknown command: %s (plan · compare · assets · fields · status · --self-test)\n' "$CMD" >&2; exit 2 ;;
+  plan|compare|assets|fields|status|settled) ;;
+  *) printf 'unknown command: %s (plan · compare · assets · fields · status · settled · --self-test)\n' "$CMD" >&2; exit 2 ;;
 esac
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -1572,5 +1600,6 @@ case "$CMD" in
   assets)  cmd_assets ;;
   fields)  cmd_fields ;;
   status)  cmd_status ;;
+  settled) cmd_settled ;;
 esac
 [ "$FAIL" -eq 0 ] && exit 0 || exit 1
