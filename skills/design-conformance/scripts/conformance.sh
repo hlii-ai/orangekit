@@ -6,7 +6,7 @@
 # "done · compared YYYY-MM-DD" in the table is text; an evidence line is an execution: the stop gate (a compare pass record per screen) · the reviewer · /completion-review look at the evidence lines.
 #
 #   conformance.sh plan    [--tasks <tasks.md>] [--bundle <directory>]
-#       Screen rows not yet compared, with the preview PNG path. Exit 1 if any row remains
+#       Screen rows not yet compared, with the preview PNG path, plus groups of remaining rows with the same name · route (candidates to compare through one representative). Exit 1 if any row remains
 #   conformance.sh compare --screen <screen id> --url <URL> [--preview <PNG>] [--viewport mobile] [--ready <selector>] [--insecure-origin-ok]
 #                          [--state <storageState JSON>] [--setup <mjs>] [--devices fake] [--allow-status <code,…>]
 #       Composes the implementation screenshot and the preview into one image with ui-probe --compare and leaves one evidence line. The same run **really clicks the input fields** —
@@ -46,8 +46,8 @@
 #       --closing counts unfinished rows as defects too (when closing the work). Also, if there are rows closed as done and no unfinished row, there must be **asset-check evidence**
 #       (the latest line of `assets` with exit code 0) — missing or 1 is a defect
 #   conformance.sh settled [--tasks <tasks.md>]
-#       The judgement the stop gate asks for — the ids of closed screens (for comparison evidence, the preview file name too), one per line: comparison pass evidence · excluded rows · unverified rows with an evidence path.
-#       It uses the same functions as status (rows · the evidence judgement · unv_has_path) — if the gate counts on its own, one of them becomes false
+#       The judgement the stop gate asks for — the ids of closed screens (for comparison evidence, the preview file name too), one per line: comparison pass evidence · excluded rows · unverified rows with an evidence path · same screens whose representative was compared.
+#       It uses the same functions as status (resolved_rows · ev_scan · unv_has_path) — if the gate counts on its own, one of them becomes false
 #   conformance.sh --self-test      proves that fixtures with planted defects fail for the intended reason
 #   conformance.sh -h | --help
 #
@@ -56,9 +56,12 @@
 #   A line left with --shot has `shot:<control test file>` in field 3 and `shot` in field 6 (without --acted it is `shot` in field 3 and `look` in field 6 — it does not close). When undecidable (no node · playwright, no composite PNG) **no line is left**.
 #   **Evidence carries the result, not the run**: a row counts as compared only when field 6 of the **latest** line for its screen id is `0`, or field 3 is `shot:…` and field 6 is `shot`. If the latest line has
 #   any other code (ui-probe reported defects: 1) it is "defects left after comparison" — it does not close (fix, compare again with the same command, and the new line becomes the latest).
+#   A clean line counts only if the composite PNG · screenshot in field 5 exists (a hand-written line · deleted evidence is "a line with no evidence file").
 #   `assets` also leaves one line in the same file on every run: field 2 is `@assets`, field 6 the exit code (0 · 1; no line when undecidable). It is not counted as a screen.
 # Screen id matching rule — the **first token** of the table's first cell (backticks removed, e.g. `376:9168 Home` -> 376:9168) must equal field 2 of an evidence line character for character for that row to count as compared.
 # Row status (vocabulary): starts with `excluded|n/a` (or the Korean 제외) = excluded · starts with `unverified` (or the Korean 미검증) = unverified (an environment with no simulator — a verification path is written instead) · starts with `done|implemented` (or the Korean 구현 · 완료) = closed · anything else (todo · missing elements · blank) = unfinished.
+#   `same screen: <id>` · `same as: <id>` (or the Korean 같은 화면 — or a status that says "same screen" and names another row's id, the old `excluded: same screen as <id>`) = same screen: it closes only when the
+#   representative row exists · the representative is not itself a same screen · the route cells are equal · the representative's latest evidence is clean. Otherwise it is unfinished (the reason is appended to the status).
 #
 # Needs: bash · awk · grep · cksum. With jq it uses manifest.json, without it it scans the screen documents (screens/**.md).
 #           compare --url needs node + playwright (ui-probe's requirement) — without them it is undecidable (exit 2) and no evidence is left.
@@ -124,8 +127,10 @@ load_manifest() {
   return 0
 }
 
-# Screen map table -> "id<TAB>name<TAB>route<TAB>class<TAB>status". Class: excluded · unverified · closed · open
+# Screen map table -> "id<TAB>name<TAB>route<TAB>class<TAB>status". Class: excluded · unverified · closed · open · alias=<representative id>
 # This file is canonical for the section title and status vocabulary (the stop gate does not read the table itself — it asks `settled`).
+# Same screen: `same screen: <id>` · `same as: <id>` · `같은 화면: <id>`, or a status that says "same screen" and names another row's id (the old `excluded: same screen as <id>`) —
+# it closes only once the representative is compared (resolved_rows). The row pointed at is looked up after every id has been read, so it is printed in END
 rows() {
   [ -n "$TASKS" ] && [ -f "$TASKS" ] || return 0
   awk '
@@ -145,17 +150,64 @@ rows() {
       else if (low ~ /^(미검증|unverified)/) cls = "unverified"
       else if (low ~ /^(구현|완료|done|implemented)/) cls = "closed"
       if (id == "" || id ~ /^\{/) next          # the template placeholder row
-      printf "%s\t%s\t%s\t%s\t%s\n", id, name, route, cls, st
+      k++; I[k] = id; N[k] = name; R[k] = route; C[k] = cls; S[k] = st; L[k] = low; has[id] = 1
+    }
+    function tok(t) { gsub(/[`*,;()\[\]]/, "", t); sub(/(와|과)$/, "", t); return t }
+    END {
+      for (i = 1; i <= k; i++) {
+        low = L[i]; tg = ""
+        if (low ~ /^(같은 화면|same screen|same as)[ \t]*:/) { t = low; sub(/^[^:]*:[ \t]*/, "", t); sub(/[ \t].*$/, "", t); tg = tok(t); if (tg == "") tg = "?" }
+        else if (low ~ /같은 화면|same screen/) {
+          m = split(S[i], w, /[ \t]+/)
+          for (j = 1; j <= m; j++) { t = tok(w[j]); if (t != "" && t != I[i] && (t in has)) { tg = t; break } }
+        }
+        if (tg != "") C[i] = "alias=" tg
+        printf "%s\t%s\t%s\t%s\t%s\n", I[i], N[i], R[i], C[i], S[i]
+      }
     }' "$TASKS"
 }
-# What the **latest** evidence line of a screen id says: none (no line · a looked-only line) · clean (field 6 is 0 · a shot with a control test attached) · defect (any other code — ui-probe reported defects).
+# Evidence lines -> "id<TAB>judgement<TAB>preview file name" — one **latest** line per screen id. Judgement: none (a looked-only line) · clean (field 6 is 0 · a shot with a control test attached) ·
+# defect (any other code — ui-probe reported defects) · nofile (the result is clean but the composite PNG · screenshot of that line is missing — it is not counted as evidence).
 # The stop gate (build-gate 2-r) takes this judgement through `settled` — if the two count differently, one of them becomes false
-ev_state() {
-  [ -f "$LOG" ] || { printf 'none'; return 0; }
-  awk -F'|' -v id="$1" '$2 == id { c = $6; u = $3; f = 1 } END { if (!f || c == "look" || (c == "shot" && u !~ /^shot:./)) print "none"; else if (c == "0" || c == "shot") print "clean"; else print "defect" }' "$LOG"
+ev_scan() {
+  [ -f "$LOG" ] || return 0
+  awk -F'|' -v root="$ROOT" '
+    function there(f,  x, r) { if (f == "" || f == "-") return 0
+      r = (getline x < f); close(f); if (r >= 0) return 1
+      if (f !~ /^\//) { f = root "/" f; r = (getline x < f); close(f); if (r >= 0) return 1 }
+      return 0 }
+    $2 != "@assets" && $2 != "" { last[$2] = $0 }
+    END { for (k in last) { split(last[k], c, "|"); s = "defect"
+      if (c[6] == "look" || (c[6] == "shot" && c[3] !~ /^shot:./)) s = "none"
+      else if (c[6] == "0" || c[6] == "shot") s = (there(c[5]) ? "clean" : "nofile")
+      n = split(c[4], p, "/"); printf "%s\t%s\t%s\n", k, s, p[n] } }' "$LOG"
   return 0
 }
-has_evidence() { [ "$(ev_state "$1")" = clean ]; }
+# Table rows + evidence judgement + same-screen resolution -> "id<TAB>name<TAB>route<TAB>class<TAB>evidence<TAB>status". plan · status · settled use this one function.
+# Class: excluded · unverified · closed · open · same (a same screen closed by its representative's comparison) · wait (the representative is not compared yet) · alias (no representative · a chain · different route).
+# A same screen closes only when (a) the representative row exists and is not itself (b) the representative is not a same screen again (c) the route cells are equal character for character (d) the representative's latest evidence is clean
+resolved_rows() {
+  { ev_scan; printf '@@\n'; rows; } | awk -F'\t' '
+    !p && $0 == "@@" { p = 1; next }
+    !p { ev[$1] = $2; next }
+    { k++; I[k] = $1; N[k] = $2; R[k] = $3; C[k] = $4; S[k] = $5; at[$1] = k }
+    function nz(v) { return v == "" ? "-" : v }
+    END {
+      for (i = 1; i <= k; i++) {
+        e = (I[i] in ev) ? ev[I[i]] : "none"; c = C[i]; s = S[i]
+        if (c ~ /^alias=/) {
+          t = substr(c, 7); j = (t in at) ? at[t] : 0
+          if (!j || t == I[i]) { c = "alias"; s = s " ⟶ the representative row is not in the table (" t ")" }
+          else if (C[j] ~ /^alias=/) { c = "alias"; s = s " ⟶ the representative " t " is a same screen too — chains are not accepted (point at the real representative)" }
+          else if (R[j] != R[i]) { c = "alias"; s = s " ⟶ the route differs from the representative (" nz(R[i]) " ≠ " nz(R[j]) ") — if it is a different screen, compare it separately" }
+          else if (((t in ev) ? ev[t] : "") != "clean") { c = "wait"; s = s " ⟶ the representative " t " has not been compared yet" }
+          else c = "same"
+        }
+        printf "%s\t%s\t%s\t%s\t%s\t%s\n", I[i], nz(N[i]), nz(R[i]), c, e, nz(s)
+      }
+    }'
+  return 0
+}
 asset_state() {   # the latest line of the asset-check evidence: none · 0 · 1 (anything else)
   [ -f "$LOG" ] || { printf 'none'; return 0; }
   awk -F'|' '$2 == "@assets" { c = $6; f = 1 } END { if (!f) print "none"; else if (c == "0") print "0"; else print "1" }' "$LOG"
@@ -189,7 +241,7 @@ screen_field() {   # $1 id  $2 preview|file
 need_table() {
   find_tasks
   [ -n "$TASKS" ] && [ -f "$TASKS" ] || die2 "could not find tasks.md" "pass it with --tasks <path> (default dev/active/*/tasks.md)"
-  ROWS=$(rows)
+  ROWS=$(resolved_rows)
   [ -n "$ROWS" ] || die2 "$TASKS has no \"## Screen map\" table" "the table comes from the tasks.md template of /dev-docs-generator — list every bundle screen as a row, then run again"
   return 0
 }
@@ -199,22 +251,37 @@ cmd_plan() {
   need_table; find_bundle; load_manifest
   sec "Comparison plan — $(printf '%s' "$TASKS" | sed "s#^$ROOT/##")"
   [ -n "$BUNDLE" ] && printf "  bundle: %s\n" "$BUNDLE" || warn "could not find a design bundle — cannot give preview paths" "pass it with --bundle <directory>"
-  local id name route cls st prev left=0 seen=0 es cmpdef=0
-  while IFS=$'\t' read -r id name route cls st; do
+  local id name route cls es st prev left=0 seen=0 cmpdef=0 wait=0 todo=""
+  while IFS=$'\t' read -r id name route cls es st; do
     [ -n "$id" ] || continue
-    [ "$cls" = excluded ] && continue
-    [ "$cls" = unverified ] && continue   # an environment with no simulator — the comparison is done where there is one (status looks at the verification path written instead)
-    es=$(ev_state "$id")
+    case "$cls" in
+      excluded|unverified) continue ;;   # unverified: an environment with no simulator — the comparison is done where there is one (status looks at the verification path written instead)
+      same) seen=$((seen+1)); continue ;;
+      wait) wait=$((wait+1)); continue ;;   # the representative is in this plan — comparing it closes these too
+      alias) left=$((left+1)); printf "  ${C_R}same-screen mark does not close${C_0} — %s: %s\n" "$id" "$st"; continue ;;
+    esac
     if [ "$es" = clean ]; then seen=$((seen+1)); continue; fi
-    left=$((left+1))
+    left=$((left+1)); todo="$todo$id"$'\t'"$name"$'\t'"$route"$'\n'
     [ "$es" = defect ] && { cmpdef=$((cmpdef+1)); printf "  ${C_R}defects left after comparison${C_0} — %s: fix and compare again with the same command\n" "$id"; }
+    [ "$es" = nofile ] && printf "  ${C_Y}evidence file missing${C_0} — %s: the composite PNG · screenshot the latest line points at is gone (compare again)\n" "$id"
     prev=$(screen_field "$id" preview)
     if [ -n "$prev" ] && [ -f "$BUNDLE/$prev" ]; then printf "  %s  %s  %s  [%s]\n      preview: %s\n" "$id" "$name" "$route" "$st" "$BUNDLE/$prev"
     else printf "  %s  %s  %s  [%s]\n      ${C_Y}no preview${C_0} — the bundle has no screen document or PNG for this id (pass one with --preview)\n" "$id" "$name" "$route" "$st"; fi
   done <<< "$ROWS"
+  # Remaining rows with the same name (ignoring surrounding whitespace · case) and route — may be drafts · platform variants · old versions
+  local groups; groups=$(printf '%s' "$todo" | awk -F'\t' '$1 != "" { k = tolower($2) "\t" $3; n[k]++; if (!(k in nm)) nm[k] = $2; rt[k] = $3
+      if (n[k] <= 8) ids[k] = ids[k] (n[k] > 1 ? ", " : "") $1; else if (n[k] == 9) ids[k] = ids[k] ", …" }
+    END { for (k in n) if (n[k] > 1) { printf "    %s  %s  (%d rows): %s\n", nm[k], rt[k], n[k], ids[k] } }' | sort)
+  if [ -n "$groups" ]; then
+    sec "Remaining rows with the same name · route"
+    printf '%s\n' "$groups" | head -20
+    [ "$(printf '%s\n' "$groups" | wc -l | tr -d ' ')" -gt 20 ] && printf "    … and %s more groups\n" "$(( $(printf '%s\n' "$groups" | wc -l | tr -d ' ') - 20 ))"
+    printf "  If they look the same, compare one as the representative and write the other rows as \`same screen: <representative id>\` (they close through its evidence · the routes must be equal).\n  If the state differs (empty list · error · open sheet), make each state with --setup and compare them separately\n"
+  fi
   sec "Summary"
-  printf "  with comparison evidence %s · rows remaining %s (of which defects left after comparison %s)\n" "$seen" "$left" "$cmpdef"
-  [ "$left" -eq 0 ] && { ok "no row is left to compare"; return 0; }
+  printf "  with comparison evidence %s · rows remaining %s (of which defects left after comparison %s) · same screens waiting for their representative %s\n" "$seen" "$left" "$cmpdef" "$wait"
+  [ "$left" -eq 0 ] && [ "$wait" -eq 0 ] && { ok "no row is left to compare"; return 0; }
+  [ "$left" -eq 0 ] && { bad "${wait} same screens waiting for their representative — the representative has not been compared" "status shows the representative id"; return 0; }
   bad "${left} screens not yet compared or with defects left" "for each screen: bring the app up → conformance.sh compare --screen <id> --url <URL> → open the composite PNG yourself"
   return 0
 }
@@ -238,11 +305,11 @@ cmd_compare() {
   local stamp; stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   if [ -n "$SHOT" ]; then
     [ -s "$SHOT" ] || die2 "the screenshot file is missing or empty: $SHOT"
-    # One picture does not close several screens — there was a run that pasted a few photos onto 28 screens in 3 seconds (2026-12). If it looks the same, `excluded: same screen as <id>` is the right record
+    # One picture does not close several screens — there was a run that pasted a few photos onto 28 screens in 3 seconds (2026-12). If it looks the same, `same screen: <id>` is the right record (it closes through the representative's evidence)
     local sum other; sum=$(cksum < "$SHOT" | tr ' ' '-')
     other=$(awk -F'\t' -v s="$sum" -v id="$SCREEN" '$1 == s && $2 != id { print $2; exit }' "$sd/conformance-shots.tsv" 2>/dev/null)
     if [ -n "$other" ]; then
-      bad "this screenshot was already used as evidence for screen $other — no evidence line is left" "make that screen's state and take a new one. If it really is the same screen, write the table row as \`excluded: same screen as $other\`"; return 0
+      bad "this screenshot was already used as evidence for screen $other — no evidence line is left" "make that screen's state and take a new one. If it really is the same screen, write the table row as \`same screen: $other\` (the routes must be equal)"; return 0
     fi
     sec "Evidence recorded — $SCREEN"
     if [ -z "$ACTED" ]; then
@@ -266,10 +333,10 @@ cmd_compare() {
   [ -n "$probe" ] && [ -f "$probe" ] || die2 "could not find ui-probe.sh" "it must be in the same plugin as the ui-ux-design skill (ORANGEKIT_UI_PROBE can give the path)"
   # Each screen gets its own directory — ui-probe's default location keeps only the last 5 runs, so the PNG an evidence line points at would vanish
   local out="$sd/conformance/$(printf '%s' "$SCREEN" | tr -c 'A-Za-z0-9._-' '-')"
-  mkdir -p "$out" 2>/dev/null || die2 "cannot create the evidence directory: $out"
-  rm -f "$out"/compare-*.png 2>/dev/null
+  # The new run is received in a side directory and moved in only on success — deleting first would let a re-comparison that ends undecidable destroy the composite PNG of the previous latest line
+  local new="$out/.run"; rm -rf "$new"; mkdir -p "$new" 2>/dev/null || die2 "cannot create the evidence directory: $out"
   local rc=0
-  set -- --url "$URL" --viewport "$VIEWPORT" --compare "$prev" --out "$out"
+  set -- --url "$URL" --viewport "$VIEWPORT" --compare "$prev" --out "$new"
   [ -n "$READY" ] && set -- "$@" --ready "$READY"
   [ "$INSECURE" -eq 1 ] && set -- "$@" --insecure-origin-ok
   [ -n "$STATE" ] && set -- "$@" --state "$STATE"
@@ -278,13 +345,15 @@ cmd_compare() {
   [ -n "$ALLOW_STATUS" ] && set -- "$@" --allow-status "$ALLOW_STATUS"
   # Pass the state directory so that ui-probe's self-install tools directory (<state dir>/tools) belongs to this project
   ORANGEKIT_STATE_DIR="$sd" bash "$probe" "$@" || rc=$?
-  local cmp; cmp=$(ls "$out"/compare-*.png 2>/dev/null | head -1)
+  local cmp; cmp=$(ls "$new"/compare-*.png 2>/dev/null | head -1)
   if [ "$rc" -eq 2 ] || [ -z "$cmp" ] || [ ! -s "$cmp" ]; then
+    rm -rf "$new"
     printf '\nundecidable: no composite PNG was made (ui-probe exit %s) — **no evidence line is left**.\n' "$rc" >&2
     printf '  ui-probe installs the browser by itself — if even the install failed, see the "auto-install" reason above (run again after installing). Check the URL connection too.\n' >&2
     printf '  This row has not been compared — do not write "compared" in the table. **A missing browser is not a reason to skip the comparison**: install it, or if that fails report it as blocked and leave the row open.\n' >&2
     exit 2
   fi
+  rm -f "$out"/compare-*.png; mv "$new"/* "$out"/ 2>/dev/null; rm -rf "$new"; cmp="$out/$(basename "$cmp")"
   printf '%s|%s|%s|%s|%s|%s\n' "$stamp" "$SCREEN" "$URL" "$prev" "$cmp" "$rc" >> "$LOG"
   sec "Evidence recorded — $SCREEN"
   ok "1 evidence line → $(printf '%s' "$LOG" | sed "s#^$ROOT/##")"
@@ -842,9 +911,9 @@ cmd_assets() {
   local tmp; tmp=$(mktemp -d 2>/dev/null) || die2 "cannot create a temporary directory"
   local id name route cls st file nscreens=0 nodoc=0
   : > "$tmp/req"      # screen id<TAB>kind (image|crop|icon)<TAB>bundle-relative path<TAB>(for crop) source sheet path
-  while IFS=$'\t' read -r id name route cls st; do
+  while IFS=$'\t' read -r id name route cls _ st; do
     [ -n "$id" ] || continue
-    [ "$cls" = excluded ] && continue
+    case "$cls" in excluded|same|wait|alias) continue ;; esac   # a same screen leaves the assets to its representative
     case "$(printf '%s' "$st" | tr 'A-Z' 'a-z')" in todo*|'') continue ;; esac
     file=$(screen_field "$id" file)
     if [ -z "$file" ] || [ ! -f "$BUNDLE/$file" ]; then nodoc=$((nodoc+1)); continue; fi
@@ -955,43 +1024,47 @@ unv_has_path() {
 
 # ── settled ──────────────────────────────────────────────────────────
 cmd_settled() {
-  [ -f "$LOG" ] && awk -F'|' '$2 != "@assets" { last[$2] = $0 } END { for (k in last) { split(last[k], c, "|"); if (c[6] == "0" || (c[3] ~ /^shot:./ && c[6] == "shot")) { n = split(c[4], p, "/"); print c[2]; print p[n] } } }' "$LOG"
+  ev_scan | awk -F'\t' '$2 == "clean" { print $1; if ($3 != "") print $3 }'
   find_tasks
   local id cls st
-  while IFS=$'\t' read -r id _ _ cls st; do
+  while IFS=$'\t' read -r id _ _ cls _ st; do
     case "$cls" in
-      excluded) printf '%s\n' "$id" ;;
+      excluded|same) printf '%s\n' "$id" ;;
       unverified) unv_has_path "$st" && printf '%s\n' "$id" ;;
     esac
-  done < <(rows)
+  done < <(resolved_rows)
   return 0
 }
 
 # ── status ───────────────────────────────────────────────────────────
 cmd_status() {
   need_table
-  local id name route cls st total=0 ev=0 noev=0 open=0 excl=0 norec=0 cmpdef=0 closed=0 es
+  local id name route cls st total=0 ev=0 noev=0 open=0 excl=0 norec=0 cmpdef=0 closed=0 es same=0 nofile=0
   local noev_list="" open_list="" def_list="" unv=0 unvbad=0 unv_list="" unvbad_list=""
-  while IFS=$'\t' read -r id name route cls st; do
+  while IFS=$'\t' read -r id name route cls es st; do
     [ -n "$id" ] || continue
     total=$((total+1))
+    [ "$es" = nofile ] && nofile=$((nofile+1))
     case "$cls" in
       excluded) excl=$((excl+1)) ;;
+      same) same=$((same+1)) ;;
       unverified)
         unv=$((unv+1)); unv_list="$unv_list      $id $name  [$st]"$'\n'
         unv_has_path "$st" || { unvbad=$((unvbad+1)); unvbad_list="$unvbad_list      $id $name  [$st]"$'\n'; } ;;
       closed)
-        closed=$((closed+1)); es=$(ev_state "$id")
+        closed=$((closed+1))
         if [ "$es" = clean ]; then
           ev=$((ev+1))
           <<<"$st" grep -qE '(대조|compared|verified)[^|]*[0-9]{4}-[0-9]{2}-[0-9]{2}' || norec=$((norec+1))
         elif [ "$es" = defect ]; then cmpdef=$((cmpdef+1)); [ "$cmpdef" -le 12 ] && def_list="$def_list      $id $name"$'\n'
         else noev=$((noev+1)); [ "$noev" -le 12 ] && noev_list="$noev_list      $id $name"$'\n'; fi ;;
-      *) open=$((open+1)); [ "$open" -le 12 ] && open_list="$open_list      $id $name  [$st]"$'\n' ;;
+      *) open=$((open+1)); [ "$open" -le 12 ] && open_list="$open_list      $id $name  [$st]"$'\n' ;;   # open · wait · alias (the same-screen mark does not close — the reason is appended to the status)
     esac
   done <<< "$ROWS"
   sec "Screen comparison status — $(printf '%s' "$TASKS" | sed "s#^$ROOT/##")"
-  printf "  rows %s · with comparison evidence %s · comparison defects left %s · closed as done with no evidence %s · unfinished %s · unverified %s · excluded %s\n" "$total" "$ev" "$cmpdef" "$noev" "$open" "$unv" "$excl"
+  printf "  rows %s · with comparison evidence %s · comparison defects left %s · closed as done with no evidence %s · unfinished %s · unverified %s · excluded %s · same screen %s\n" "$total" "$ev" "$cmpdef" "$noev" "$open" "$unv" "$excl" "$same"
+  [ "$same" -gt 0 ] && ok "${same} same screens — closed through the representative's comparison (the representative's latest evidence · the same route)"
+  [ "$nofile" -gt 0 ] && warn "${nofile} evidence lines with no evidence file — the composite PNG · screenshot the latest line points at is missing, so it is not counted" "compare that screen again with the same command"
   if [ "$noev" -gt 0 ]; then
     bad "${noev} screens closed as \"done\" with no comparison evidence — drawn != the same as the design" "compare with conformance.sh compare and close only after looking at the composite PNG (with no evidence line it counts as not compared)"
     printf '%s' "$noev_list"; [ "$noev" -gt 12 ] && printf "      … and %s more\n" "$((noev - 12))"
@@ -1551,6 +1624,31 @@ EOS
   run settled
   if [ "$rc" -eq 0 ] && <<<"$out" grep -qx '1:30' && <<<"$out" grep -qx '1:32' && ! <<<"$out" grep -qx '1:31' && ! <<<"$out" grep -qx '1:33'; then ok "settled: unverified rows with evidence · excluded rows count as closed; unverified rows with no evidence · open rows are left out"
   else bad "settled judges differently from status (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+
+  # 7y. Same screen — closes only through the representative's latest evidence · the same route (chains · a missing representative · a different route · an uncompared representative stay open). The old `excluded: same screen as <id>` is the same
+  local L="$t/p/.claude/.orangekit/conformance.log"; printf 'png' > "$t/c51.png"; printf 'png' > "$t/c53.png"
+  printf "$uh"'| 5:1 Card | /c | done · compared 2026-01-02 |\n| 5:2 Card | /c | same screen: 5:1 |\n| 5:3 List | /l | todo |\n| 5:4 List | /l | same screen: `5:3` |\n| 5:5 Card | /other | same screen: 5:1 |\n| 5:6 Card | /c | same screen: 5:2 |\n| 5:7 List | /l | excluded: same screen as 5:3 |\n| 5:8 Card | /c | excluded: same screen as 5:1 |\n| 5:9 Gone | /g | same screen: 9:9 |\n| 5:10 list | /l | todo |\n' > "$t/p/dev/active/x/tasks.md"
+  printf '2026-01-05T00:00:00Z|5:1|http://x/|%s|%s|0\n' "$B/assets/screens/1-10.png" "$t/c51.png" >> "$L"
+  run status --closing
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q '2 same screens — closed through' && <<<"$out" grep -q '5:4 List.*the representative 5:3 has not been compared yet' && <<<"$out" grep -q '5:7 List.*the representative 5:3 has not been compared yet' \
+     && <<<"$out" grep -q '5:5 Card.*the route differs from the representative' && <<<"$out" grep -q '5:6 Card.*chains are not accepted' && <<<"$out" grep -q '5:9 Gone.*the representative row is not in the table'; then
+    ok "status --closing: closes only same screens whose representative was compared, and blocks an uncompared representative · a different route · a chain · a missing representative with the reason (the old excluded form included · exit 1)"
+  else bad "the same-screen judgement is wrong (exit $rc)" "$(printf '%s' "$out" | tail -14)"; fi
+  run settled
+  if <<<"$out" grep -qx '5:2' && <<<"$out" grep -qx '5:8' && ! <<<"$out" grep -qxE '5:(4|5|6|7|9)'; then ok "settled: gives only the closed same screens — the old \`excluded: same screen as <id>\` drops out too without the representative's evidence"
+  else bad "settled gave a same screen that is not closed" "$(printf '%s' "$out" | tr '\n' ' ')"; fi
+  run plan --bundle "$B"
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'same screens waiting for their representative 2' && ! <<<"$out" grep -q '^  5:4 ' && <<<"$out" grep -q 'same-screen mark does not close.*5:5' && <<<"$out" grep -q 'List  /l  (2 rows): 5:3, 5:10'; then
+    ok "plan: only counts same screens waiting for their representative, and groups remaining rows with the same name · route to recommend comparing one representative"
+  else bad "the plan output for same screens · groups is wrong (exit $rc)" "$(printf '%s' "$out" | tail -14)"; fi
+  printf '2026-01-05T00:00:01Z|5:3|http://x/|%s|%s|0\n' "$B/assets/screens/1-10.png" "$t/c53.png" >> "$L"
+  run settled
+  if <<<"$out" grep -qx '5:4' && <<<"$out" grep -qx '5:7'; then ok "settled: comparing the representative closes the waiting same screens with it"; else bad "same screens did not close after the representative was compared" "$(printf '%s' "$out" | tr '\n' ' ')"; fi
+  rm -f "$t/c51.png"; run status
+  if <<<"$out" grep -q '1 evidence lines with no evidence file'; then run settled
+    if ! <<<"$out" grep -qxE '5:(1|2|8)' && <<<"$out" grep -qx '5:3'; then ok "when the composite PNG of an evidence line is missing, neither that screen nor the same screens that use it as representative close"
+    else bad "a line with no evidence file closed a screen" "$(printf '%s' "$out" | tr '\n' ' ')"; fi
+  else bad "a line with no evidence file was not counted" "$(printf '%s' "$out" | tail -8)"; fi
 
   # 8. No table → undecidable (not a block)
   printf '# tasks\n\n## Slices\n' > "$t/p/dev/active/x/tasks.md"

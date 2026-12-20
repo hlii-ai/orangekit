@@ -40,6 +40,12 @@ bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" plan
 It lists the rows that are not excluded and have no comparison evidence, with the preview PNG path. If you are closing a single slice, only that slice's
 rows are the target; if you are closing the whole work, all of them are. Run the script (no need to read it) — options are in `--help`.
 
+A bundle holds drafts · platform variants · old versions together — `plan` shows the remaining rows with the same name · route in groups. If they look the same, compare one as the representative and write the
+other rows as `same screen: <representative id>`. Such a row closes **only through the representative's latest evidence** — the route cell must equal the representative's,
+and it is not accepted if the representative is itself a same screen (a chain). The old `excluded: same screen as <id>` follows the same rule. Screens in a different state (empty list · error · open sheet) are compared separately.
+If many rows remain after grouping (roughly 40 or more), split them by route group among several delegates — each delegate uses its own app run (its own port · its own test DB) and the same
+`--setup` state preparation, and the evidence lines all append to the same `conformance.log`. When closing your group, run `plan` again and check that no row is left for those routes.
+
 ## 3. For each screen — compare → fix → compare again
 
 Bring the app up with the built-in `/run` (this skill does not start a server). Then, one screen at a time:
@@ -66,7 +72,7 @@ see whether a journey test exists that presses the place the user presses, and w
 
 **Fix the differences, then compare again with the same command.** If `compare` ended with ui-probe defects (exit 1), that is not a comparison that closes the row —
 evidence carries the result, so if the **latest line** is a defect code the row is "defects left after comparison" (fix and run the same command again → the new line is the latest). When no difference is left, change that row of the table to `done · compared YYYY-MM-DD`.
-A difference you leave on purpose is written `missing elements: <what> — <reason>`, and a screen you will not build `excluded: <reason>`.
+A difference you leave on purpose is written `missing elements: <what> — <reason>`, a screen you will not build `excluded: <reason>`, and a screen that looks the same as its representative `same screen: <representative id>`.
 The canonical notation is `.claude/rules/ui-design.md` §0.
 
 - A difference that comes from data (names · numbers · dates) is not a difference. Look at structure · pictures · layout
@@ -130,5 +136,5 @@ leave the remaining rows as they are and report "N screens not compared" — an 
 ## The evidence line
 
 `conformance.sh compare` leaves one line per comparison in `.claude/.orangekit/conformance.log`:
-`time|screen id|URL|preview|composite PNG|ui-probe exit code` (`assets` leaves `time|@assets|…|exit code`). A row closes only when field 6 of the **latest line** for its screen id is `0`, or it is a screenshot line with a control test attached (field 3 `shot:<file>` · field 6 `shot`). `look` is a line that only looked at the shape.
+`time|screen id|URL|preview|composite PNG|ui-probe exit code` (`assets` leaves `time|@assets|…|exit code`). A row closes only when field 6 of the **latest line** for its screen id is `0`, or it is a screenshot line with a control test attached (field 3 `shot:<file>` · field 6 `shot`) — and the composite PNG · screenshot that line points at must exist (otherwise "a line with no evidence file"). `look` is a line that only looked at the shape.
 Do not write this file by hand — it is evidence only if it is the trace of a run.

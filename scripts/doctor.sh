@@ -3600,7 +3600,7 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
       printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"%s"}' "$vt" "$1" \
         | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null || true
     }
-    rreset() { rm -rf "${up:?}/dev" "${up:?}/apps" "$up/orangekit.config.json" "$up/package.json" "$up/.claude/.orangekit/conformance.log" "$up/.claude/.orangekit/usage-test.log"; mkdir -p "$up/dev/docs/prd" "$up/dev/active/feat"
+    rreset() { rm -rf "${up:?}/dev" "${up:?}/apps" "$up/orangekit.config.json" "$up/package.json" "$up/.claude/.orangekit/conformance.log" "$up/.claude/.orangekit/usage-test.log" "${up:?}/.claude/.orangekit/usage-runs"; mkdir -p "$up/dev/docs/prd" "$up/dev/active/feat"
       printf '# Task\n\nPRD: dev/docs/prd/prd.md\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n\n### S1\n- [ ] a\n' > "$up/dev/active/feat/tasks.md"; }
     rcheck() {   # $1 label $2 block|pass $3 text the reason must contain when blocked (when pass: text that must be absent · empty = not checked) $4 output
       if <<<"$4" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
@@ -3636,15 +3636,15 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     mkdir -p "$up/apps/mobile"; rcheck "every declared folder exists" pass "" "$(rrun r5)"
     rreset; rdir="$up/dev/docs/design/figma/x"; mkdir -p "$rdir"
     printf '{"schema":1,"screens":[{"id":"1:1","name":"Home","preview":"assets/screens/1-1.png"},{"id":"1:2","name":"Login","preview":"assets/screens/1-2.png"}]}\n' > "$rdir/manifest.json"
-    mkdir -p "$up/.claude/.orangekit"; printf '2026-12-15T00:00:00Z|S-home|http://x/|%s/assets/screens/1-1.png|/tmp/c.png|0\n' "$rdir" > "$up/.claude/.orangekit/conformance.log"
+    mkdir -p "$up/.claude/.orangekit"; printf png > "$up/c.png"; printf png > "$up/c2.png"; printf png > "$up/c3.png"; printf png > "$up/c4.png"; printf '2026-12-15T00:00:00Z|S-home|http://x/|%s/assets/screens/1-1.png|'"$up"/c.png'|0\n' "$rdir" > "$up/.claude/.orangekit/conformance.log"
     rcheck "only 1 of 2 design screens passed conformance" block "1 of 2 design screens" "$(rrun r6)"
-    printf '2026-12-15T00:00:01Z|S-login|http://x/login|%s/assets/screens/1-2.png|/tmp/c2.png|1\n' "$rdir" >> "$up/.claude/.orangekit/conformance.log"
+    printf '2026-12-15T00:00:01Z|S-login|http://x/login|%s/assets/screens/1-2.png|'"$up"/c2.png'|1\n' "$rdir" >> "$up/.claude/.orangekit/conformance.log"
     rcheck "compared but with a defect (exit code 1) — not a pass" block "1 of 2 design screens" "$(rrun r7)"
-    printf '2026-12-15T00:00:02Z|S-login|http://x/login|%s/assets/screens/1-2.png|/tmp/c3.png|0\n' "$rdir" >> "$up/.claude/.orangekit/conformance.log"
+    printf '2026-12-15T00:00:02Z|S-login|http://x/login|%s/assets/screens/1-2.png|'"$up"/c3.png'|0\n' "$rdir" >> "$up/.claude/.orangekit/conformance.log"
     rcheck "the latest comparison of every screen passed" pass "" "$(rrun r8)"
     printf '{"schema":1,"screens":[{"id":"1:1","name":"Home","preview":"assets/screens/1-1.png"},{"id":"1:3","name":"Sheet"}]}\n' > "$rdir/manifest.json"
     rcheck "a screen with no preview (1:3) — announced by id and name, not a fake name (null)" block "1:3 Sheet" "$(rrun r8b)"
-    printf '2026-12-15T00:00:03Z|1:3|http://x/sheet|-|/tmp/c4.png|0\n' >> "$up/.claude/.orangekit/conformance.log"
+    printf '2026-12-15T00:00:03Z|1:3|http://x/sheet|-|'"$up"/c4.png'|0\n' >> "$up/.claude/.orangekit/conformance.log"
     rcheck "a screen with no preview is also closed by the conformance-pass record of its screen id" pass "" "$(rrun r8c)"
     # unverified · excluded rows — judged in one place, conformance.sh settled (when the gate counted on its own, a rightly unverified screen stayed remaining forever · 3.57.9 review)
     printf '{"schema":1,"screens":[{"id":"1:1","name":"Home","preview":"assets/screens/1-1.png"},{"id":"1:4","name":"Native"},{"id":"1:5","name":"Gone"}]}\n' > "$rdir/manifest.json"
@@ -3665,9 +3665,21 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     printf '# Task\n\nPRD: dev/docs/prd/prd.md\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n\n### S1\n- [ ] a\n' > "$up/dev/active/feat/tasks.md"
     rreset; cp "$ufx/prd/prd.md" "$up/dev/docs/prd/prd.md"
     rcheck "the PRD has features but no usage-test flow" block "Feature verification: " "$(rrun r9)"
-    jq '.flows[0].covers += ["FR-004"] | .excluded = []' "$ufx/flow-ok.json" > "$up/dev/active/feat/usage-flows.json"; rh=$(cksum < "$up/dev/active/feat/usage-flows.json" | awk '{ print $1 }')
-    jq -r '.flows[].id' "$up/dev/active/feat/usage-flows.json" | while IFS= read -r rf; do printf '2026-12-15T00:00:00Z|%s|pass|1|0|0/0|0|desktop:chromium|-|%s|0|0|0|0\n' "$rf" "$rh"; done > "$up/.claude/.orangekit/usage-test.log"
-    rcheck "every flow passed (the current flow file's hash)" pass "" "$(rrun r10)"
+    # upass <flow file> <time> [result] — exactly the shape usage-test.sh leaves: a line per flow (flow hash · run id) + the run record usage-runs/<id>.json, and one recheck (@recheck) line
+    upass() { local _o _id _h _r; mkdir -p "$up/.claude/.orangekit/usage-runs"
+      while IFS= read -r _o; do _id=$(jq -r '.id' <<<"$_o"); _h=$(printf '%s\n' "$_o" | cksum | awk '{ print $1 }'); _r="r-$_id-$RANDOM"
+        printf '%s|%s|%s|1|0|0/0|0|desktop:chromium|-|%s|0|0|0|0|%s\n' "$2" "$_id" "${3:-pass}" "$_h" "$_r" >> "$up/.claude/.orangekit/usage-test.log"
+        jq -n --arg id "$_id" --arg h "$_h" --arg r "${3:-pass}" '{id: $id, platform: "desktop:chromium", hash: $h, result: $r}' > "$up/.claude/.orangekit/usage-runs/$_r.json"; done < <(jq -c '.flows[]' "$1")
+      printf '%s|@recheck|pass|0|0|0/0|0|*|-|0|0|0|0|0|-\n' "$2" >> "$up/.claude/.orangekit/usage-test.log"; }
+    jq '.flows[0].covers += ["FR-004"] | .excluded = []' "$ufx/flow-ok.json" > "$up/dev/active/feat/usage-flows.json"
+    : > "$up/.claude/.orangekit/usage-test.log"; upass "$up/dev/active/feat/usage-flows.json" 2026-12-15T00:00:00Z
+    rcheck "every flow passed (flow hash · run record · recheck)" pass "" "$(rrun r10)"
+    sed -i.bak '/|@recheck|/d' "$up/.claude/.orangekit/usage-test.log" && rm -f "$up/.claude/.orangekit/usage-test.log.bak"
+    rcheck "every feature passed, but no random sample was re-run" block "Recheck:" "$(rrun r10r)"
+    printf '2026-12-15T00:00:00Z|@recheck|pass|0|0|0/0|0|*|-|0|0|0|0|0|-\n' >> "$up/.claude/.orangekit/usage-test.log"
+    mv "$up/.claude/.orangekit/usage-runs" "$up/.claude/.orangekit/usage-runs.off"
+    rcheck "there are pass lines but no run record (lines written by hand) — not counted" block "2 pass lines with no run record" "$(rrun r10s)"
+    mv "$up/.claude/.orangekit/usage-runs.off" "$up/.claude/.orangekit/usage-runs"
     sed -i.bak 's/^2026-12-15T00:00:00Z/2026-12-02T00:00:00Z/' "$up/.claude/.orangekit/usage-test.log" && rm -f "$up/.claude/.orangekit/usage-test.log.bak"
     rcheck "the pass lines are older than the last source edit (not used again after the fix)" block "only passes that ran after the last source edit" "$(rrun r10b)"
     # only a plainly named file in a test directory (e2e/home.ts) was edited later — the product is unchanged, so the passes are not wiped (product source edit 01:00:01 · pass 01:00:04 · test edit 01:00:07)
@@ -3679,22 +3691,21 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     rcheck "only a test-directory file (e2e/) was edited after the pass — the passes still count" pass "" "$(printf '{"stop_hook_active":false,"transcript_path":"%s","session_id":"r10c"}' "$vt" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null || true)"
     rm -rf "$up/e2e"
     sed -i.bak 's/^2026-12-03T01:00:04Z/2026-12-15T00:00:00Z/' "$up/.claude/.orangekit/usage-test.log" && rm -f "$up/.claude/.orangekit/usage-test.log.bak"
-    rf=$(jq -r '.flows[0].id' "$up/dev/active/feat/usage-flows.json"); printf '2026-12-15T00:00:09Z|%s|fail|1|0|0/0|0|desktop:chromium|-|%s|0|0|0|0\n' "$rf" "$rh" >> "$up/.claude/.orangekit/usage-test.log"
+    jq '.flows = [.flows[0]]' "$up/dev/active/feat/usage-flows.json" > "$up/one.json"; upass "$up/one.json" 2026-12-15T00:00:09Z fail; rm -f "$up/one.json"
     rcheck "the latest result of one flow is a failure" block "Feature verification" "$(rrun r11)"
-    cp "$ufx/flow-ok.json" "$up/dev/active/feat/usage-flows.json"; rh=$(cksum < "$up/dev/active/feat/usage-flows.json" | awk '{ print $1 }')
-    jq -r '.flows[].id' "$up/dev/active/feat/usage-flows.json" | while IFS= read -r rf; do printf '2026-12-15T00:00:00Z|%s|pass|1|0|0/0|0|desktop:chromium|-|%s|0|0|0|0\n' "$rf" "$rh"; done > "$up/.claude/.orangekit/usage-test.log"
+    cp "$ufx/flow-ok.json" "$up/dev/active/feat/usage-flows.json"
+    : > "$up/.claude/.orangekit/usage-test.log"; upass "$up/dev/active/feat/usage-flows.json" 2026-12-15T00:00:00Z
     rcheck "a feature (FR-004) is dropped via the flow file's \"excluded\" and the rest pass — excluded is not a pass (counted separately as an excluded-with-a-reason among what is left)" block "1 excluded with a reason" "$(rrun r12)"
-    printf '2026-12-15T00:00:00Z|old|pass|1|0|0/0|0|desktop:chromium|-|999|0|0|0|0\n' > "$up/.claude/.orangekit/usage-test.log"
-    rcheck "the flow file was edited and not rerun (only the old hash exists)" block "Feature verification" "$(rrun r13)"
+    jq '.flows[0].covers += ["FR-004"] | .excluded = [] | .flows[0].name = "edited flow"' "$ufx/flow-ok.json" > "$up/dev/active/feat/usage-flows.json"
+    rcheck "a flow was edited and not rerun (that flow has only the old hash)" block "Feature verification" "$(rrun r13)"
     # two active works — the passes of the two flow files are combined
     mkdir -p "$up/dev/active/feat2"
     jq '.flows = [.flows[0]] | .flows[0].covers += ["FR-004"] | .excluded = []' "$ufx/flow-ok.json" > "$up/dev/active/feat/usage-flows.json"
     jq '.flows = .flows[1:] | .excluded = []' "$ufx/flow-ok.json" > "$up/dev/active/feat2/usage-flows.json"
     : > "$up/.claude/.orangekit/usage-test.log"
-    for rfile in "$up/dev/active/feat/usage-flows.json" "$up/dev/active/feat2/usage-flows.json"; do rh=$(cksum < "$rfile" | awk '{ print $1 }')
-      jq -r '.flows[].id' "$rfile" | while IFS= read -r rf; do printf '2026-12-15T00:00:00Z|%s|pass|1|0|0/0|0|desktop:chromium|-|%s|0|0|0|0\n' "$rf" "$rh"; done >> "$up/.claude/.orangekit/usage-test.log"; done
+    for rfile in "$up/dev/active/feat/usage-flows.json" "$up/dev/active/feat2/usage-flows.json"; do upass "$rfile" 2026-12-15T00:00:00Z; done
     rcheck "even when flow files are split per work, the passes are combined" pass "" "$(rrun r14)"
-    rreset; rm -rf "${up:?}/dev"; unset -f rrun rreset rcheck
+    rreset; rm -rf "${up:?}/dev"; unset -f rrun rreset rcheck upass
     rm -rf "${up:?}/dev" "$up"/.claude/.orangekit/transcript-index.g* "$up"/.claude/.orangekit/transcript-index.k*
     unset -f gts gE gB gline gsub
   fi

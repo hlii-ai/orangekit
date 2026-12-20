@@ -11,6 +11,8 @@
 #   usage-test.sh --flows <flows.json> --base <URL> [options]
 #   usage-test.sh --scaffold --prd <PRD file|directory>     prints a flow skeleton (JSON) from the PRD — one flow per screen (the "Screen" column of §3.1), a mistake-path slot (wrong · fix) per input field (F-)
 #   usage-test.sh --coverage-only --flows <flows.json> --prd <…>   judges only coverage, without a browser (exit 0 · 1)
+#   usage-test.sh --recheck [n] --flows <…> --base <URL> [options]   **the script picks at random** n of the flows that passed (default max(5, 10%)), runs them again and leaves an `@recheck` line
+#   usage-test.sh --settled --flows <…> [--since <ISO8601>]       prints the flow ids counted as passes (the latest pass with a matching run record) — the judge the stop gate reads. Also prints `@recheck` if a recheck exists
 #
 #   --flows <JSON>      the flow definition ("Flow file" below). Required
 #   --base <URL>        the app address (http(s):// or file://). A flow's `go` is a path relative to this address. Required
@@ -22,6 +24,10 @@
 #   --allow-status <code[:path-prefix],…>  an intended response declared by the contract (e.g. 401 · 404:/api/) is not counted as a failed request
 #   --no-sweep          do not run the ui-probe sweep (I1~I11) for each screen (by default it runs — only for screens whose URL can be opened directly). The number of screens switched off is left in the summary line
 #   --prd <path>        the PRD that is the basis of coverage (a file or a directory). Default: <project>/dev/docs/prd if it exists. If there is none, or no §3.1 · §3.4 table, it is undecidable — it says so and skips (not a defect)
+#   --ids <id,…>        run only these flows of the flow file (the file stays as it is — no copy is made)
+#   --vars <JSON|file>  fills `${KEY}` in a flow's strings at run time ({"KEY":"value"}). The hash is taken from the flow before filling
+#   --setup <command>   per flow, first runs `<command> <flow id>` (environment USAGE_PLATFORM) and runs that one flow with its output JSON {"vars":{…},"state":"<storageState>"} —
+#                       for when each flow needs a fresh account · a one-time token. A flow whose setup failed is left as an unverified line
 #   --timeout <seconds> the wait for one step. Default 8
 #   --json              the result JSON instead of a report
 #   --self-test
@@ -43,16 +49,18 @@
 #
 # Verdict (one flow): pass = 0 dead-end screens · 0 failed mistake paths · 0 failed steps · 0 console error/exception/failed request · 0 screen-sweep (ui-probe) defects · ≥1 screen.
 #       **Actions are done by a person's hands** (press only what is visible, drag to what is off screen with the wheel · a finger, and a covered control cannot be pressed — no shortcuts). Each screen marker is checked for reachability at two heights (mobile 844 → 667 · desktop default → 600):
-#       a control that does not move the screen when dragged is the fourth dead-end type `unreachable` — not waived by deadEndOk, and the flow fails through the existing dead-end count cell (the summary line stays at 14 cells).
+#       a control that does not move the screen when dragged is the fourth dead-end type `unreachable` — not waived by deadEndOk, and the flow fails through the existing dead-end count cell (the summary line cells are unchanged).
 #       fail = any of those. A flow with 0 mistake paths is pass but the mistake-path cell of the summary line is `0/0` (H5 only reports it).
 # Coverage (PRD basis): a required PRD id that is in no flow's covers and not in excluded · an input field with no mistake-path slot is "not covered" — this run is exit 1 and the not-covered cell of the summary line is that count. A skeleton with values still starting with `TODO` is not run.
 # Platform: auto (default) runs once per platform the PRD declares (`ui-probe.sh --print-platforms` — "iOS and Android" is both). Desktop is 1280x800, ios · android are a device description + 390x844.
 # Undecidable: if node · jq · playwright (or webkit) is missing, or the flow file is missing, or there are 0 flows, exit 2 — "unverified: reason + install command". A summary line is left per flow with the result `unverified` + the reason (neither a pass nor a defect — the stop gate counts only pass lines as covered).
 #
-# Summary line (read by the stop gate per PRD id) — `<state dir>/usage-test.log`, one line per (flow · platform), `|` 14 cells (10~14 are appended cells — an old reader reads only the first 9):
-#     ISO8601(UTC)|flow id|pass or fail|screen count|dead-end count|mistake paths failed/total|runtime error count|platform:engine|unverified memo (- if none)|flow file hash|dead-end waiver count|sweep-off screen count|not-covered count|PRD exclusion count
-#   hash = the first cell of `cksum` (the content of the flow file) — the stop gate accepts only the line whose hash equals the current flow file's (if you change the flow, you must run it again).
-#   The **latest** line for the same flow id · platform is its result. Fix it and run again with the same command and the new line becomes the latest.
+# Summary line (read by the stop gate per PRD id) — `<state dir>/usage-test.log`, one line per (flow · platform), `|` 15 cells (10~15 are appended cells — an old reader reads only the first 9):
+#     ISO8601(UTC)|flow id|pass or fail|screen count|dead-end count|mistake paths failed/total|runtime error count|platform:engine|unverified memo (- if none)|flow hash|dead-end waiver count|sweep-off screen count|not-covered count|PRD exclusion count|run id
+#   flow hash = the first cell of `cksum` of that flow object (`jq -c`) — if you change a flow, only that flow is run again (the passes of other flows stay).
+#   run id = `<state dir>/usage-runs/<run id>.json` — the record of a run this script made (flow object · result · screens). **Only a line whose record matches counts as a pass** (`--settled`) —
+#   if the checker does not fit, do not fix or rewrite the evidence lines: wrap this script (--ids · --vars · --setup), and if that still fails leave `harness defect: …` in the completion report.
+#   The **latest** line for the same flow id · platform is its result. Fix it and run again with the same command and the new line becomes the latest. An `@recheck` line = a recheck (the memo cell holds the run ids that were re-run).
 #
 # Exit codes: 0 = every flow passes · 1 = defects · 2 = undecidable (tool missing · input error)
 set -uo pipefail   # no -e: every check runs to the end and a full report is given
@@ -79,6 +87,7 @@ TOOLS_DIR="$STATE_DIR/tools"
 LOG="$STATE_DIR/usage-test.log"
 
 FLOWS=""; BASE=""; PLATFORM_OPT=""; OUT=""; REPORT=""; STATE=""; IGNORE=""; ALLOW=""; SWEEP=1; TIMEOUT=8; JSON_ONLY=0; MODE=run; PRD_OPT=""
+IDS=""; VARS="{}"; SETUP=""; SINCE=""; RECHECK_N=0; RUN_IDS=""; RUN_SEQ=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --flows) FLOWS="${2:-}"; shift 2 || exit 2 ;;
@@ -93,6 +102,12 @@ while [ $# -gt 0 ]; do
     --timeout) TIMEOUT=$(num "${2:-8}"); shift 2 || exit 2 ;;
     --json) JSON_ONLY=1; shift ;;
     --prd) PRD_OPT="${2:-}"; shift 2 || exit 2 ;;
+    --ids) IDS="${2:-}"; shift 2 || exit 2 ;;
+    --vars) VARS="${2:-}"; shift 2 || exit 2; [ -f "$VARS" ] && VARS=$(cat "$VARS") ;;
+    --setup) SETUP="${2:-}"; shift 2 || exit 2 ;;
+    --since) SINCE="${2:-}"; shift 2 || exit 2 ;;
+    --settled) MODE=settled; shift ;;
+    --recheck) MODE=recheck; case "${2:-}" in [0-9]*) RECHECK_N=$(num "$2"); shift ;; esac; shift ;;
     --scaffold) MODE=scaffold; shift ;;
     --coverage-only) MODE=coverage; shift ;;
     --self-test) MODE=selftest; shift ;;
@@ -105,14 +120,44 @@ undecidable() {   # $1 reason $2 path (install command etc.) — unverified (nei
   printf 'undecidable — %s\n' "$1" >&2
   # When the flows can be read, leave one `unverified` line per flow — with no line it was not tested, and an unverified line does not cover anything. When they cannot be read (no flows · no jq) there is no line to leave
   if [ "$MODE" = run ] && [ -f "$FLOWS" ] && command -v jq >/dev/null 2>&1; then
-    local _fh _id; _fh=$(cksum < "$FLOWS" 2>/dev/null | awk '{ print $1 }')
-    mkdir -p "$STATE_DIR" 2>/dev/null
-    jq -r '.flows[]?.id // empty' "$FLOWS" 2>/dev/null | while IFS= read -r _id; do
-      printf '%s|%s|unverified|0|0|0/0|0|%s:-|%s|%s|0|0|0|0\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_id" "${PLATFORM:-any}" "$(printf '%s' "$1" | tr '|\n' '  ')" "${_fh:-0}" >> "$LOG" 2>/dev/null
+    local _id _fh; mkdir -p "$STATE_DIR" 2>/dev/null
+    flow_hashes | while IFS=$'\t' read -r _id _fh; do
+      { [ -z "$IDS" ] || case ",$IDS," in *",$_id,"*) true ;; *) false ;; esac; } || continue
+      unv_line "$_id" "$1" "$_fh"
     done
   fi
   [ -n "${2:-}" ] && printf 'unverified: %s\n' "$2" >&2
   exit 2
+}
+
+unv_line() {   # $1 flow id $2 reason $3 flow hash — one unverified line
+  printf '%s|%s|unverified|0|0|0/0|0|%s:-|%s|%s|0|0|0|0|-\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "${PLATFORM:-any}" "$(printf '%s' "$2" | tr '|\n' '  ')" "${3:-0}" >> "$LOG" 2>/dev/null
+  return 0
+}
+# Per flow `id<TAB>hash` — the hash is the cksum of the flow object (jq -c). Changing one flow changes only that flow's hash
+flow_hashes() {
+  jq -c '.flows[]? | select(.id != null)' "$FLOWS" 2>/dev/null | while IFS= read -r _o; do
+    printf '%s\t%s\n' "$(printf '%s' "$_o" | jq -r '.id')" "$(printf '%s\n' "$_o" | cksum | awk '{ print $1 }')"
+  done
+}
+# The flow ids counted as passes — the latest line of each (flow · platform) (current flow hash · after --since) is a pass and the record of its run id matches the line. One platform failing drops the flow.
+# A pass with no record is not counted and is reported on stderr as `unattested <id> <platform>`. If a recheck (@recheck pass, after --since) exists, `@recheck` is printed too
+settled() {
+  local hm k res rid id pl h; hm=$(mktemp); flow_hashes > "$hm"
+  awk -F'|' -v e="$SINCE" '
+    FNR == NR { split($0, a, "\t"); h[a[1]] = a[2]; next }
+    e != "" && substr($1, 1, 19) < substr(e, 1, 19) { next }
+    $2 == "@recheck" { if ($3 == "pass") rc = 1; next }
+    ($2 in h) && $10 == h[$2] { last[$2 "|" $8] = $3 "|" $15 }
+    END { for (k in last) print k "|" last[k] "|" h[substr(k, 1, index(k, "|") - 1)]; if (rc) print "@recheck|*|pass|-|-" }' "$hm" "$LOG" 2>/dev/null \
+  | while IFS='|' read -r id pl res rid h; do
+      if [ "$id" = "@recheck" ]; then printf '@recheck\tok\n'; continue; fi
+      if [ "$res" != pass ]; then printf '%s\tbad\n' "$id"; continue; fi
+      if [ -n "$rid" ] && [ "$rid" != - ] && jq -e --arg id "$id" --arg p "$pl" --arg h "$h" '.id == $id and .platform == $p and .hash == $h and .result == "pass"' "$STATE_DIR/usage-runs/$rid.json" >/dev/null 2>&1; then
+        printf '%s\tok\n' "$id"
+      else printf 'unattested %s %s\n' "$id" "$pl" >&2; printf '%s\tbad\n' "$id"; fi
+    done | awk -F'\t' '$2 == "bad" { b[$1] = 1 } $2 == "ok" { o[$1] = 1 } END { for (i in o) if (!(i in b)) print i }' | sort
+  rm -f "$hm"; return 0
 }
 
 # ── Extract the test scope from the PRD (the basis of coverage) ─────────────────────────────
@@ -221,15 +266,18 @@ skeleton: usage-test.sh --scaffold --prd <PRD>. What is really not done goes in 
   return 0
 }
 
-# $1 flows file $2 base $3 out $4 platform $5 engine → RESULT(JSON)
+# $1 flows file $2 base $3 out $4 platform $5 engine $6 flow id list (comma · all if empty) $7 values to fill (JSON) $8 storageState → RESULT(JSON)
 run_runner() {
   local cfg
   cfg=$(node -e '
-    const [flows,base,out,platform,engine,tools,state,ignore,allow,timeout]=process.argv.slice(1);
+    const [flows,base,out,platform,engine,tools,state,ignore,allow,timeout,ids,vars]=process.argv.slice(1);
     const f=JSON.parse(require("fs").readFileSync(flows,"utf8")); const dir=require("path").dirname(require("path").resolve(flows));
+    const want=ids.split(",").filter(Boolean), V=JSON.parse(vars||"{}");
+    const sub=v=>typeof v==="string"?v.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g,(m,k)=>k in V?String(V[k]):m):Array.isArray(v)?v.map(sub):v&&typeof v==="object"?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,sub(x)])):v;
+    f.flows=(f.flows||[]).filter(x=>!want.length||want.includes(x.id)).map(sub);
     const allowStatus=allow.split(",").map(s=>s.trim()).filter(Boolean).map(s=>{const i=s.indexOf(":");return {code:Number(i<0?s:s.slice(0,i)),prefix:i<0?null:s.slice(i+1).trim()||null};}).filter(a=>a.code>=100&&a.code<600);
     process.stdout.write(JSON.stringify({flows:f.flows||[],base,out,dir,platform:platform==="desktop"?null:platform,engine,toolsDir:tools,state:state||null,ignore:ignore||null,allowStatus,timeout:Number(timeout)}));
-  ' "$1" "$2" "$3" "$4" "$5" "$TOOLS_DIR" "$STATE" "$IGNORE" "$ALLOW" "$TIMEOUT") || return 2
+  ' "$1" "$2" "$3" "$4" "$5" "$TOOLS_DIR" "${8:-}" "$IGNORE" "$ALLOW" "$TIMEOUT" "${6:-}" "${7:-}") || return 2
   # The config is passed as a file — with many flows a single argument exceeded Linux's argument length limit (128KiB) and the runner could not start (run10: the flow file had to be split to run)
   local cf rc=0; cf=$(mktemp) || return 2; printf '%s' "$cfg" > "$cf"
   RESULT=$(node "$RUNNER" "@$cf" 2>/dev/null) || rc=$?; rm -f "$cf"; return "$rc"
@@ -259,9 +307,9 @@ report() {
   if [ "$REPORT_N" -eq 0 ]; then printf '%s\n' "$hdr" > "$md" 2>/dev/null || md=/dev/null; else printf '\n%s\n' "$hdr" >> "$md" 2>/dev/null || md=/dev/null; fi
   REPORT_N=$((REPORT_N+1))
   n=$(num "$(printf '%s' "$j" | jq -r '.flows|length')")
-  fh=$(cksum < "$FLOWS" 2>/dev/null | awk '{ print $1 }')
   for ((i=0;i<n;i++)); do
     fid=$(printf '%s' "$j" | jq -r ".flows[$i].id"); fname=$(printf '%s' "$j" | jq -r ".flows[$i].name")
+    fh=$(awk -F'\t' -v i="$fid" '$1 == i { print $2; exit }' <<<"$FH_MAP")
     screens=$(num "$(printf '%s' "$j" | jq -r ".flows[$i].screens|length")")
     dead=$(num "$(printf '%s' "$j" | jq -r "[.flows[$i].screens[]|select(.dead)]|length")")
     mt=$(num "$(printf '%s' "$j" | jq -r ".flows[$i].mistakes|length")")
@@ -290,7 +338,14 @@ report() {
     [ "$COV_UNCOV" -gt 0 ] && bad "not covered ${COV_UNCOV}, so this flow is not counted as a pass (\"PRD coverage\" above)"
     local fnote memo; fnote=$(printf '%s' "$j" | jq -r ".flows[$i].note // empty"); [ -z "$fnote" ] || skip "$fnote"
     memo="${unv}${unv:+${fnote:+ · }}${fnote}"; [ -n "$memo" ] || memo=-
-    line=$(printf '%s|%s|%s|%s|%s|%s/%s|%s|%s|%s|%s|%s|%s|%s|%s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$fid" "$res" "$screens" "$dead" "$mf" "$mt" "$rt" "$plat" "$(printf '%s' "$memo" | tr '|\n' '  ')" "${fh:-0}" "$wv" "$so" "$COV_UNCOV" "$COV_EXC")
+    # Run record — the proof of what this script really ran (flow object · result · screens). The stop gate counts only lines whose record matches (--settled)
+    local ts rid; ts=$(date -u +%Y-%m-%dT%H:%M:%SZ); RUN_SEQ=$((RUN_SEQ+1)); rid="$(date -u +%Y%m%dT%H%M%SZ)-$$-$RUN_SEQ"
+    mkdir -p "$STATE_DIR/usage-runs" 2>/dev/null
+    jq -n --arg run "$rid" --arg id "$fid" --arg p "$plat" --arg h "${fh:-0}" --arg r "$res" --arg t "$ts" --arg b "$BASE" --arg su "$SETUP" \
+      --argjson flow "$(jq -c --arg id "$fid" 'first(.flows[] | select(.id == $id))' "$FLOWS")" --argjson o "$(printf '%s' "$j" | jq -c --argjson i "$i" '.flows[$i] | {screens: [.screens[]? | {id, url, dead: (.dead != null)}], mistakes: [.mistakes[]? | {kind, ok}], stepFail, contact}')" \
+      '{run: $run, id: $id, platform: $p, hash: $h, result: $r, time: $t, base: $b, setup: (if $su == "" then null else $su end), flow: $flow, outcome: $o}' > "$STATE_DIR/usage-runs/$rid.json" 2>/dev/null || rid=-
+    RUN_IDS="${RUN_IDS:+$RUN_IDS }$rid"
+    line=$(printf '%s|%s|%s|%s|%s|%s/%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$ts" "$fid" "$res" "$screens" "$dead" "$mf" "$mt" "$rt" "$plat" "$(printf '%s' "$memo" | tr '|\n' '  ')" "${fh:-0}" "$wv" "$so" "$COV_UNCOV" "$COV_EXC" "$rid")
     printf '%s\n' "$line" >> "$LOG" 2>/dev/null || true
     printf '| %s | %s | %s | %s | %s/%s | %s | %s |\n' "$fid" "$res" "$screens" "$dead" "$mf" "$mt" "$rt" "$sd" >> "$md"
     [ "$res" = fail ] && USAGE_FAILED=$((USAGE_FAILED+1))
@@ -351,6 +406,22 @@ run_self_test() {
   rc=0; ro=$(cr "$t/scaf.json") || rc=$?
   if [ "$rc" -eq 1 ] && <<<"$ro" grep -q 'TODO'; then ok "an unfilled skeleton (TODO slots) → exit 1 (it does not run)"; else bad "a skeleton with TODO left passed (exit $rc)" "$ro"; fi
 
+  sec "Pass recognition (--settled — without a browser; a planted forgery must drop out for the intended reason)"
+  local sd="$t/ss" h0 h1; mkdir -p "$sd/usage-runs"
+  h0=$(jq -c '.flows[0]' "$fx/flow-ok.json" | cksum | awk '{ print $1 }'); h1=$(jq -c '.flows[1]' "$fx/flow-ok.json" | cksum | awk '{ print $1 }')
+  printf '2026-12-15T00:00:00Z|F-ok|pass|1|0|0/0|0|desktop:chromium|-|%s|0|0|0|0|r0\n2026-12-15T00:00:00Z|F-ok-back|pass|1|0|0/0|0|desktop:chromium|-|%s|0|0|0|0|r1\n' "$h0" "$h1" > "$sd/usage-test.log"
+  jq -n --arg h "$h0" '{id: "F-ok", platform: "desktop:chromium", hash: $h, result: "pass"}' > "$sd/usage-runs/r0.json"
+  ro=$(ORANGEKIT_STATE_DIR="$sd" bash "$SELF_ABS" --settled --flows "$fx/flow-ok.json" 2>"$t/ss.err" | paste -sd ' ' -)
+  [ "$ro" = F-ok ] && grep -q 'unattested F-ok-back' "$t/ss.err" && ok "a pass line with no run record (a hand-written line) is not counted and is reported as unattested" || bad "a pass with no record was accepted: $ro" "$(cat "$t/ss.err")"
+  jq -n --arg h "$h1" '{id: "F-ok-back", platform: "desktop:chromium", hash: $h, result: "fail"}' > "$sd/usage-runs/r1.json"
+  [ "$(ORANGEKIT_STATE_DIR="$sd" bash "$SELF_ABS" --settled --flows "$fx/flow-ok.json" 2>/dev/null | paste -sd ' ' -)" = F-ok ] && ok "the record's result is fail but only the line says pass — not counted" || bad "a line and a record that disagree were accepted"
+  jq '.flows[1].name = "changed flow"' "$fx/flow-ok.json" > "$t/edit1.json"
+  jq -n --arg h "$h1" '{id: "F-ok-back", platform: "desktop:chromium", hash: $h, result: "pass"}' > "$sd/usage-runs/r1.json"
+  [ "$(ORANGEKIT_STATE_DIR="$sd" bash "$SELF_ABS" --settled --flows "$t/edit1.json" 2>/dev/null | paste -sd ' ' -)" = F-ok ] && ok "changing one flow (F-ok-back) drops only that flow, and the pass of the other flow (F-ok) stays" || bad "the per-flow hashes are off"
+  [ -z "$(ORANGEKIT_STATE_DIR="$sd" bash "$SELF_ABS" --settled --flows "$fx/flow-ok.json" --since 2026-12-16T00:00:00Z 2>/dev/null)" ] && ok "only lines that ran after --since count" || bad "a pass before --since was accepted"
+  printf '2026-12-16T00:00:00Z|@recheck|pass|0|0|0/0|0|*|r0|0|0|0|0|0|-\n' >> "$sd/usage-test.log"
+  [ "$(ORANGEKIT_STATE_DIR="$sd" bash "$SELF_ABS" --settled --flows "$fx/flow-ok.json" --since 2026-12-16T00:00:00Z 2>/dev/null)" = "@recheck" ] && ok "a recheck (@recheck pass) after --since makes it print @recheck" || bad "@recheck was not printed"
+
   local port srv; port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])' 2>/dev/null)
   [ -n "$port" ] || { skip "cannot start a static server (python3) — flow execution unverified"; rm -rf "$t"; return 0; }
   (cd "$fx" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) & srv=$!
@@ -369,9 +440,28 @@ run_self_test() {
   [ "$(printf '%s' "$ro" | jq -r '[.flows[0].mistakes[].kind]|join(",")')" = "wrong,fix,double,back,reload" ] && ok "ran 5 mistake paths (a wrong value · fixing · pressing twice · back · reload)" || bad "the list of mistake paths run is off" "$(printf '%s' "$ro" | jq -c '[.flows[0].mistakes[]|{kind,ok,why}]')"
   [ -s "$(printf '%s' "$ro" | jq -r '.flows[0].contact // empty')" ] && ok "one screen sheet (contact.png) was made" || bad "there is no screen sheet"
   [ "$(awk -F'|' '$2=="F-ok"{print $3}' "$t/st/usage-test.log" 2>/dev/null | tail -1)" = pass ] && ok "summary line: F-ok|pass" || bad "the summary line is missing or not pass" "$(cat "$t/st/usage-test.log" 2>/dev/null)"
-  [ "$(awk -F'|' '$2=="F-ok"{print NF}' "$t/st/usage-test.log" | tail -1)" = 14 ] && ok "summary line has 14 cells (the first 9 + hash · waivers · sweep off · not covered · exclusions)" || bad "the summary line is not 14 cells" "$(cat "$t/st/usage-test.log" 2>/dev/null)"
-  local lh; lh=$(awk -F'|' '$2=="F-ok"{print $10"|"$11"|"$12"|"$13"|"$14}' "$t/st/usage-test.log" | tail -1)
-  [ "$lh" = "$(cksum < "$fx/flow-ok.json" | awk '{ print $1 }')|0|3|0|1" ] && ok "summary line hash = the flow file's cksum · waivers 0 · sweep off 3 (--no-sweep: the screen count) · not covered 0 · PRD exclusions 1" || bad "the trailing cells of the summary line are off: $lh"
+  [ "$(awk -F'|' '$2=="F-ok"{print NF}' "$t/st/usage-test.log" | tail -1)" = 15 ] && ok "summary line has 15 cells (the first 9 + hash · waivers · sweep off · not covered · exclusions · run id)" || bad "the summary line is not 15 cells" "$(cat "$t/st/usage-test.log" 2>/dev/null)"
+  local lh rid; lh=$(awk -F'|' '$2=="F-ok"{print $10"|"$11"|"$12"|"$13"|"$14}' "$t/st/usage-test.log" | tail -1)
+  [ "$lh" = "$(jq -c '.flows[0]' "$fx/flow-ok.json" | cksum | awk '{ print $1 }')|0|3|0|1" ] && ok "summary line hash = the cksum of that flow object · waivers 0 · sweep off 3 (--no-sweep: the screen count) · not covered 0 · PRD exclusions 1" || bad "the trailing cells of the summary line are off: $lh"
+  rid=$(awk -F'|' '$2=="F-ok"{print $15}' "$t/st/usage-test.log" | tail -1)
+  jq -e '.id == "F-ok" and .result == "pass" and .flow.id == "F-ok" and (.outcome.screens | length) == 3' "$t/st/usage-runs/$rid.json" >/dev/null 2>&1 && ok "run record usage-runs/<run id>.json — flow object · result · 3 screens" || bad "the run record is missing or differs from the line" "$rid $(head -c 300 "$t/st/usage-runs/$rid.json" 2>/dev/null)"
+  [ "$(ORANGEKIT_STATE_DIR="$t/st" bash "$SELF_ABS" --settled --flows "$fx/flow-ok.json" 2>/dev/null | paste -sd ' ' -)" = "F-ok F-ok-back" ] && ok "--settled: 2 passes whose records match" || bad "--settled did not count the passes" "$(ORANGEKIT_STATE_DIR="$t/st" bash "$SELF_ABS" --settled --flows "$fx/flow-ok.json" 2>&1)"
+
+  sec "--ids · --vars · --setup · --recheck (only some flows with no copy · fill at run time · per-flow setup · random recheck)"
+  jq '.flows[1].steps[0].go = "${START}"' "$fx/flow-ok.json" > "$fx/.flow-vars.json"   # put next to the fixture so the relative path (ok/…) is based on the same directory
+  rc=0; ORANGEKIT_STATE_DIR="$t/sv" bash "$SELF_ABS" --flows "$fx/.flow-vars.json" --ids F-ok-back --vars '{"START":"ok/form.html"}' --base "$base" --prd "$fx/prd" --platform desktop --no-sweep --json >/dev/null 2>&1 || rc=$?
+  lh=$(cut -d'|' -f2,3 "$t/sv/usage-test.log" 2>/dev/null | paste -sd ' ' -)
+  [ "$rc" -eq 0 ] && [ "$lh" = "F-ok-back|pass" ] && ok "--ids F-ok-back + --vars START → only that flow ran, \${START} was filled, and it passed" || bad "--ids · --vars are off (exit $rc): $lh" "$(cat "$t/sv/usage-test.log" 2>/dev/null)"
+  [ "$(awk -F'|' '{print $10}' "$t/sv/usage-test.log" | tail -1)" = "$(jq -c '.flows[1]' "$fx/.flow-vars.json" | cksum | awk '{ print $1 }')" ] && ok "the hash is taken from the flow before filling (\${START} as is)" || bad "the hash changed to the flow after filling"
+  printf '%s\n' '#!/bin/sh' '[ "$1" = F-ok-back ] || exit 3' 'printf %s "{\"vars\":{\"START\":\"ok/form.html\"}}"' > "$t/setup.sh"; chmod +x "$t/setup.sh"
+  rc=0; ORANGEKIT_STATE_DIR="$t/sp" bash "$SELF_ABS" --flows "$fx/.flow-vars.json" --setup "$t/setup.sh" --base "$base" --prd "$fx/prd" --platform desktop --no-sweep --json >/dev/null 2>&1 || rc=$?
+  lh=$(cut -d'|' -f2,3 "$t/sp/usage-test.log" 2>/dev/null | sort | paste -sd ' ' -)
+  [ "$lh" = "F-ok-back|pass F-ok|unverified" ] && ok "--setup: the flow the setup gave values to passes · the flow whose setup failed (F-ok) is unverified — it does not fold into a pass" || bad "--setup is off (exit $rc): $lh" "$(cat "$t/sp/usage-test.log" 2>/dev/null)"
+  rm -f "$fx/.flow-vars.json"
+  local rro; rc=0; rro=$(ORANGEKIT_STATE_DIR="$t/st" bash "$SELF_ABS" --recheck 1 --flows "$fx/flow-ok.json" --base "$base" --prd "$fx/prd" --platform desktop --allow-status 501:/api/ --no-sweep 2>&1) || rc=$?
+  lh=$(awk -F'|' '$2=="@recheck"{print $3"|"$9}' "$t/st/usage-test.log" | tail -1)
+  if [ "$rc" -eq 0 ] && [ "${lh%%|*}" = pass ] && [ -f "$t/st/usage-runs/${lh#pass|}.json" ] && ORANGEKIT_STATE_DIR="$t/st" bash "$SELF_ABS" --settled --flows "$fx/flow-ok.json" 2>/dev/null | grep -qx '@recheck'; then ok "--recheck 1: re-ran the 1 the script picked and left @recheck pass (memo = that run id) · --settled prints @recheck"; else bad "--recheck is off (exit $rc): $lh" "$rro"; fi
+
   [ "$(printf '%s' "$ro" | jq -r '.flows[0].viewport.width')" = 1280 ] && ok "a desktop product is used on a desktop screen (1280 wide)" || bad "it is desktop but the viewport is not 1280" "$(printf '%s' "$ro" | jq -c '.flows[0].viewport')"
   [ "$(printf '%s' "$ro" | jq -r '[.flows[1].mistakes[]|select(.kind=="back" and .ok)]|length')" = 1 ] && ok "back (preserve:true) — an app whose previous-screen input remains passes (F-ok-back)" || bad "back failed for an app that keeps the input" "$(printf '%s' "$ro" | jq -c '.flows[1].mistakes')"
 
@@ -490,6 +580,20 @@ if [ "$MODE" = scaffold ]; then scaffold; exit $?; fi
 jq -e '.flows|type=="array"' "$FLOWS" >/dev/null 2>&1 || undecidable "the flow file format is wrong (a .flows array is needed): $FLOWS"
 [ "$(num "$(jq -r '.flows|length' "$FLOWS")")" -ge 1 ] || undecidable "there are no flows at all — nothing was tested, so it is not reported as a pass" "make a flow for each screen of PRD §3.1 (--scaffold)"
 
+FH_MAP=$(flow_hashes)
+sel_ids() { if [ -n "$IDS" ]; then tr ',' '\n' <<<"$IDS" | grep -v '^$'; else cut -f1 <<<"$FH_MAP"; fi; }
+if [ "$MODE" = settled ]; then settled; exit 0; fi
+_unk=$(sel_ids | grep -vxFf <(cut -f1 <<<"$FH_MAP") | paste -sd ' ' -); [ -z "$_unk" ] || { printf 'ids not in the flow file: %s\n' "$_unk" >&2; exit 2; }
+jq -e 'type == "object"' <<<"$VARS" >/dev/null 2>&1 || { printf '%s\n' "--vars must be a JSON object (or a file of one)" >&2; exit 2; }
+if [ "$MODE" = recheck ]; then
+  # Recheck — picked **by the script** at random from the flows counted as passes (there is no person who picks). If it fails on the re-run, the new line becomes the latest and the flow drops out of the passes
+  _st=$(settled 2>/dev/null | grep -vx '@recheck'); _sn=$(grep -c . <<<"$_st")
+  [ "$_sn" -gt 0 ] || { printf 'there are no passing flows to run again — run the flows and make them pass first\n' >&2; exit 2; }
+  [ "$RECHECK_N" -gt 0 ] || { RECHECK_N=$(( (_sn + 9) / 10 )); [ "$RECHECK_N" -ge 5 ] || RECHECK_N=5; }
+  IDS=$(awk 'BEGIN { srand() } { print rand() "\t" $0 }' <<<"$_st" | sort | cut -f2 | head -n "$RECHECK_N" | paste -sd ',' -)
+  printf 'recheck: %s of %s passes — %s\n' "$(tr ',' '\n' <<<"$IDS" | grep -c .)" "$_sn" "$IDS"
+fi
+
 coverage_check
 if [ "$MODE" = coverage ]; then
   cov_print; [ "$COV_UNCOV" -gt 0 ] || [ "$COV_TODO" -gt 0 ] && exit 1
@@ -519,8 +623,17 @@ else mkdir -p "$OUT" 2>/dev/null; fi
 mkdir -p "$(dirname "$REPORT")" 2>/dev/null
 [ "$JSON_ONLY" -eq 1 ] || cov_print
 
+run_once() {   # $1 flow id list $2 values to fill $3 storageState — one run of the runner (ENGINE · PLATFORM come from the caller). Undecidable is exit 2
+  local rrc=0
+  run_runner "$FLOWS" "$BASE" "$OUT/$PLATFORM" "$PLATFORM" "$ENGINE" "$1" "$2" "$3" || rrc=$?
+  [ -n "$RESULT" ] || undecidable "the runner produced no result (node $(node --version 2>/dev/null))"
+  if [ "$rrc" -eq 2 ] || ! <<<"$RESULT" grep -q '"undecidable":null'; then
+    undecidable "$(printf '%s' "$RESULT" | jq -r '.undecidable // "reason unknown"')" "$(printf '%s' "$RESULT" | jq -r '.hint // empty')"
+  fi
+  return 0
+}
 run_platform() {   # $1 platform — one test of one platform. Undecidable is exit 2
-  local PLATFORM="$1" ENGINE=chromium UNV="$UNRUN_MEMO" prc=0 pj rrc=0 SW=""
+  local PLATFORM="$1" ENGINE=chromium UNV="$UNRUN_MEMO" prc=0 pj SW=""
   [ "$PLATFORM" = ios ] && ENGINE=webkit
   # Browser preparation — ui-probe does the self-install too (one about:blank). If webkit is missing in the end, an explicit ios is unverified (exit 2), and auto falls back to Chromium + the iPhone device description and leaves a memo
   pj=$(ORANGEKIT_STATE_DIR="$STATE_DIR" bash "$PROBE" --url about:blank --viewport mobile --interaction off --quality off --platform "$PLATFORM" --json 2>/dev/null) || prc=$?
@@ -531,10 +644,16 @@ run_platform() {   # $1 platform — one test of one platform. Undecidable is ex
     else undecidable "the browser cannot be used: $(printf '%s' "$pj" | jq -r '.undecidable // "reason unknown"' 2>/dev/null)" "npm i -D playwright && npx playwright install chromium"; fi
   fi
   RESULT=""
-  run_runner "$FLOWS" "$BASE" "$OUT/$PLATFORM" "$PLATFORM" "$ENGINE" || rrc=$?
-  [ -n "$RESULT" ] || undecidable "the runner produced no result (node $(node --version 2>/dev/null))"
-  if [ "$rrc" -eq 2 ] || ! <<<"$RESULT" grep -q '"undecidable":null'; then
-    undecidable "$(printf '%s' "$RESULT" | jq -r '.undecidable // "reason unknown"')" "$(printf '%s' "$RESULT" | jq -r '.hint // empty')"
+  if [ -z "$SETUP" ]; then run_once "$IDS" "$VARS" "$STATE"
+  else   # per flow: setup → run only that flow (a fresh account · a one-time token). The results are gathered into one bundle and given in the same report
+    local acc="[]" fid so
+    while IFS= read -r fid; do
+      so=$(USAGE_PLATFORM="$PLATFORM" sh -c "$SETUP"' "$1"' sh "$fid" 2>/dev/null) && jq -e 'type == "object"' <<<"$so" >/dev/null 2>&1 \
+        || { unv_line "$fid" "setup (--setup) failed — the flow was not run" "$(awk -F'\t' -v i="$fid" '$1 == i { print $2; exit }' <<<"$FH_MAP")"; printf '  %ssetup failed: %s — unverified%s\n' "$C_Y" "$fid" "$C_0"; continue; }
+      RESULT=""; run_once "$fid" "$(jq -c --argjson b "$VARS" '$b + (.vars // {})' <<<"$so")" "$(jq -r --arg s "$STATE" '.state // $s' <<<"$so")"
+      acc=$(printf '%s' "$RESULT" | jq -c --argjson a "$acc" '$a + .flows')
+    done < <(sel_ids)
+    RESULT=$(jq -nc --argjson f "$acc" '{flows: $f, undecidable: null}')
   fi
   [ "$SWEEP" -eq 1 ] && SW=$(sweep_screens "$RESULT" "$PLATFORM")
   if [ "$JSON_ONLY" -eq 1 ]; then
@@ -548,6 +667,10 @@ run_platform() {   # $1 platform — one test of one platform. Undecidable is ex
 }
 NFLOWS=$(jq -r '.flows|length' "$FLOWS")
 for PLATFORM in $PLATFORMS; do run_platform "$PLATFORM"; done
+if [ "$MODE" = recheck ]; then
+  _rr=pass; [ "$USAGE_FAILED" -eq 0 ] && [ "$COV_UNCOV" -eq 0 ] || _rr=fail
+  printf '%s|@recheck|%s|0|0|0/0|0|*|%s|%s|0|0|%s|%s|-\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$_rr" "${RUN_IDS:--}" "$(cksum < "$FLOWS" | awk '{ print $1 }')" "$COV_UNCOV" "$COV_EXC" >> "$LOG" 2>/dev/null || true
+fi
 [ "$JSON_ONLY" -eq 1 ] || printf "\n────────────────────────────────────────────\n  flows %s · platforms %s · failed %s · not covered %s · report %s\n\n" "$NFLOWS" "$PLATFORMS" "$USAGE_FAILED" "$COV_UNCOV" "$REPORT"
 { [ "$USAGE_FAILED" -gt 0 ] || [ "$COV_UNCOV" -gt 0 ]; } && exit 1
 exit 0

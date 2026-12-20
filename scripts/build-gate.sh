@@ -645,7 +645,7 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
     [ "${_scr_m:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Screen conformance: ${_scr_m} of ${_scr_n} design screens have no conformance-pass record yet (e.g. $(awk 'NR <= 5' <<<"$_scr_miss" | paste -sd ',' - | sed 's/,/, /g')) — compare each screen's browser result beside the design with \`/design-conformance\`"
   fi
   # Feature verification — for every PRD feature (FR) · input field (F-), did a usage-test flow that passes through it actually pass? usage-test.sh extracts the list from the PRD (the same judge).
-  # A flow file's excluded entries do not count as covered — in run10 160 flows shrank to 2 and 265 features dropped out as "excluded". A pass is the latest line of usage-test.log (the current flow file's hash).
+  # A flow file's excluded entries do not count as covered — in run10 160 flows shrank to 2 and 265 features dropped out as "excluded". A pass is `usage-test.sh --settled` (the latest line · the hash of that flow · a matching run record — the same judge).
   _UT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/skills/ui-ux-design/scripts/usage-test.sh"
   # Only the PRDs **the active work's plan points to** — so an unrelated new work folder does not pull in every finished old PRD as "not passed" (1.25.0 review)
   _UPRD=""; _uprf=$(_prd_ref_files)
@@ -654,17 +654,21 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
     if [ -n "$_UPRD" ]; then _ui=0; while IFS= read -r _f; do _ui=$((_ui + 1)); cp "$_f" "$_UPRD/$_ui-$(basename "$_f")" 2>/dev/null || true; done <<<"$_uprf"; fi
   fi
   if [ -n "$_UPRD" ] && [ -f "$_UT" ]; then
-    # Each active work may have a flow file — per file, collect only the flows whose latest lines for the current hash are all pass.
+    # Each active work may have a flow file — per file, collect only the flows counted as passes.
     # With 0 flows usage-test emits only "undecidable" and no list, so one empty flow that covers nothing is put first to receive the PRD's full list
     _ut_tmp=$(mktemp 2>/dev/null || printf '%s' "$(orangekit_state_dir)/uflows.tmp")
-    _upf=""
+    _upf=""; _unat=0; _unrc=0; _uerr=$(mktemp 2>/dev/null || printf '%s' "$(orangekit_state_dir)/usettled.err")
     for _uf in "$ORANGEKIT_ROOT"/dev/active/*/usage-flows.json; do
       [ -f "$_uf" ] || continue
-      _uh=$(cksum < "$_uf" | awk '{ print $1 }')
       # a pass line counts only if it ran **after** this session's last source edit — the same principle as 2-d (a pass not re-run after a fix is evidence about the product before the fix · run10 fix: 129 old passes were accepted as they were). The reference time is UT_EDIT_TS above (product source · edits with a known time only)
-      _upass=$({ awk -F'|' -v h="$_uh" -v e="$UT_EDIT_TS" '$10 == h && (e == "" || substr($1, 1, 19) >= substr(e, 1, 19)) { last[$2 "|" $8] = $3 } END { for (k in last) { split(k, a, "|"); if (last[k] != "pass") bad[a[1]] = 1; else seen[a[1]] = 1 } for (f in seen) if (!(f in bad)) print f }' "$(orangekit_state_dir)/usage-test.log" 2>/dev/null || true; } | sort -u)
+      # A pass line with no run record (usage-runs/) is not counted — run11: when the checker did not fit, a tool appeared that rewrote old pass lines under the new hash. The tool is free, but the evidence must be a run this script made
+      _upass=$({ CLAUDE_PROJECT_DIR="$ORANGEKIT_ROOT" ORANGEKIT_STATE_DIR="$(orangekit_state_dir)" bash "$_UT" --settled --flows "$_uf" ${UT_EDIT_TS:+--since "$UT_EDIT_TS"} 2>"$_uerr" || true; } | sort -u)
+      _unat=$((_unat + $(orangekit_num "$(grep -c '^unattested ' "$_uerr" 2>/dev/null || true)")))
+      # Recheck — a sample of passing flows that the script picked at random, re-run after the source edit (@recheck). Per flow file that has passes
+      grep -qx '@recheck' <<<"$_upass" || { [ -n "$(grep -vx '@recheck' <<<"$_upass")" ] && _unrc=$((_unrc + 1)); }
       _upf="$_upf$(jq -c --arg p "$_upass" '($p | split("\n")) as $ok | .flows[]? | select(.id as $i | $ok | index($i))' "$_uf" 2>/dev/null || true)"$'\n'
     done
+    rm -f "$_uerr" 2>/dev/null || true
     { printf '{"id":"_none","name":"none","covers":[],"steps":[{"goto":"/"}]}\n'; printf '%s' "$_upf"; } | jq -s '{flows: ., excluded: []}' > "$_ut_tmp" 2>/dev/null \
       || printf '{"flows":[{"id":"_none","name":"none","covers":[],"steps":[{"goto":"/"}]}],"excluded":[]}' > "$_ut_tmp"
     _ucov=$({ bash "$_UT" --coverage-only --flows "$_ut_tmp" --prd "$_UPRD" 2>/dev/null || true; } | { grep -oE '(FR|F)-[A-Za-z0-9_.-]+' || true; } | sort -u)
@@ -672,7 +676,8 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
     _um=$(grep -c . <<<"$_ucov" || true)
     # Of what is left, count separately the ones a flow file "excluded" with a reason (it wrote that the browser cannot confirm them) — they are not treated as passed; this only separates what is for a person to look at from what has not been done yet (run10: 53 were one lump)
     _uex=$(jq -r '(.excluded // [])[] | select(((.reason // "") | tostring | gsub("[[:space:]]"; "")) != "") | .id | tostring | sub("\\.[A-Za-z]+$"; "")' "$ORANGEKIT_ROOT"/dev/active/*/usage-flows.json 2>/dev/null | sort -u | grep -cxFf - <(printf '%s\n' "$_ucov") || true)
-    [ "${_um:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Feature verification: ${_um} PRD features · input fields have no passing usage test yet (of those, $(orangekit_num "${_uex:-0}") excluded with a reason · the rest have no test · only passes that ran after the last source edit count. e.g. $(awk 'NR <= 6' <<<"$_ucov" | tr '\n' ' ')) — build flows that really use them in the browser with \`usage-test.sh\` (\`/ui-ux-design\`) and make them pass. List in a flow's covers only features its steps actually pass through (excluded is not a pass · if the tool is missing and the result is \"unverified\", install it and run, or report it as left)"
+    [ "${_um:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Feature verification: ${_um} PRD features · input fields have no passing usage test yet (of those, $(orangekit_num "${_uex:-0}") excluded with a reason · the rest have no test · only passes that ran after the last source edit count. e.g. $(awk 'NR <= 6' <<<"$_ucov" | tr '\n' ' ')) — build flows that really use them in the browser with \`usage-test.sh\` (\`/ui-ux-design\`) and make them pass. List in a flow's covers only features its steps actually pass through (excluded is not a pass · if the tool is missing and the result is \"unverified\", install it and run, or report it as left)$([ "$_unat" -eq 0 ] || printf ' · %s pass lines with no run record were not counted (only runs usage-test.sh made itself count — if the checker does not fit, do not fix the evidence lines: wrap the run with --ids · --vars · --setup, and if that still fails leave `harness defect:` in the completion report)' "$_unat")"
+    [ "${_um:-0}" -gt 0 ] || [ "$_unrc" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Recheck: every feature passed, but no random sample of the passing flows was re-run after the last source edit — \`usage-test.sh --recheck --flows <flow file> --base <URL>\` (the same options as when running the flows). The script picks the sample, and a flow that fails on the re-run drops out of the passes"
   fi
 fi
 _RV="$_RV_STD${_RV_STD:+${_RV_LEFT:+$'\n'}}$_RV_LEFT"

@@ -100,12 +100,12 @@
 
 ## Screen map — required when a design bundle or MASTER.md exists
 <!-- Every bundle screen (manifest.json screens · screens/**.md · MASTER pages/) as a row. Screens you will not build get `excluded: reason`.
-     Blank rows and missing screens are cross-checked by /completion-review and design-sync.sh --bundle, and the stop gate looks for a conformance pass record (`conformance.sh compare`) per bundle screen — not at the text in the table. `excluded: reason` is a record of a decision and does not pass the stop judgement.
+     Blank rows and missing screens are cross-checked by /completion-review and design-sync.sh --bundle, and the stop gate looks for a conformance pass record (`conformance.sh compare`) per bundle screen — not at the text in the table. `excluded: reason` is only for a screen you will not build — a same-appearance variant of the same route is `same screen: <representative id>` (it closes only through the representative's latest comparison record).
      One of two deliverables built from the same bundle finishing with elements such as a check-in and a podium missing is an observed failure. -->
-| Screen id · name | Route · component | Status (todo / done · compared YYYY-MM-DD / excluded: reason / missing elements: …) |
+| Screen id · name | Route · component | Status (todo / done · compared YYYY-MM-DD / same screen: <representative id> / excluded: reason / missing elements: …) |
 | --- | --- | --- |
 | {id} {name} | {/route} | todo |
-<!-- The canonical status notation is the "Elements inside a screen" row of `.claude/rules/ui-design.md` §0 — the status in the table is text — the stop gate looks not at the table but at the pass record in conformance.log per screen (a screen written as `excluded` does not pass either).
+<!-- The canonical status notation is the "Elements inside a screen" row of `.claude/rules/ui-design.md` §0 — the status in the table is text — the stop gate looks not at the table but at the pass record in conformance.log per screen (`same screen:` goes by the representative's record).
      The first token of the first cell is the screen id (the bundle manifest's / screen document's Figma id as it is) — the evidence line of `/design-conformance` attaches to the row by this id. -->
 
 ## Live functions — required when a design bundle exists
@@ -129,7 +129,7 @@
 ## Usage test — required when there are screens
 <!-- The flow definition is `usage-flows.json` in the same folder (this document only points at it). One `flows[]` entry per flow of PRD §3.1 (id = the flow's FR id), with mistake paths inserted between the steps of the normal path —
      mistake paths are derived from the violation · fix scenarios of the `Catalog: <id>` item of the F-/C- rows (if it is not in the catalog, behavior-contract "Interaction quality baseline"). Format · running: ui-ux-design skill real-env-checks.md §2.
-     For every FR · F- id of the PRD, the stop gate checks that the latest line of usage-test.log of a flow covering that id is a pass for the current flow-file hash — it blocks if a line is missing or is fail, the flow file changed, or the id is not covered (`excluded` is not covering). -->
+     For every FR · F- id of the PRD, the stop gate checks that a flow covering that id passes under `usage-test.sh --settled` (the latest line · the hash of that flow · the run record) — it blocks if a line is missing or is fail, that flow changed, or the id is not covered (`excluded` is not covering). -->
 | Flow id | Mistake paths (catalog item · scenario id) | Run |
 | --- | --- | --- |
 | {FR-001} | {phone.3 wrong value · fix …} | usage-test.sh passes |
