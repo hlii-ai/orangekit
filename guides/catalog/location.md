@@ -3,7 +3,7 @@
 
 ## Spec
 - Location is the **real device location**. Ask through `permission` at the moment of use, and once allowed take the current location once (or track, if the input says so). Do not lay down fake coordinates · a fixed city
-- While fetching, a progress indicator · after a time limit (e.g. 10 seconds) a failure message. Distinguish the failure kinds: denied · location off · timeout · unsupported
+- While fetching, a progress indicator · after a time limit (e.g. 10 seconds) a failure message. Distinguish the failure kinds: denied · location off · timeout · unsupported · not a secure connection (`permission.6` — error code 1 is the same as a denial, so check `isSecureContext` first)
 - **There is always an alternative**: manual entry · address search (`address`). The screen is not blocked when location fails
 - The accuracy requirement comes from the input ("near the current location" is approximate, "route" is precise). Battery · privacy: track only while needed and stop when leaving the screen
 - A map is a real map library only when the input has one (not a picture)

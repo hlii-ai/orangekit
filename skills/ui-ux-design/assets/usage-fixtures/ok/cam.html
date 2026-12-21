@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Camera</title>
+<style>body{font:16px sans-serif;padding:16px}button{font-size:16px;min-height:44px}video{width:160px}</style>
+<h1>Camera</h1><video id="v" playsinline muted autoplay></video><p id="st" role="status">Preparing</p><button type="button" onclick="history.back()">Back</button>
+<script>
+// Reads the center color of the camera video and shows it — the proof that the video the flow gave (env.video) really became the camera input
+(async()=>{const st=document.getElementById('st');try{const s=await navigator.mediaDevices.getUserMedia({video:true});const v=document.getElementById('v');v.srcObject=s;await v.play();
+ const c=document.createElement('canvas');c.width=c.height=8;const g=c.getContext('2d');
+ for(let i=0;i<40;i++){g.drawImage(v,0,0,8,8);const [r,gg,b]=g.getImageData(4,4,1,1).data;if(r>180&&gg<90&&b<90){st.textContent='red video';return;}await new Promise(r=>setTimeout(r,100));}
+ st.textContent='other video';}catch(e){st.textContent='no camera: '+e.name;}})();
+</script>

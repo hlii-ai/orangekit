@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Home</title>
+<style>body{font:16px sans-serif;padding:16px}button{font-size:16px;min-height:44px}#tut{border:2px solid #333;padding:12px;margin:12px 0}</style>
+<h1>Home</h1><p>Start logging today.</p>
+<button id="send" type="button">Send</button>
+<div id="tut"><p>Tutorial guide — start logging here.</p><button id="skip" type="button">Skip</button></div>
+<script>
+// Two defects: Skip only removes it from the screen (it comes back on reload) · nothing is said when the server rejects
+const tut=document.getElementById('tut');
+document.getElementById('skip').addEventListener('click',()=>{tut.remove();});
+document.getElementById('send').addEventListener('click',()=>{fetch('/api/send',{method:'POST'}).catch(()=>{});});
+</script>

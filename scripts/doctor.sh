@@ -3601,7 +3601,7 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
         | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null || true
     }
     rreset() { rm -rf "${up:?}/dev" "${up:?}/apps" "$up/orangekit.config.json" "$up/package.json" "$up/.claude/.orangekit/conformance.log" "$up/.claude/.orangekit/usage-test.log" "${up:?}/.claude/.orangekit/usage-runs"; mkdir -p "$up/dev/docs/prd" "$up/dev/active/feat"
-      printf '# Task\n\nPRD: dev/docs/prd/prd.md\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n\n### S1\n- [ ] a\n' > "$up/dev/active/feat/tasks.md"; }
+      printf '# Task\n\nPRD: dev/docs/prd/prd.md\n\n## FR mapping\n| FR | Slice | Screen | Test |\n| --- | --- | --- | --- |\n| FR-001 | S1 | / | t |\n| FR-002 | S1 | / | t |\n| FR-003 | S1 | / | t |\n| FR-004.admin | S1 | / | t |\n| R-01 | S1 | / | t |\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n\n### S1\n- [ ] a\n' > "$up/dev/active/feat/tasks.md"; }
     rcheck() {   # $1 label $2 block|pass $3 text the reason must contain when blocked (when pass: text that must be absent · empty = not checked) $4 output
       if <<<"$4" grep -q '"decision"[[:space:]]*:[[:space:]]*"block"'; then
         if [ "$2" = block ]; then <<<"$4" grep -qF -- "$3" && ok "build-gate: 1.25.0 result check — $1 → blocked (reason matches)" || bad "build-gate: 1.25.0 result check — $1 → blocked but the reason differs" "'$3' must be present: $(printf '%s' "$4" | head -c 300)"
@@ -3683,6 +3683,13 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     jq '.flows[0].covers += ["FR-004"] | .excluded = []' "$ufx/flow-ok.json" > "$up/dev/active/feat/usage-flows.json"
     : > "$up/.claude/.orangekit/usage-test.log"; upass "$up/dev/active/feat/usage-flows.json" 2026-12-15T00:00:00Z
     rcheck "every flow passed (flow hash · run record · recheck)" pass "" "$(rrun r10)"
+    # Plan gap — a requirement a PRD table defines must have a row in the task list mapping whatever its prefix (run11: the display language X-12 and 21 X- were not in the plan). Questions Q- and none rows are not requirements
+    cp "$up/dev/docs/prd/prd.md" "$up/prd.keep"
+    printf '\n## Decisions\n\n| ID | Decision | Basis |\n| --- | --- | --- |\n| X-01 | The display language follows the setting | input |\n| D-01 | none — no device feature | - |\n| Q-01 | something to ask | - |\n' >> "$up/dev/docs/prd/prd.md"
+    rcheck "a decision spanning several screens in the PRD (X-01) has no row in the task list (none rows · questions are not counted)" block "Plan gap: 1 requirements the PRD defines have no row in the task list (the FR mapping in tasks.md) (e.g. X-01)" "$(rrun r10x)"
+    printf '\nExcluded: X-01 — only one operating language\n' >> "$up/dev/active/feat/tasks.md"
+    rcheck "an exclusion with a reason is not a plan gap" pass "Plan gap" "$(rrun r10y)"
+    mv "$up/prd.keep" "$up/dev/docs/prd/prd.md"
     sed -i.bak '/|@recheck|/d' "$up/.claude/.orangekit/usage-test.log" && rm -f "$up/.claude/.orangekit/usage-test.log.bak"
     rcheck "every feature passed, but no random sample was re-run" block "Recheck:" "$(rrun r10r)"
     printf '2026-12-15T00:00:00Z|@recheck|pass|0|0|0/0|0|*|-|0|0|0|0|0|-\n' >> "$up/.claude/.orangekit/usage-test.log"

@@ -95,7 +95,7 @@ this skill does not decide whether the implementation or the PRD is right.
 
 The team's internal testing (the browser usage test) is done — a person trying the result is the person's job, so ask **once**: in which environment would you like to check it?
 (a desktop browser · a phone browser on the same network · an iOS simulator · an Android emulator · a real-device app build · not needed) When the answer comes, prepare it **on the spot** —
-start the app with the project's run command and give the address, or start the build for the simulator · emulator (the command per stack is in the stack rules · guides). In a headless session with no user, prepare nothing and leave this question as the **last line of the final report**.
+start the app with the project's run command and give the address (if a screen uses location · camera · biometrics, that address is https or localhost — on `http://<IP>` of the same network the browser blocks the feature and "no camera" · "location blocked" appears. **Before giving that address**, run one device-feature flow against it with `usage-test.sh --ids <flow id> --base <that address>` and confirm it is not `unverified` (not a secure connection) — if the environment a person sees differs from the one tested, the person sees defects that are not there), or start the build for the simulator · emulator (the command per stack is in the stack rules · guides). In a headless session with no user, prepare nothing and leave this question as the **last line of the final report**.
 
 ## Pitfalls
 

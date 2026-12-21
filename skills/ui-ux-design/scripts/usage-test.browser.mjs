@@ -591,11 +591,42 @@ const MISTAKES = {
   },
 };
 
+// ── Re-entering (automatic at the end of every flow) ─────────────────────────────
+// Three things a person does after finishing a flow — reload · go back · reopen the app (a new tab of the same session with --base). Two judgments:
+// it is not a blank screen (no text · no controls) · what the flow confirmed "gone" (expect.absent — what it said to see again later is left out) does not show up again.
+// This catches a skipped tutorial · a finished onboarding · a deleted item coming back to life when re-entered (run11: after finishing, going back showed the tutorial again).
+const selKey = (v) => String(v).replace(/^text=/, '').replace(/^"(.*)"$/, '$1');
+async function reenter(cx, steps, last) {
+  const gone = new Map();
+  for (const s of steps) {
+    if (s.expect && s.expect.absent) gone.set(selKey(s.expect.absent), s.expect.absent);
+    for (const v of [s.expect && s.expect.text, s.expect && s.expect.selector, s.wait]) if (v) gone.delete(selKey(v));
+  }
+  const judge = async (page, via) => {
+    const st = await settle(page, 2500);
+    const rec = { kind: `reenter:${via}`, step: null, screen: last && last.id, ok: true, why: '' };
+    if (!st || st.textLen === 0 || (st.controls && st.controls.enabled === 0 && st.controls.disabled === 0)) return { ...rec, ok: false, why: `after finishing, ${via} shows a blank screen (${page.url()}) — no text and no controls` };
+    for (const [k, sel] of gone) if (await page.locator(sel).first().isVisible().catch(() => false)) return { ...rec, ok: false, why: `after finishing, ${via} shows "${k}", which the flow made disappear, again (${page.url()}) — the finished state was not kept on the server · in storage, or the finished screen is still in the history` };
+    return rec;
+  };
+  const out = []; const { page } = cx;
+  await page.reload({ waitUntil: 'load', timeout: 8000 }).catch(() => {});
+  out.push(await judge(page, 'reload'));
+  await page.goBack({ waitUntil: 'load', timeout: 6000 }).catch(() => {});
+  if (/^(https?|file):/.test(page.url())) out.push(await judge(page, 'back')); else out.push({ kind: 'reenter:back', step: null, screen: last && last.id, ok: true, why: '', note: 'left the app' });
+  if (cx.base && /^(https?|file):/.test(cx.base)) {
+    const p2 = await cx.context.newPage();
+    try { await p2.goto(cx.base, { waitUntil: 'load', timeout: 8000 }).catch(() => {}); out.push(await judge(p2, 'reopen')); } finally { await p2.close().catch(() => {}); }
+  }
+  return out;
+}
+
 // ── Running a flow ────────────────────────────────────────────────────────
 async function runFlow(browser, flow, o, deviceOpts, fakeBrowser) {
   // Flow environment (env) — location · permissions · fake camera/microphone (devices:"fake") · virtual biometric authenticator (authenticator). Fake devices and the authenticator are Chromium-only, so on another engine only that flow runs in Chromium + the device profile, and a memo is left
-  const env = flow.env || {}; const needsCr = env.devices === 'fake' || !!env.authenticator; let note = null;
-  if (needsCr) { browser = await fakeBrowser(); if (o.engine !== 'chromium') note = `unverified: this flow (fake devices · authenticator) is Chromium-only, so it ran in Chromium with the device profile instead of ${o.engine}`; }
+  const env = flow.env || {}; const needsCr = env.devices === 'fake' || !!env.authenticator || !!env.video; let note = null;
+  // env.video — the video the camera sees (.y4m · .mjpeg, a path relative to the flow file). Tests states the fake camera's test pattern cannot reach, such as a recording that starts only when a face · a pulse wave is present
+  if (needsCr) { browser = await fakeBrowser(env.video ? path.resolve(o.dir || process.cwd(), String(env.video)) : null); if (o.engine !== 'chromium') note = `unverified: this flow (fake devices · authenticator) is Chromium-only, so it ran in Chromium with the device profile instead of ${o.engine}`; }
   const perms = [...new Set([...(env.permissions || []), ...(env.geolocation ? ['geolocation'] : [])])];
   const ctx = await browser.newContext({ ...(deviceOpts || {}), viewport: (deviceOpts || o.platform) ? VIEWPORT : VIEWPORT_DESKTOP, ...(o.state ? { storageState: o.state } : {}), ...(env.geolocation ? { geolocation: { accuracy: 10, ...env.geolocation } } : {}), ...(perms.length ? { permissions: perms } : {}) });
   const page = await ctx.newPage();
@@ -610,7 +641,13 @@ async function runFlow(browser, flow, o, deviceOpts, fakeBrowser) {
   page.on('response', (r) => { const s = r.status(); if (s >= 400 && !/favicon/.test(r.url()) && !allow.some((a) => a.code === s && (!a.prefix || new URL(r.url()).pathname.startsWith(a.prefix)))) add('failed', r.url(), { url: r.url().slice(0, 160), status: s }); });
   page.on('requestfailed', (r) => { const f = r.failure()?.errorText || ''; if (/favicon/.test(r.url()) || /ERR_ABORTED/.test(f)) return; if (ctx._offline) return; add('failed', r.url(), { url: r.url().slice(0, 160), status: f }); });
 
-  const out = { id: flow.id, name: flow.name || flow.id, prd: flow.prd || [], screens: [], mistakes: [], runtime: rt, stepFail: null, userAgent: null, note };
+  // What one human press sent — a rejection (4xx · 5xx, even when --allow-status makes it an "intended response") · a mutating request. The input of the automatic judgments (out.auto)
+  let act = null; const api = (q) => /^(fetch|xhr)$/.test(q.resourceType()); const pathOf = (u) => { try { return new URL(u).pathname; } catch { return u.slice(0, 80); } };
+  page.on('response', (r) => { if (act && api(r.request()) && r.status() >= 400) act.rejected.push(`${r.status()} ${r.request().method()} ${pathOf(r.url())}`); });
+  page.on('request', (q) => { if (act && api(q) && /^(POST|PUT|PATCH|DELETE)$/.test(q.method())) act.mutated.push(`${q.method()} ${pathOf(q.url())}`); });
+  const out = { id: flow.id, name: flow.name || flow.id, prd: flow.prd || [], screens: [], mistakes: [], auto: [], runtime: rt, stepFail: null, undecidable: null, userAgent: null, note };
+  const needsSecure = !!(env.geolocation || (env.permissions || []).length || env.devices || env.authenticator || (flow.steps || []).some((s) => s.geo !== undefined));
+  let insecure = null, mutClick = null;
   const steps = flow.steps || []; const shotDir = path.join(o.out, flow.id); fs.mkdirSync(shotDir, { recursive: true });
   const cx = { page, context: ctx, base: o.base, dir: o.dir, timeout: (o.timeout || 8) * 1000, prev: null, snaps: {} };
   let prevScreen = null;
@@ -630,6 +667,7 @@ async function runFlow(browser, flow, o, deviceOpts, fakeBrowser) {
         if (st.controls) { try { const items = await reachSweep(page); const ev = items.filter((x) => x.evident); reachWarn = items.length - ev.length; if (ev.length) reachDead = { type: 'unreachable', why: ev.slice(0, 3).map((x) => x.why).join(' / ') }; } catch { /* undecidable — not counted as a dead-end screen */ } }
         const rec = { id: s.screen, step: i, url: st.url, root, shot, dead: reachDead || (dead && !s.deadEndOk ? dead : null), reachWarn, waived: dead && s.deadEndOk ? { type: dead.type, reason: String(s.deadEndOk) } : null, sweep: s.sweep !== false, controls: st.controls, back: st.back };
         out.screens.push(rec); cx.prev = prevScreen; prevScreen = rec;
+        if (!insecure && await page.evaluate(() => isSecureContext).catch(() => true) === false) insecure = st.url || page.url();
         continue;
       }
       if (s.mistake !== undefined) {
@@ -641,9 +679,22 @@ async function runFlow(browser, flow, o, deviceOpts, fakeBrowser) {
       }
       // snapshot the input per screen (URL) before leaving — preserve of back compares the input of the previous screen
       try { const s0 = await page.evaluate(inPageSrc); if (s0 && s0.inputs.some((x) => x.value)) cx.snaps[s0.url] = s0.inputs; } catch { /* mid screen transition */ }
+      const hand = s.click ?? s.press ?? s.check ?? s.select; const k0 = hand !== undefined ? await bodyKey(page) : null;
+      act = hand !== undefined ? { rejected: [], mutated: [] } : null;
       try { await runSteps(page, [s], { base: o.base, timeout: cx.timeout, dir: o.dir }); }
-      catch (e) { out.stepFail = { step: i, action: JSON.stringify(s).slice(0, 100), why: e.message }; break; }
+      catch (e) { act = null; out.stepFail = { step: i, action: JSON.stringify(s).slice(0, 100), why: e.message }; break; }
+      if (act) {   // judged by the screen — if the server rejected but the screen a person sees stays the same (text · address · alerts are the same), neither the failure nor the next thing to do can be known
+        if (act.rejected.length && await bodyKey(page) === k0) out.auto.push({ kind: 'silent-reject', step: i, screen: prevScreen && prevScreen.id, ok: false, why: `after pressing "${hand}" the server rejected it (${act.rejected[0]}) but nothing changed on the screen — show an error · guidance, or move the screen on (a response let through by --allow-status still needs a screen reaction)` });
+        if (act.mutated.length && !mutClick) mutClick = { hand, req: act.mutated[0] };
+        act = null;
+      }
     }
+    if (!out.stepFail && out.screens.length) {
+      // Pressing twice — a human press sent a mutating request but the flow has no double, so it was not tested (the flow chooses which press to test)
+      if (mutClick && !steps.some((s) => s.mistake === 'double')) out.auto.push({ kind: 'double', step: null, screen: prevScreen && prevScreen.id, ok: false, why: `"${mutClick.hand}" sent a mutating request (${mutClick.req}) but this flow has no press-twice test — put {"mistake":"double","target":…} at that press` });
+      out.auto.push(...await reenter(cx, steps, prevScreen));
+    }
+    if (insecure && needsSecure) out.undecidable = `it ran on an address that is not a secure connection (${insecure}) — location · camera · biometrics behave like the real service only on https or localhost. Run it again on that address`;
   } finally {
     // one screen sheet — the input of the model's evaluation (once per flow)
     out.contact = await contactSheet(browser, out.screens, path.join(shotDir, 'contact.png'));
@@ -680,10 +731,12 @@ async function main() {
     }
   }
   if (!cands.length) bail('playwright could not be found', `npm i -D playwright && npx playwright install ${ENGINE}\n(${errs.join(' / ')})`);
-  let browser = null, devices = {}, cr = null, fake = null; const lerrs = [];
+  let browser = null, devices = {}, cr = null; const lerrs = [];
   for (const c of cands) { try { browser = await c.eng.launch({ headless: true }); devices = c.devices; cr = c.cr; break; } catch (e) { lerrs.push(`${c.from}: ${String(e.message).split('\n')[0]}`); } }
   // The fake-device Chromium is launched only when the first flow that needs it comes up — kept separate so another flow's permission-denial (deny) test is not overridden by auto-grant
-  const fakeBrowser = async () => fake || (fake = await cr.launch({ headless: true, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }));
+  const fakes = new Map();   // one per video file (the camera input is a launch argument, so it is per browser)
+  const fakeBrowser = async (video) => { const k = video || ''; if (!fakes.has(k)) fakes.set(k, await cr.launch({ headless: true, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', ...(video ? [`--use-file-for-fake-video-capture=${video}`] : [])] })); return fakes.get(k); };
+  const closeFakes = async () => { for (const b of fakes.values()) await b.close().catch(() => {}); };
   if (!browser) bail(`${ENGINE} could not be launched`, `npx playwright install ${ENGINE}\n(${lerrs.join(' / ')})`);
   let deviceOpts = null, deviceName = null;
   if (o.platform === 'ios' || o.platform === 'android') {
@@ -692,8 +745,8 @@ async function main() {
   fs.mkdirSync(o.out, { recursive: true });
   const results = [];
   try { for (const f of o.flows) results.push(await runFlow(browser, f, o, deviceOpts, fakeBrowser)); }
-  catch (e) { await browser.close(); if (fake) await fake.close(); bail(e.message); }
-  await browser.close(); if (fake) await fake.close();
+  catch (e) { await browser.close(); await closeFakes(); bail(e.message); }
+  await browser.close(); await closeFakes();
   process.stdout.write(JSON.stringify({ undecidable: null, engine: ENGINE, platform: o.platform || 'desktop', device: deviceName, viewport: o.platform ? VIEWPORT : VIEWPORT_DESKTOP, flows: results }) + '\n');
 }
 

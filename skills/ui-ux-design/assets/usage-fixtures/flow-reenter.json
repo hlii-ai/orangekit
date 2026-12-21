@@ -1,0 +1,137 @@
+{
+ "flows": [
+  {
+   "id": "F-re-ok",
+   "name": "Says the rejection · a finished tutorial does not come back",
+   "steps": [
+    {
+     "go": "ok/tut.html"
+    },
+    {
+     "screen": "Home",
+     "root": true
+    },
+    {
+     "click": "#send"
+    },
+    {
+     "expect": {
+      "text": "Could not save"
+     }
+    },
+    {
+     "mistake": "double",
+     "target": "#send"
+    },
+    {
+     "click": "text=Skip"
+    },
+    {
+     "expect": {
+      "absent": "text=Tutorial guide"
+     }
+    },
+    {
+     "screen": "Home (end)",
+     "root": true
+    }
+   ]
+  },
+  {
+   "id": "F-re-bad",
+   "name": "A silent rejection · a tutorial that comes back on reload",
+   "steps": [
+    {
+     "go": "bad/tut.html"
+    },
+    {
+     "screen": "Home",
+     "root": true
+    },
+    {
+     "click": "#send"
+    },
+    {
+     "mistake": "double",
+     "target": "#send"
+    },
+    {
+     "click": "text=Skip"
+    },
+    {
+     "expect": {
+      "absent": "text=Tutorial guide"
+     }
+    },
+    {
+     "screen": "Home (end)",
+     "root": true
+    }
+   ]
+  },
+  {
+   "id": "F-re-nodouble",
+   "name": "A press that sends a mutating request has no press-twice test",
+   "steps": [
+    {
+     "go": "ok/tut.html"
+    },
+    {
+     "screen": "Home",
+     "root": true
+    },
+    {
+     "click": "#send"
+    },
+    {
+     "expect": {
+      "text": "Could not save"
+     }
+    },
+    {
+     "screen": "Home (end)",
+     "root": true
+    }
+   ]
+  },
+  {
+   "id": "F-re-insecure",
+   "name": "A flow that uses location runs on an address that is not a secure connection",
+   "env": {
+    "geolocation": {
+     "latitude": -6.2,
+     "longitude": 106.8
+    }
+   },
+   "steps": [
+    {
+     "go": "data:text/html,<h1>Location</h1><p>Around me</p><button>OK</button>"
+    },
+    {
+     "screen": "Location",
+     "root": true
+    }
+   ]
+  },
+  {
+   "id": "F-re-video",
+   "name": "The video the flow gave becomes the camera input",
+   "env": {
+    "devices": "fake",
+    "video": "ok/cam-red.y4m"
+   },
+   "steps": [
+    {
+     "go": "ok/cam.html"
+    },
+    {
+     "wait": "text=red video"
+    },
+    {
+     "screen": "Camera",
+     "root": true
+    }
+   ]
+  }
+ ]
+}

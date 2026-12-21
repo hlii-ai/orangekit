@@ -68,6 +68,8 @@
      "The tests are green" is not a completion condition. Finishing without implementing an FR written in the PRD is a failure observed repeatedly. -->
 <!-- If PRD §3.1 has state rows (FR-316.empty · .added …), each of those ids gets a row too — the evidence is a test that actually produced that state and checked it.
      For operator data, .empty · .added start from an empty DB with no demo, put the data in through the admin path, and check it on the user screen -->
+<!-- **Every id a PRD table defines in its first cell gets one row, whatever its prefix** — not only features: decisions that span several screens (X- : language · notation · lock · retention) · device behavior (D-) · non-functional requirements (NFR-) · invariants (INV-) are requirements too.
+     The stop gate cross-checks the PRD's id set against this table's first cell and counts what is missing as a "Plan gap" (questions Q- and rows whose content is none are excluded). run11: the display language (X-12) was not in the plan, so the web screens kept the language drawn in the design -->
 <!-- **Every F- (field) and R- (rule) id of the PRD §3.4 behavior table gets a row too**, in the first cell (PRD form 2). Test cell = the path of a test that proves that field or rule **from the user's side** (input -> what the user sees) —
      "asserts only disabled" is not proof. If it is server-only and has no screen, it is a test that proves the server response. Exclusions are the same `excluded: … — reason` as the other rows. -->
 <!-- If an FR's acceptance criteria in the PRD have two or more numbered items (`1) 2) 3)`), **one row per item** `FR-{id}/{k}` — the test that proves that item is the test cell. A group `FR-119/1,2,3` is accepted only when one row's test cell proves every item; `FR-119/*` is not accepted. An item you will not do: `excluded: FR-119/2 — reason`. The stop gate does not cross-check it (PRD form 2) — these rows are a record of the plan. -->
@@ -78,6 +80,7 @@
 | FR-{id}.empty | S1 | | |
 | F-{id} | S1 | | |
 | R-{nn} | S1 | | |
+| X-{nn} | S1 | | |
 
 ## Field components — required when the PRD §3.4 has a field dictionary (F- rows)
 <!-- Make one component file per field (F-), and every screen that uses the field **imports that component** — redrawn per screen, one screen blocks the input and another does not.

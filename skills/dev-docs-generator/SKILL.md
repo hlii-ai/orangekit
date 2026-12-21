@@ -120,6 +120,7 @@ After generating, check the items below, fix any that fail, and check once more.
 - Is the plan's verification path an executable command?
 - Does each slice have `Read first` (if the `--owning` output is empty, "none") — was it computed with the `dev/docs/**` paths that slice will edit included?
 - Does each slice have `Reversibility class` and `Completion evidence` lines — does the test path in the completion evidence match a row of the plan.md test-strategy table?
+- Does the FR mapping table have a row for **every id a PRD table defines, whatever its prefix**? — decisions that span several screens (X-) · device behavior (D-) · non-functional requirements (NFR-) also need a slice and a test from the user's point of view (stop gate "Plan gap" · run11: the display-language decision was not in the plan)
 - Does the FR mapping table have the numbered items of the PRD acceptance criteria (`1) 2) 3)`, for an FR with two or more) as `FR-n/k` rows, one each? (a group `FR-n/1,2,3` only when each item is proved · no wildcard · what is not done is `excluded: FR-n/k — reason`)
 - If there are two or more slices, is the last slice "Integration verification · close" (full re-verification · FR cross-check · full screen-map comparison with `/design-conformance` · `/completion-review`)?
 - If a design bundle exists, is there a "Live functions" table — look again through the screen documents for pictures that read as capture · a map · an OS window · another app's screen, and check that no row is missing (if there are none, one "none" row)

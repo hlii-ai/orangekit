@@ -679,6 +679,19 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
     [ "${_um:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Feature verification: ${_um} PRD features · input fields have no passing usage test yet (of those, $(orangekit_num "${_uex:-0}") excluded with a reason · the rest have no test · only passes that ran after the last source edit count. e.g. $(awk 'NR <= 6' <<<"$_ucov" | tr '\n' ' ')) — build flows that really use them in the browser with \`usage-test.sh\` (\`/ui-ux-design\`) and make them pass. List in a flow's covers only features its steps actually pass through (excluded is not a pass · if the tool is missing and the result is \"unverified\", install it and run, or report it as left)$([ "$_unat" -eq 0 ] || printf ' · %s pass lines with no run record were not counted (only runs usage-test.sh made itself count — if the checker does not fit, do not fix the evidence lines: wrap the run with --ids · --vars · --setup, and if that still fails leave `harness defect:` in the completion report)' "$_unat")"
     [ "${_um:-0}" -gt 0 ] || [ "$_unrc" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Recheck: every feature passed, but no random sample of the passing flows was re-run after the last source edit — \`usage-test.sh --recheck --flows <flow file> --base <URL>\` (the same options as when running the flows). The script picks the sample, and a flow that fails on the re-run drops out of the passes"
   fi
+  # Plan gap — an id a PRD table defines in its first column must have a row in the active work's tasks.md mapping **whatever its prefix** (FR · R- · X- · NFR- · D- · INV- …), or be `Excluded: <id> — reason`.
+  # Counting only what is confirmed by screens · flows (FR · F-) leaves decisions that span several screens out of both the plan and the tests — run11: 21 X- (including the display language, X-12) · 60 D- · 20 NFR- had
+  # no row in the mapping, and the web screens only stored the received language value and kept the language drawn in the design. Questions (Q-) and rows whose content is none are not requirements
+  if [ -n "$_uprf" ]; then
+    _pid=$(while IFS= read -r _f; do [ -f "$_f" ] && awk -F'|' '/^\|/ { id = $2; b = $3; gsub(/^[ \t`*]+|[ \t`*]+$/, "", id); gsub(/^[ \t]+/, "", b); sub(/[.\/].*/, "", id)
+      if (id ~ /^[A-Z][A-Za-z]*-[0-9]+$/ && id !~ /^Q-/ && tolower(b) !~ /^(none|n\/a)/) print id }' "$_f"; done <<<"$_uprf" | sort -u)
+    _tid=$(for _t in "$ORANGEKIT_ROOT"/dev/active/*/tasks.md; do [ -f "$_t" ] || continue
+      awk -F'|' '/^\|/ { id = $2; gsub(/^[ \t`*]+|[ \t`*]+$/, "", id); sub(/[.\/].*/, "", id); if (id ~ /^[A-Z][A-Za-z]*-[0-9]+$/) print id }' "$_t"
+      { grep -oE '(제외|[Ee]xcluded?):[[:space:]]*`?[A-Z][A-Za-z]*-[0-9]+' "$_t" || true; } | { grep -oE '[A-Z][A-Za-z]*-[0-9]+$' || true; }; done | sort -u)
+    _pmiss=$(comm -23 <(grep -v '^$' <<<"$_pid" || true) <(grep -v '^$' <<<"$_tid" || true) || true)
+    _pmn=$(grep -c . <<<"$_pmiss" || true)
+    [ "${_pmn:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Plan gap: ${_pmn} requirements the PRD defines have no row in the task list (the FR mapping in tasks.md) (e.g. $(awk 'NR <= 8' <<<"$_pmiss" | paste -sd ' ' -)) — not only features: decisions that span several screens (language · notation · lock · retention) · device behavior · non-functional requirements are requirements too. For each row, decide the slice and the test that proves it from the user's point of view, and implement it (what is not done is \`Excluded: <id> — reason\`)"
+  fi
 fi
 # Stand-ins — code that imitates a part that does not exist yet (`ORANGEKIT-SHORTCUT: stand-in …`) means the work is not done (code-change "implementation ladder").
 # Unlike a ceiling marker it is debt, so there must be none at the end — run11: a tutorial stage imitating Home stayed to the end with only a promise in a comment.

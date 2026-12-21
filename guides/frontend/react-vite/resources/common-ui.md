@@ -180,13 +180,14 @@ On the web, permission is judged from `navigator.permissions.query` (assume `pro
 
 <!-- file: src/device/useCamera.ts -->
 ```ts
-// src/device/useCamera.ts — a real stream. Always turn it off when leaving the screen. Distinguishes denied from no device
+// src/device/useCamera.ts — a real stream. Always turn it off when leaving the screen. Distinguishes denied · no device · not a secure connection
 import { useCallback, useEffect, useRef, useState } from 'react';
-export type CamState = 'idle' | 'live' | 'denied' | 'unavailable';
+export type CamState = 'idle' | 'live' | 'denied' | 'unavailable' | 'insecure';
 export function useCamera() {
   const video = useRef<HTMLVideoElement>(null); const stream = useRef<MediaStream | null>(null); const [state, setState] = useState<CamState>('idle');
   const stop = useCallback(() => { stream.current?.getTracks().forEach((t) => t.stop()); stream.current = null; }, []);
   const start = useCallback(async () => {
+    if (window.isSecureContext === false) return setState('insecure');   // permission.6 — on an http address the browser hides the camera API. That is not "no device"
     if (!navigator.mediaDevices?.getUserMedia) return setState('unavailable');
     try {
       stream.current = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
@@ -199,7 +200,7 @@ export function useCamera() {
 }
 ```
 
-On `denied` · `unavailable`, show the reason message and a `<input type="file" accept="image/*" capture="environment">` alternative — do not lay down a sample photo. Location is a `useLocation()` of the same shape: `navigator.geolocation.getCurrentPosition(ok, err, { timeout: 10000 })`, distinguishing the error codes (1 denied · 2 off · 3 timeout) and giving the manual-entry path along with them. Both work only on https or localhost.
+On `denied` · `unavailable` · `insecure` ("available only over a secure connection (https)"), show the reason message and a `<input type="file" accept="image/*" capture="environment">` alternative — do not lay down a sample photo. Location is a `useLocation()` of the same shape: `navigator.geolocation.getCurrentPosition(ok, err, { timeout: 10000 })`, distinguishing the error codes (1 denied · 2 off · 3 timeout) and giving the manual-entry path along with them. Both work only on https or localhost — check `isSecureContext` before calling and, if it is false, the state is `insecure` (on an http address location returns code 1 and is misread as "denied" · permission.6).
 
 <!-- file: src/device/useCamera.test.ts -->
 ```ts
@@ -211,6 +212,10 @@ import { useCamera } from './useCamera';
 it('camera.5 the stream is turned off when leaving the screen', async () => {
   const stop = vi.fn(); Object.assign(navigator, { mediaDevices: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop }] }) } });
   const { result, unmount } = renderHook(() => useCamera()); await act(() => result.current.start()); unmount(); expect(stop).toHaveBeenCalled();
+});
+it('permission.6 not a secure connection gives insecure (not no device)', async () => {
+  vi.stubGlobal('isSecureContext', false); Object.assign(navigator, { mediaDevices: undefined });
+  const { result } = renderHook(() => useCamera()); await act(() => result.current.start()); expect(result.current.state).toBe('insecure'); vi.unstubAllGlobals();
 });
 it('camera.4 denied gives denied', async () => {
   Object.assign(navigator, { mediaDevices: { getUserMedia: vi.fn().mockRejectedValue(new DOMException('', 'NotAllowedError')) } });
