@@ -137,6 +137,69 @@
      "root": true
     }
    ]
+  },
+  {
+   "id": "F-re-lock",
+   "name": "what the plan says comes back (a lock on every app open) is skipped with its basis",
+   "steps": [
+    {
+     "go": "bad/tut.html"
+    },
+    {
+     "screen": "Home",
+     "root": true
+    },
+    {
+     "click": "text=Skip"
+    },
+    {
+     "expect": {
+      "absent": "text=Tutorial guide",
+      "returns": {
+       "on": [
+        "reload",
+        "reopen"
+       ],
+       "why": "X-06 unlock on every app open (example)"
+      }
+     }
+    },
+    {
+     "screen": "Home (end)",
+     "root": true
+    }
+   ]
+  },
+  {
+   "id": "F-re-lockbad",
+   "name": "returns with no basis is a configuration error",
+   "steps": [
+    {
+     "go": "bad/tut.html"
+    },
+    {
+     "screen": "Home",
+     "root": true
+    },
+    {
+     "click": "text=Skip"
+    },
+    {
+     "expect": {
+      "absent": "text=Tutorial guide",
+      "returns": {
+       "on": [
+        "reload",
+        "reopen"
+       ]
+      }
+     }
+    },
+    {
+     "screen": "Home (end)",
+     "root": true
+    }
+   ]
   }
  ]
 }

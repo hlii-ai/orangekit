@@ -599,21 +599,28 @@ const selKey = (v) => String(v).replace(/^text=/, '').replace(/^"(.*)"$/, '$1');
 async function reenter(cx, steps, last) {
   const gone = new Map();
   for (const s of steps) {
-    if (s.expect && s.expect.absent) gone.set(selKey(s.expect.absent), s.expect.absent);
+    if (s.expect && s.expect.absent) gone.set(selKey(s.expect.absent), { sel: s.expect.absent, ret: s.expect.returns });
     for (const v of [s.expect && s.expect.text, s.expect && s.expect.selector, s.wait]) if (v) gone.delete(selKey(v));
   }
+  // what the plan says comes back (a lock on every app open, …) is expect.returns {on:[reload|back|reopen…], why:<basis>} — skipped only on that re-entry, with the basis kept
   const judge = async (page, via) => {
     const st = await settle(page, 2500);
     const rec = { kind: `reenter:${via}`, step: null, screen: last && last.id, ok: true, why: '' };
+    for (const [k, g] of gone) if (g.ret && !(Array.isArray(g.ret.on) && g.ret.on.length && String(g.ret.why || '').trim())) return { ...rec, ok: false, why: `configuration error: expect.returns of "${k}" needs both on (reload · back · reopen) and why (the plan's basis)` };
     if (!st || st.textLen === 0 || (st.controls && st.controls.enabled === 0 && st.controls.disabled === 0)) return { ...rec, ok: false, why: `after finishing, ${via} shows a blank screen (${page.url()}) — no text and no controls` };
-    for (const [k, sel] of gone) if (await page.locator(sel).first().isVisible().catch(() => false)) return { ...rec, ok: false, why: `after finishing, ${via} shows "${k}", which the flow made disappear, again (${page.url()}) — the finished state was not kept on the server · in storage, or the finished screen is still in the history` };
+    for (const [k, g] of gone) if (await page.locator(g.sel).first().isVisible().catch(() => false)) {
+      if (g.ret && g.ret.on.includes(via)) { rec.note = `"${k}" shows again — the plan says so: ${g.ret.why}`; continue; }
+      return { ...rec, ok: false, why: `after finishing, ${via} shows "${k}", which the flow made disappear, again (${page.url()}) — the finished state was not kept on the server · in storage, or the finished screen is still in the history` };
+    }
     return rec;
   };
   const out = []; const { page } = cx;
-  await page.reload({ waitUntil: 'load', timeout: 8000 }).catch(() => {});
-  out.push(await judge(page, 'reload'));
+  // back comes first — once a reload locks the app again (a lock on every app open), a back after it would see the locked app
+  const at = page.url();
   await page.goBack({ waitUntil: 'load', timeout: 6000 }).catch(() => {});
   if (/^(https?|file):/.test(page.url())) out.push(await judge(page, 'back')); else out.push({ kind: 'reenter:back', step: null, screen: last && last.id, ok: true, why: '', note: 'left the app' });
+  await page.goto(at, { waitUntil: 'load', timeout: 8000 }).catch(() => {}); // load the finished address from scratch = a reload
+  out.push(await judge(page, 'reload'));
   if (cx.base && /^(https?|file):/.test(cx.base)) {
     const p2 = await cx.context.newPage();
     try { await p2.goto(cx.base, { waitUntil: 'load', timeout: 8000 }).catch(() => {}); out.push(await judge(p2, 'reopen')); } finally { await p2.close().catch(() => {}); }
