@@ -134,30 +134,46 @@ unv_line() {   # $1 flow id $2 reason $3 flow hash — one unverified line
   printf '%s|%s|unverified|0|0|0/0|0|%s:-|%s|%s|0|0|0|0|-\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "${PLATFORM:-any}" "$(printf '%s' "$2" | tr '|\n' '  ')" "${3:-0}" >> "$LOG" 2>/dev/null
   return 0
 }
-# Per flow `id<TAB>hash` — the hash is the cksum of the flow object (jq -c). Changing one flow changes only that flow's hash
+# Per flow `id<TAB>hash` — the hash is the cksum of the flow object (jq -c). Changing one flow changes only that flow's hash.
+# The process count is fixed whatever the number of flows (one file per flow · one cksum) — a jq and a cksum per flow took 16 s for 196 flows and the stop gate was cancelled on its timeout (run11)
 flow_hashes() {
-  jq -c '.flows[]? | select(.id != null)' "$FLOWS" 2>/dev/null | while IFS= read -r _o; do
-    printf '%s\t%s\n' "$(printf '%s' "$_o" | jq -r '.id')" "$(printf '%s\n' "$_o" | cksum | awk '{ print $1 }')"
-  done
+  local d; d=$(mktemp -d 2>/dev/null) || return 0
+  jq -c '.flows[]? | select(.id != null)' "$FLOWS" 2>/dev/null | awk -v d="$d" '{ f = sprintf("%s/f%07d", d, NR); print > f; close(f) }'
+  if [ -f "$d/f0000001" ]; then
+    jq -r '.flows[]? | select(.id != null) | .id | tostring' "$FLOWS" 2>/dev/null > "$d/ids"
+    (cd "$d" && cksum f*) | awk -v ids="$d/ids" '{ if ((getline id < ids) > 0) print id "\t" $1 }'
+  fi
+  rm -rf "$d"; return 0
 }
 # The flow ids counted as passes — the latest line of each (flow · platform) (current flow hash · after --since) is a pass and the record of its run id matches the line. One platform failing drops the flow.
-# A pass with no record is not counted and is reported on stderr as `unattested <id> <platform>`. If a recheck (@recheck pass, after --since) exists, `@recheck` is printed too
+# A pass with no record is not counted and is reported on stderr as `unattested <id> <platform>`. If a recheck (@recheck pass, after --since) exists, `@recheck` is printed too.
+# All records are read by one jq (not one jq per line — same reason as above). A broken record file drops only that file
 settled() {
-  local hm k res rid id pl h; hm=$(mktemp); flow_hashes > "$hm"
+  local t; t=$(mktemp -d 2>/dev/null) || return 0
+  flow_hashes > "$t/h"
   awk -F'|' -v e="$SINCE" '
     FNR == NR { split($0, a, "\t"); h[a[1]] = a[2]; next }
     e != "" && substr($1, 1, 19) < substr(e, 1, 19) { next }
     $2 == "@recheck" { if ($3 == "pass") rc = 1; next }
     ($2 in h) && $10 == h[$2] { last[$2 "|" $8] = $3 "|" $15 }
-    END { for (k in last) print k "|" last[k] "|" h[substr(k, 1, index(k, "|") - 1)]; if (rc) print "@recheck|*|pass|-|-" }' "$hm" "$LOG" 2>/dev/null \
-  | while IFS='|' read -r id pl res rid h; do
-      if [ "$id" = "@recheck" ]; then printf '@recheck\tok\n'; continue; fi
-      if [ "$res" != pass ]; then printf '%s\tbad\n' "$id"; continue; fi
-      if [ -n "$rid" ] && [ "$rid" != - ] && jq -e --arg id "$id" --arg p "$pl" --arg h "$h" '.id == $id and .platform == $p and .hash == $h and .result == "pass"' "$STATE_DIR/usage-runs/$rid.json" >/dev/null 2>&1; then
-        printf '%s\tok\n' "$id"
-      else printf 'unattested %s %s\n' "$id" "$pl" >&2; printf '%s\tbad\n' "$id"; fi
-    done | awk -F'\t' '$2 == "bad" { b[$1] = 1 } $2 == "ok" { o[$1] = 1 } END { for (i in o) if (!(i in b)) print i }' | sort
-  rm -f "$hm"; return 0
+    END { for (k in last) print k "|" last[k] "|" h[substr(k, 1, index(k, "|") - 1)]; if (rc) print "@recheck|*|pass|-|-" }' "$t/h" "$LOG" 2>/dev/null > "$t/last"
+  # only the run records the latest pass lines point at — `run id<TAB>id<TAB>platform<TAB>hash<TAB>result`
+  awk -F'|' '$3 == "pass" && $4 != "" && $4 != "-" { print $4 }' "$t/last" | while IFS= read -r rid; do
+    [ -f "$STATE_DIR/usage-runs/$rid.json" ] && printf '%s\n' "$STATE_DIR/usage-runs/$rid.json"; done > "$t/files"
+  if [ -s "$t/files" ]; then
+    tr '\n' '\0' < "$t/files" | xargs -0 jq -r '[(input_filename | sub(".*/"; "") | sub("\\.json$"; "")), .id, .platform, .hash, .result] | @tsv' > "$t/rec" 2>/dev/null \
+      || while IFS= read -r f; do jq -r '[(input_filename | sub(".*/"; "") | sub("\\.json$"; "")), .id, .platform, .hash, .result] | @tsv' "$f" 2>/dev/null; done < "$t/files" > "$t/rec"
+  fi
+  : >> "$t/rec"
+  awk -F'\t' '
+    FILENAME == ARGV[1] { r[$1] = $2 "\t" $3 "\t" $4 "\t" $5; next }
+    { split($0, a, "|"); id = a[1]; pl = a[2]; res = a[3]; rid = a[4]; h = a[5]
+      if (id == "@recheck") { o["@recheck"] = 1; next }
+      if (res != "pass") { b[id] = 1; next }
+      if ((rid in r) && r[rid] == id "\t" pl "\t" h "\tpass") o[id] = 1
+      else { b[id] = 1; print "unattested " id " " pl > "/dev/stderr" } }
+    END { for (i in o) if (!(i in b)) print i }' "$t/rec" "$t/last" | sort
+  rm -rf "$t"; return 0
 }
 
 # ── Extract the test scope from the PRD (the basis of coverage) ─────────────────────────────
@@ -583,7 +599,7 @@ jq -e '.flows|type=="array"' "$FLOWS" >/dev/null 2>&1 || undecidable "the flow f
 FH_MAP=$(flow_hashes)
 sel_ids() { if [ -n "$IDS" ]; then tr ',' '\n' <<<"$IDS" | grep -v '^$'; else cut -f1 <<<"$FH_MAP"; fi; }
 if [ "$MODE" = settled ]; then settled; exit 0; fi
-_unk=$(sel_ids | grep -vxFf <(cut -f1 <<<"$FH_MAP") | paste -sd ' ' -); [ -z "$_unk" ] || { printf 'ids not in the flow file: %s\n' "$_unk" >&2; exit 2; }
+_unk=$(sel_ids | grep -vxFf <(cut -f1 <<<"$FH_MAP") | tr '\n' ' '); _unk=${_unk% }; [ -z "$_unk" ] || { printf 'ids not in the flow file: %s\n' "$_unk" >&2; exit 2; }
 jq -e 'type == "object"' <<<"$VARS" >/dev/null 2>&1 || { printf '%s\n' "--vars must be a JSON object (or a file of one)" >&2; exit 2; }
 if [ "$MODE" = recheck ]; then
   # Recheck — picked **by the script** at random from the flows counted as passes (there is no person who picks). If it fails on the re-run, the new line becomes the latest and the flow drops out of the passes

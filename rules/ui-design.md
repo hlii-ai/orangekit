@@ -7,7 +7,7 @@ paths:
   - "**/{pages,screens,views,features,routes}/**/*.{tsx,jsx,vue,svelte}"
   - "**/design/**"
 ---
-<!-- orangekit-rule-version: 3.57.10 -->
+<!-- orangekit-rule-version: 3.57.12 -->
 <!--
   Why paths was narrowed. `**/*.{tsx,jsx,vue,svelte}` is **nearly every frontend file**
   in React·Next, so this card came in on every edit, including ones with nothing to do with deciding
