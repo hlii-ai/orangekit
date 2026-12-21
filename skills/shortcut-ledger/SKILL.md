@@ -25,6 +25,8 @@ does not end up in the ledger. If your stack uses a different prefix, add it.
 
 **If there are zero, finish with "Shortcut ledger: empty".** Do not invent debt that does not exist.
 
+Stand-in markers (`ORANGEKIT-SHORTCUT: stand-in …`) are not ceilings — they are "pay now" without re-evaluation (the closing check counts them as left too).
+
 ## Step 2: Build the rows
 
 One marker = one row. Take the ceiling and the release condition verbatim from the comment.

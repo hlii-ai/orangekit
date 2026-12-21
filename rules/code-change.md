@@ -9,7 +9,7 @@ paths:
   - "android/**"
   - "lib/**"
 ---
-<!-- orangekit-rule-version: 3.57.14 -->
+<!-- orangekit-rule-version: 3.57.15 -->
 
 # Code Change Card
 
@@ -85,7 +85,7 @@ This section applies only before writing.
 **Mark a shortcut whose ceiling you know** — when you deliberately cut a corner (a global lock · an O(n²) scan ·
 a naive heuristic), leave one comment line: `ORANGEKIT-SHORTCUT: <ceiling>, <release condition>`.
 A marker with no release condition is where "later" becomes "forever" — `/shortcut-ledger` reclaims them.
-**A stand-in for a part that does not exist yet** (a separately drawn stage for a screen another slice will build, and the like) is the same marker, and its release condition is also written as a to-do item of the slice that builds that part — a promise that lives only in a comment is never read by that slice (run11: the tutorial meant to sit over Home stayed over its own drawn Home to the end).
+**A stand-in for a part that does not exist yet** (a separately drawn stage for a screen another slice will build, and the like) is marked `ORANGEKIT-SHORTCUT: stand-in <what it imitates>, <the slice that builds it>` — it is debt, not a ceiling, so **it must not remain when the work ends**: the closing check counts remaining stand-in markers as "still left" (run11: the tutorial meant to sit over Home stayed over its own drawn Home to the end). The stand-in for an asset to receive is not a marker but the file at the place where the asset will arrive — code that is done once a file is swapped is not a stand-in.
 
 ## Post-Change Back-Trace
 

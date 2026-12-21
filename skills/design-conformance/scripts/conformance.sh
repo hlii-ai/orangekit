@@ -42,7 +42,8 @@
 #       `assets` runs the same check together and carries the result in the asset-check evidence (the @assets line) — the closing path (`status --closing`) looks at that evidence
 #   conformance.sh status  [--tasks <tasks.md>] [--closing]
 #       All rows / with comparison evidence / comparison defects remaining / closed as done with no evidence / unfinished / unverified / excluded. Exit 1 if a row is closed with no evidence or has defects remaining.
-#       Unverified (`unverified: <reason: simulator required · original asset needed> — <test · typecheck path>`) does not block --closing — but at least one existing test file · typecheck config must follow the dash (otherwise it is a defect)
+#       Unverified (`unverified: simulator required — <test · typecheck path>`) does not block --closing — but at least one existing test file · typecheck config must follow the dash (otherwise it is a defect)
+#       The only unverified reason is what cannot bring the screen up (a simulator · a real device) — any other reason ("original asset needed" and the like) counts as unfinished: what the design draws is in the design bundle (run11: 26 customization screens)
 #       --closing counts unfinished rows as defects too (when closing the work). Also, if there are rows closed as done and no unfinished row, there must be **asset-check evidence**
 #       (the latest line of `assets` with exit code 0) — missing or 1 is a defect
 #   conformance.sh settled [--tasks <tasks.md>]
@@ -59,7 +60,7 @@
 #   A clean line counts only if the composite PNG · screenshot in field 5 exists (a hand-written line · deleted evidence is "a line with no evidence file").
 #   `assets` also leaves one line in the same file on every run: field 2 is `@assets`, field 6 the exit code (0 · 1; no line when undecidable). It is not counted as a screen.
 # Screen id matching rule — the **first token** of the table's first cell (backticks removed, e.g. `376:9168 Home` -> 376:9168) must equal field 2 of an evidence line character for character for that row to count as compared.
-# Row status (vocabulary): starts with `excluded|n/a` (or the Korean 제외) = excluded · starts with `unverified` (or the Korean 미검증) = unverified (an environment with no simulator — a verification path is written instead) · starts with `done|implemented` (or the Korean 구현 · 완료) = closed · anything else (todo · missing elements · blank) = unfinished.
+# Row status (vocabulary): starts with `excluded|n/a` (or the Korean 제외) = excluded · starts with `unverified` (or the Korean 미검증) = unverified (only when the reason is a simulator · real device — a verification path is written instead; any other reason is unfinished) · starts with `done|implemented` (or the Korean 구현 · 완료) = closed · anything else (todo · missing elements · blank) = unfinished.
 #   `same screen: <id>` · `same as: <id>` (or the Korean 같은 화면 — or a status that says "same screen" and names another row's id, the old `excluded: same screen as <id>`) = same screen: it closes only when the
 #   representative row exists · the representative is not itself a same screen · the route cells are equal · the representative's latest evidence is clean. Otherwise it is unfinished (the reason is appended to the status).
 #
@@ -147,7 +148,7 @@ rows() {
       st = c[n - 1]; gsub(/^[ \t*`]+|[ \t*`]+$/, "", st); low = tolower(st)
       cls = "open"
       if (low ~ /^(제외|excluded|n\/a)/) cls = "excluded"
-      else if (low ~ /^(미검증|unverified)/) cls = "unverified"
+      else if (low ~ /^(미검증|unverified)[ \t]*:?[ \t]*(시뮬레이터|실기기|simulator|emulator|real device|physical device)/) cls = "unverified"
       else if (low ~ /^(구현|완료|done|implemented)/) cls = "closed"
       if (id == "" || id ~ /^\{/) next          # the template placeholder row
       k++; I[k] = id; N[k] = name; R[k] = route; C[k] = cls; S[k] = st; L[k] = low; has[id] = 1
@@ -1057,7 +1058,7 @@ cmd_settled() {
 cmd_status() {
   need_table
   local id name route cls st total=0 ev=0 noev=0 open=0 excl=0 norec=0 cmpdef=0 closed=0 es same=0 nofile=0 away=0 away_list=""
-  local noev_list="" open_list="" def_list="" unv=0 unvbad=0 unv_list="" unvbad_list=""
+  local noev_list="" open_list="" def_list="" unv=0 unvx=0 unvbad=0 unv_list="" unvbad_list=""
   while IFS=$'\t' read -r id name route cls es st; do
     [ -n "$id" ] || continue
     total=$((total+1))
@@ -1076,7 +1077,8 @@ cmd_status() {
         elif [ "$es" = defect ]; then cmpdef=$((cmpdef+1)); [ "$cmpdef" -le 12 ] && def_list="$def_list      $id $name"$'\n'
         elif [ "$es" = elsewhere ]; then away=$((away+1)); [ "$away" -le 12 ] && away_list="$away_list      $id $name  ${st##*⟶ }"$'\n'
         else noev=$((noev+1)); [ "$noev" -le 12 ] && noev_list="$noev_list      $id $name"$'\n'; fi ;;
-      *) open=$((open+1)); [ "$open" -le 12 ] && open_list="$open_list      $id $name  [$st]"$'\n' ;;   # open · wait · alias (the same-screen mark does not close — the reason is appended to the status)
+      *) case "$st" in 미검증*|[Uu]nverified*) unvx=$((unvx+1)) ;; esac
+         open=$((open+1)); [ "$open" -le 12 ] && open_list="$open_list      $id $name  [$st]"$'\n' ;;   # open · wait · alias (the same-screen mark does not close — the reason is appended to the status)
     esac
   done <<< "$ROWS"
   sec "Screen comparison status — $(printf '%s' "$TASKS" | sed "s#^$ROOT/##")"
@@ -1096,7 +1098,7 @@ cmd_status() {
     printf '%s' "$def_list"; [ "$cmpdef" -gt 12 ] && printf "      … and %s more\n" "$((cmpdef - 12))"
   fi
   if [ "$unv" -gt 0 ]; then
-    warn "unverified screens ${unv} — compare once the reason in the status (simulator · original asset) is met (does not block closing)"
+    warn "unverified screens ${unv} — compare once a simulator · real device is available (does not block closing)"
     printf '%s' "$unv_list"
   fi
   if [ "$unvbad" -gt 0 ]; then
@@ -1105,6 +1107,7 @@ cmd_status() {
   fi
   if [ "$noev" -eq 0 ] && [ "$cmpdef" -eq 0 ]; then ok "all ${ev} screens closed as done have defect-free latest comparison evidence"; fi
   [ "$norec" -gt 0 ] && warn "${norec} rows have evidence but no comparison date in the table" "write the status as \`done · compared YYYY-MM-DD\` — the end-of-turn gate looks at the table's record too"
+  [ "$unvx" -gt 0 ] && warn "rows written as unverified whose reason is not a simulator · real device: ${unvx} — counted as unfinished" "what the design draws is in the design bundle — build the screen with that picture and compare it. What is truly missing from the input is an asset to receive in the PRD ledger, and that screen is reported as left until the asset arrives"
   if [ "$open" -gt 0 ]; then
     if [ "$CLOSING" -eq 1 ]; then bad "${open} unfinished screens — the work cannot be closed" "implement and compare them, or write the decision as \`excluded: reason\`"
     else warn "${open} unfinished screens (normal while work is in progress · use --closing when closing)"; fi
@@ -1616,10 +1619,13 @@ EOS
   run status --closing
   if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'unverified 1 ' && <<<"$out" grep -q 'unverified screens 1'; then ok "status --closing: an unverified row with an existing verification path is not blocked and is counted separately (exit 0)"
   else bad "an unverified row blocked --closing or was not counted (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
-  printf "$uh"'| 1:30 Hani | /h | unverified: original asset needed — `src/a.test.ts` |\n' > "$t/p/dev/active/x/tasks.md"
+  printf "$uh"'| 1:39 Hani | /h | unverified: original asset needed — `src/a.test.ts` |\n' > "$t/p/dev/active/x/tasks.md"
   run status --closing
-  if [ "$rc" -eq 0 ] && <<<"$out" grep -q 'unverified 1 '; then ok "status --closing: the same when the reason is the original asset — a path that proved the behavior with the stand-in does not block (exit 0)"
-  else bad "an original-asset unverified row was not accepted (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q '1 unfinished screens' && <<<"$out" grep -q 'is not a simulator · real device: 1'; then ok "status --closing: an original-asset reason is unfinished, not unverified — what the design draws is in the bundle (exit 1 · reason matches)"
+  else bad "an original-asset reason was taken as unverified (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
+  run settled
+  if ! <<<"$out" grep -qx '1:39'; then ok "settled: an original-asset row is not a closed screen"
+  else bad "settled gave an original-asset row as closed" "$out"; fi
   printf "$uh"'| 1:30 Native | /n | unverified: simulator required — src/none.test.ts |\n' > "$t/p/dev/active/x/tasks.md"
   run status --closing
   if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'unverified rows with no verification path'; then ok "status: an unverified row with no existing path is a defect (exit 1 · reason matches)"

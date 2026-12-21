@@ -680,6 +680,19 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
     [ "${_um:-0}" -gt 0 ] || [ "$_unrc" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Recheck: every feature passed, but no random sample of the passing flows was re-run after the last source edit — \`usage-test.sh --recheck --flows <flow file> --base <URL>\` (the same options as when running the flows). The script picks the sample, and a flow that fails on the re-run drops out of the passes"
   fi
 fi
+# Stand-ins — code that imitates a part that does not exist yet (`ORANGEKIT-SHORTCUT: stand-in …`) means the work is not done (code-change "implementation ladder").
+# Unlike a ceiling marker it is debt, so there must be none at the end — run11: a tutorial stage imitating Home stayed to the end with only a promise in a comment.
+# A comment prefix is required (the same reason as shortcut-ledger — prose · rule cards that talk about the convention are not counted). Only while work is in progress.
+if [ "$_ACTIVE" -eq 1 ]; then
+  _sre='(#|//|--|/\*|<!--|^[[:space:]]*\*)[[:space:]]?ORANGEKIT-SHORTCUT:[[:space:]]*[Ss]tand-in'
+  if git -C "$ORANGEKIT_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    _stand=$(git -C "$ORANGEKIT_ROOT" grep -InE --untracked "$_sre" -- . ':!*.md' ':!.claude/' 2>/dev/null || true)
+  else
+    _stand=$(grep -rInE "$_sre" "$ORANGEKIT_ROOT" --exclude='*.md' --exclude-dir={node_modules,.git,.claude,dist,build,.next,vendor,target,coverage} 2>/dev/null | sed "s#^$ORANGEKIT_ROOT/##" || true)
+  fi
+  _stn=$(grep -c . <<<"$_stand" || true)
+  [ "${_stn:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Stand-ins: ${_stn} stand-ins imitating a part that does not exist yet remain (e.g. $(awk -F: 'NR <= 3 { printf "%s%s:%s", (NR > 1 ? ", " : ""), $1, $2 }' <<<"$_stand")) — build the imitated part for real (the slice named in the marker) and remove the stand-in and its marker. The stand-in for an asset to receive is not a marker but the file at the place where the asset will arrive"
+fi
 _RV="$_RV_STD${_RV_STD:+${_RV_LEFT:+$'\n'}}$_RV_LEFT"
 if [ -n "$_RV_STD" ]; then
   FR_BLOCK=$(printf 'The result differs from the **absolute standard** (what the given planning and technical documents decided).\n\n%s\n\nImplement the stack and structure as decided. If there is a reason to change it, that decision belongs to the user — leave it as a `[question]`, and if there is no answer, keep what was decided (environment, time and convenience are not reasons).' "$_RV")
