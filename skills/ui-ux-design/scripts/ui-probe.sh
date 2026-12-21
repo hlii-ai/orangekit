@@ -580,6 +580,8 @@ run_self_test() {
   bash "$0" --url "file://$fx/images-clean.html" --viewport desktop --quality off --compare "$prev" --out "$cdir" >/dev/null 2>&1
   if [ -s "$cdir/compare-desktop.png" ]; then ok "--compare → composite PNG made (compare-desktop.png)"
   else bad "--compare did not make a composite PNG" "$cdir"; fi
+  if grep -q '^file://.*images-clean.html$' "$cdir/landed-url.txt" 2>/dev/null; then ok "--compare → the address at the moment the picture was taken (landed-url.txt — design-conformance checks it against the row's route)"
+  else bad "--compare left no address it was taken at" "$(cat "$cdir/landed-url.txt" 2>&1)"; fi
   local crc=0; bash "$0" --url "file://$fx/images-clean.html" --viewport desktop --quality off --compare "$cdir/missing-file.png" --out "$cdir" >/dev/null 2>&1 || crc=$?
   [ "$crc" -eq 0 ] && ok "design preview missing → reported undecidable, not a defect (exit 0)" || bad "a missing preview gave exit ${crc}" "folding undecidable into a block is wrong"
   rm -rf "$cdir"

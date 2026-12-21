@@ -166,7 +166,7 @@ rows() {
       }
     }' "$TASKS"
 }
-# Evidence lines -> "id<TAB>judgement<TAB>preview file name" — one **latest** line per screen id. Judgement: none (a looked-only line) · clean (field 6 is 0 · a shot with a control test attached) ·
+# Evidence lines -> "id<TAB>judgement<TAB>preview file name<TAB>path taken at" — one **latest** line per screen id. The path taken at is the path of field 7 (the address ui-probe took the picture at) — an old line without field 7 · a non-browser line gives - (the route is not checked). Judgement: none (a looked-only line) · clean (field 6 is 0 · a shot with a control test attached) ·
 # defect (any other code — ui-probe reported defects) · nofile (the result is clean but the composite PNG · screenshot of that line is missing — it is not counted as evidence).
 # The stop gate (build-gate 2-r) takes this judgement through `settled` — if the two count differently, one of them becomes false
 ev_scan() {
@@ -180,7 +180,9 @@ ev_scan() {
     END { for (k in last) { split(last[k], c, "|"); s = "defect"
       if (c[6] == "look" || (c[6] == "shot" && c[3] !~ /^shot:./)) s = "none"
       else if (c[6] == "0" || c[6] == "shot") s = (there(c[5]) ? "clean" : "nofile")
-      n = split(c[4], p, "/"); printf "%s\t%s\t%s\n", k, s, p[n] } }' "$LOG"
+      u = c[7]; lp = "-"   # not the requested URL in field 3 — when --setup tapped its way to another screen, that is not where the picture was taken
+      if (u ~ /^https?:\/\//) { sub(/^https?:\/\/[^\/]*/, "", u); sub(/[?#].*$/, "", u); lp = (u == "" ? "/" : u) }
+      n = split(c[4], p, "/"); printf "%s\t%s\t%s\t%s\n", k, s, p[n], lp } }' "$LOG"
   return 0
 }
 # Table rows + evidence judgement + same-screen resolution -> "id<TAB>name<TAB>route<TAB>class<TAB>evidence<TAB>status". plan · status · settled use this one function.
@@ -189,10 +191,20 @@ ev_scan() {
 resolved_rows() {
   { ev_scan; printf '@@\n'; rows; } | awk -F'\t' '
     !p && $0 == "@@" { p = 1; next }
-    !p { ev[$1] = $2; next }
+    !p { ev[$1] = $2; lp[$1] = $4; next }
     { k++; I[k] = $1; N[k] = $2; R[k] = $3; C[k] = $4; S[k] = $5; at[$1] = k }
     function nz(v) { return v == "" ? "-" : v }
+    # is the path the picture was taken at the path of the route cell (any word starting with `/`)? `(group)` segments are not in the address, `[x]` · `:x` segments match any value
+    function norm(r) { sub(/[?#].*$/, "", r); gsub(/\/\([^\/]*\)/, "", r); sub(/\/+$/, "", r); return r == "" ? "/" : r }
+    function seg_eq(a, b,  x, y, n, m, j) { n = split(a, x, "/"); m = split(b, y, "/"); if (n != m) return 0
+      for (j = 1; j <= n; j++) if (x[j] != y[j] && x[j] !~ /^(\[.*\]|:.+)$/) return 0
+      return 1 }
+    function at_route(r, l,  w, n, j, any) { if (l == "" || l == "-") return 1
+      n = split(r, w, /[ \t,·]+/); any = 0
+      for (j = 1; j <= n; j++) if (w[j] ~ /^\//) { any = 1; if (seg_eq(norm(w[j]), norm(l))) return 1 }
+      return !any }
     END {
+      for (i = 1; i <= k; i++) if ((I[i] in ev) && ev[I[i]] == "clean" && !at_route(R[i], lp[I[i]])) { ev[I[i]] = "elsewhere"; away[I[i]] = lp[I[i]] }
       for (i = 1; i <= k; i++) {
         e = (I[i] in ev) ? ev[I[i]] : "none"; c = C[i]; s = S[i]
         if (c ~ /^alias=/) {
@@ -203,6 +215,7 @@ resolved_rows() {
           else if (((t in ev) ? ev[t] : "") != "clean") { c = "wait"; s = s " ⟶ the representative " t " has not been compared yet" }
           else c = "same"
         }
+        if (e == "elsewhere") s = s " ⟶ the comparison picture was taken at " away[I[i]] " — compare again at the route of this row (" nz(R[i]) ") (if the screen really lives at another path, correct the route cell to that path)"
         printf "%s\t%s\t%s\t%s\t%s\t%s\n", I[i], nz(N[i]), nz(R[i]), c, e, nz(s)
       }
     }'
@@ -264,6 +277,7 @@ cmd_plan() {
     left=$((left+1)); todo="$todo$id"$'\t'"$name"$'\t'"$route"$'\n'
     [ "$es" = defect ] && { cmpdef=$((cmpdef+1)); printf "  ${C_R}defects left after comparison${C_0} — %s: fix and compare again with the same command\n" "$id"; }
     [ "$es" = nofile ] && printf "  ${C_Y}evidence file missing${C_0} — %s: the composite PNG · screenshot the latest line points at is gone (compare again)\n" "$id"
+    [ "$es" = elsewhere ] && printf "  ${C_R}taken at another path${C_0} — %s: %s\n" "$id" "${st##*⟶ }"
     prev=$(screen_field "$id" preview)
     if [ -n "$prev" ] && [ -f "$BUNDLE/$prev" ]; then printf "  %s  %s  %s  [%s]\n      preview: %s\n" "$id" "$name" "$route" "$st" "$BUNDLE/$prev"
     else printf "  %s  %s  %s  [%s]\n      ${C_Y}no preview${C_0} — the bundle has no screen document or PNG for this id (pass one with --preview)\n" "$id" "$name" "$route" "$st"; fi
@@ -353,8 +367,9 @@ cmd_compare() {
     printf '  This row has not been compared — do not write "compared" in the table. **A missing browser is not a reason to skip the comparison**: install it, or if that fails report it as blocked and leave the row open.\n' >&2
     exit 2
   fi
+  local landed; landed=$(tr -d '\r\n|' < "$new/landed-url.txt" 2>/dev/null); rm -f "$new/landed-url.txt"
   rm -f "$out"/compare-*.png; mv "$new"/* "$out"/ 2>/dev/null; rm -rf "$new"; cmp="$out/$(basename "$cmp")"
-  printf '%s|%s|%s|%s|%s|%s\n' "$stamp" "$SCREEN" "$URL" "$prev" "$cmp" "$rc" >> "$LOG"
+  printf '%s|%s|%s|%s|%s|%s|%s\n' "$stamp" "$SCREEN" "$URL" "$prev" "$cmp" "$rc" "${landed:--}" >> "$LOG"
   sec "Evidence recorded — $SCREEN"
   ok "1 evidence line → $(printf '%s' "$LOG" | sed "s#^$ROOT/##")"
   printf "  Now **open the composite PNG yourself** (implementation on the left · design on the right): %s\n" "$cmp"
@@ -1024,22 +1039,24 @@ unv_has_path() {
 
 # ── settled ──────────────────────────────────────────────────────────
 cmd_settled() {
-  ev_scan | awk -F'\t' '$2 == "clean" { print $1; if ($3 != "") print $3 }'
   find_tasks
+  local rr; rr=$(resolved_rows)
+  { printf '%s\n' "$rr" | awk -F'\t' '$5 == "elsewhere" { print $1 }'; printf '@@\n'; ev_scan; } \
+    | awk -F'\t' '!p && $0 == "@@" { p = 1; next } !p { away[$1] = 1; next } $2 == "clean" && !($1 in away) { print $1; if ($3 != "") print $3 }'
   local id cls st
   while IFS=$'\t' read -r id _ _ cls _ st; do
     case "$cls" in
       excluded|same) printf '%s\n' "$id" ;;
       unverified) unv_has_path "$st" && printf '%s\n' "$id" ;;
     esac
-  done < <(resolved_rows)
+  done <<< "$rr"
   return 0
 }
 
 # ── status ───────────────────────────────────────────────────────────
 cmd_status() {
   need_table
-  local id name route cls st total=0 ev=0 noev=0 open=0 excl=0 norec=0 cmpdef=0 closed=0 es same=0 nofile=0
+  local id name route cls st total=0 ev=0 noev=0 open=0 excl=0 norec=0 cmpdef=0 closed=0 es same=0 nofile=0 away=0 away_list=""
   local noev_list="" open_list="" def_list="" unv=0 unvbad=0 unv_list="" unvbad_list=""
   while IFS=$'\t' read -r id name route cls es st; do
     [ -n "$id" ] || continue
@@ -1057,6 +1074,7 @@ cmd_status() {
           ev=$((ev+1))
           <<<"$st" grep -qE '(대조|compared|verified)[^|]*[0-9]{4}-[0-9]{2}-[0-9]{2}' || norec=$((norec+1))
         elif [ "$es" = defect ]; then cmpdef=$((cmpdef+1)); [ "$cmpdef" -le 12 ] && def_list="$def_list      $id $name"$'\n'
+        elif [ "$es" = elsewhere ]; then away=$((away+1)); [ "$away" -le 12 ] && away_list="$away_list      $id $name  ${st##*⟶ }"$'\n'
         else noev=$((noev+1)); [ "$noev" -le 12 ] && noev_list="$noev_list      $id $name"$'\n'; fi ;;
       *) open=$((open+1)); [ "$open" -le 12 ] && open_list="$open_list      $id $name  [$st]"$'\n' ;;   # open · wait · alias (the same-screen mark does not close — the reason is appended to the status)
     esac
@@ -1065,6 +1083,10 @@ cmd_status() {
   printf "  rows %s · with comparison evidence %s · comparison defects left %s · closed as done with no evidence %s · unfinished %s · unverified %s · excluded %s · same screen %s\n" "$total" "$ev" "$cmpdef" "$noev" "$open" "$unv" "$excl" "$same"
   [ "$same" -gt 0 ] && ok "${same} same screens — closed through the representative's comparison (the representative's latest evidence · the same route)"
   [ "$nofile" -gt 0 ] && warn "${nofile} evidence lines with no evidence file — the composite PNG · screenshot the latest line points at is missing, so it is not counted" "compare that screen again with the same command"
+  if [ "$away" -gt 0 ]; then
+    bad "${away} comparisons taken somewhere other than the route — even if the picture matches, that screen is not at the table's route" "compare again at the table's route — if another path really is right, correct the route cell to the real path (and the plan's other tables with it)"
+    printf '%s' "$away_list"; [ "$away" -gt 12 ] && printf "      … and %s more\n" "$((away - 12))"
+  fi
   if [ "$noev" -gt 0 ]; then
     bad "${noev} screens closed as \"done\" with no comparison evidence — drawn != the same as the design" "compare with conformance.sh compare and close only after looking at the composite PNG (with no evidence line it counts as not compared)"
     printf '%s' "$noev_list"; [ "$noev" -gt 12 ] && printf "      … and %s more\n" "$((noev - 12))"
@@ -1649,6 +1671,31 @@ EOS
     if ! <<<"$out" grep -qxE '5:(1|2|8)' && <<<"$out" grep -qx '5:3'; then ok "when the composite PNG of an evidence line is missing, neither that screen nor the same screens that use it as representative close"
     else bad "a line with no evidence file closed a screen" "$(printf '%s' "$out" | tr '\n' ' ')"; fi
   else bad "a line with no evidence file was not counted" "$(printf '%s' "$out" | tail -8)"; fi
+
+  # 7z. Where the picture was taken — when the landing address ui-probe left (field 7) differs from the row's route, the row does not close even if the picture matches (run11: the tutorial was compared on a separately drawn screen instead of the home route).
+  #     `(group)` segments are not in the address and `[x]` segments match any value · the query is ignored · a same screen whose representative was taken elsewhere waits · an old line with no landing address is not checked
+  cat > "$t/probe-landed.sh" <<'EOS'
+#!/bin/bash
+out=""; while [ $# -gt 0 ]; do [ "$1" = --out ] && out="$2"; shift; done
+printf 'png' > "$out/compare-mobile.png"; printf '%s' "$LANDED" > "$out/landed-url.txt"; exit 0
+EOS
+  printf "$uh"'| 6:1 Home | /(tabs)/home (FR-1) | done · compared 2026-01-02 |\n| 6:2 Item | /items/[id] | done · compared 2026-01-02 |\n| 6:3 Tip | /(tabs)/home (FR-1) | same screen: 6:1 |\n| 6:4 Old | /old | done · compared 2026-01-02 |\n' > "$t/p/dev/active/x/tasks.md"
+  landed() { rc=0; out=$(LANDED="$2" CLAUDE_PROJECT_DIR="$t/p" ORANGEKIT_STATE_DIR="$t/p/.claude/.orangekit" ORANGEKIT_UI_PROBE="$t/probe-landed.sh" bash "$SELF" compare --screen "$1" --url http://x/ --bundle "$B" --preview "$B/assets/screens/1-10.png" 2>&1) || rc=$?; }
+  landed 6:1 'http://x/onboarding/tutorial'; line=$(tail -1 "$t/p/.claude/.orangekit/conformance.log")
+  if [ "$(printf '%s' "$line" | cut -d'|' -f7)" = 'http://x/onboarding/tutorial' ] && [ ! -e "$t/p/.claude/.orangekit/conformance/6-1/landed-url.txt" ]; then ok "compare: writes the landing address ui-probe left into field 7 (not kept in the evidence directory)"
+  else bad "compare did not write the landing address" "$line"; fi
+  landed 6:2 'http://x/items/42?tab=a'
+  printf '2026-01-05T00:00:02Z|6:4|http://x/elsewhere|%s|%s|0\n' "$B/assets/screens/1-10.png" "$t/p/.claude/.orangekit/conformance/6-2/compare-mobile.png" >> "$L"
+  run status --closing
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q '1 comparisons taken somewhere other than the route' && <<<"$out" grep -q '6:1 Home.*taken at /onboarding/tutorial' && <<<"$out" grep -q '6:3 Tip.*representative 6:1 has not been compared yet'; then
+    ok "status --closing: a comparison taken somewhere other than the route does not close (reason: where it was taken · the row's route) and a same screen pointing at it waits too (exit 1)"
+  else bad "a comparison taken elsewhere closed the row (exit $rc)" "$(printf '%s' "$out" | tail -10)"; fi
+  run settled
+  if ! <<<"$out" grep -qxE '6:(1|3)' && <<<"$out" grep -qx '6:2' && <<<"$out" grep -qx '6:4'; then ok "settled: the same judgement — group segments · [x] segments · the query match, an old line with no landing address is given without the check"
+  else bad "settled's route judgement differs from status" "$(printf '%s' "$out" | tr '\n' ' ')"; fi
+  landed 6:1 'http://x/home/'; run settled
+  if <<<"$out" grep -qx '6:1' && <<<"$out" grep -qx '6:3'; then ok "settled: taking it again at the row's route closes it, and its same screen closes with it"
+  else bad "taken again at the route but it did not close" "$(printf '%s' "$out" | tr '\n' ' ')"; fi
 
   # 8. No table → undecidable (not a block)
   printf '# tasks\n\n## Slices\n' > "$t/p/dev/active/x/tasks.md"

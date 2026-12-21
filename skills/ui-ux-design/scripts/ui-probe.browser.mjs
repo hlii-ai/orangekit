@@ -1142,7 +1142,11 @@ async function visit(vpName, opts = {}) {
       const p = path.join(CFG.out, `${vpName}.png`);
       await page.screenshot({ path: p, fullPage: true });
       result.screenshots.push({ viewport: vpName, path: p });
-      if (CFG.compare && !result.compare) await composite(p, vpName);
+      if (CFG.compare && !result.compare) {
+        await composite(p, vpName);
+        // the address the picture was taken at (after redirects · --setup) — conformance checks it against the row's route
+        (await import('node:fs')).writeFileSync(path.join(CFG.out, 'landed-url.txt'), page.url());
+      }
     }
     if (!result.interaction) {
       const urlBefore = page.url();

@@ -39,6 +39,7 @@ bash "${CLAUDE_SKILL_DIR}/scripts/conformance.sh" plan
 
 It lists the rows that are not excluded and have no comparison evidence, with the preview PNG path. If you are closing a single slice, only that slice's
 rows are the target; if you are closing the whole work, all of them are. Run the script (no need to read it) — options are in `--help`.
+A row closes only when the picture was taken **at that row's route** — `compare` records the address at the moment the picture was taken, and leaves the row open when it differs from the route cell, even if the picture matches.
 
 A bundle holds drafts · platform variants · old versions together — `plan` shows the remaining rows with the same name · route in groups. If they look the same, compare one as the representative and write the
 other rows as `same screen: <representative id>`. Such a row closes **only through the representative's latest evidence** — the route cell must equal the representative's,
