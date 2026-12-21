@@ -12,6 +12,11 @@
      "root": true
     },
     {
+     "mistake": "offline",
+     "trigger": "#send",
+     "waitMs": 400
+    },
+    {
      "click": "#send"
     },
     {

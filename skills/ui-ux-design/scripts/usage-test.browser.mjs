@@ -463,7 +463,7 @@ const MISTAKES = {
   async offline(ctx, m) {
     const { page, context } = ctx; if (!m.trigger) return { ok: false, why: 'configuration error: offline needs a trigger (what to press)' };
     const k0 = await bodyKey(page); let pressFail = '';
-    await context.setOffline(true);
+    context._offline = true; await context.setOffline(true); // requests that fail while we cut the network on purpose, and their console errors, are not defects (requestfailed · console read this)
     try {
       await press(page, loc(page, m.trigger), { timeout: 4000 }).catch((e) => { if (e.hand && e.hand.kind !== 'hidden') pressFail = e.message; });
       if (pressFail) return { ok: false, why: `could not reach the control in the offline test — ${pressFail}` };
@@ -473,7 +473,7 @@ const MISTAKES = {
       if (/^chrome-error:|^about:/.test(page.url())) return { ok: false, why: 'a browser error page appeared offline — the app does not handle failure' };
       if (k0 === k1 && !fb.alerts.length) return { ok: false, why: 'pressing offline gives no response at all — it neither announces the failure nor shows waiting' };
       if (st && st.controls.enabled === 0) return { ok: false, why: 'there is no control to use after the offline failure (no way to try again)' };
-    } finally { await context.setOffline(false); }
+    } finally { await context.setOffline(false); context._offline = false; }
     return { ok: true };
   },
   // pressing twice: a change request (POST · PUT · PATCH · DELETE) must not go out twice to the same address
@@ -636,7 +636,7 @@ async function runFlow(browser, flow, o, deviceOpts, fakeBrowser) {
   const allow = (o.allowStatus || []);
   const add = (k, key, v) => { if (seen.has(k + key)) return; seen.add(k + key); rt[k].push({ ...v, step: curStep }); };
   page.on('console', (m) => { if (m.type() === 'error') { const t = m.text(); const st = /status of (\d{3})/.exec(t); const allowedLoad = /Failed to load resource/.test(t) && st && allow.some((a) => a.code === Number(st[1]));   // the browser writes the response code into the console again — a declared, intended response is dropped there too
-    if (!(ignore && ignore.test(t)) && !/favicon/.test(t) && !allowedLoad) add('console', t, { text: t.slice(0, 200) }); } });
+    if (!(ignore && ignore.test(t)) && !/favicon/.test(t) && !allowedLoad && !(ctx._offline && /ERR_INTERNET_DISCONNECTED/.test(t))) add('console', t, { text: t.slice(0, 200) }); } });
   page.on('pageerror', (e) => add('page', String(e.message), { text: String(e.message).slice(0, 200) }));
   page.on('response', (r) => { const s = r.status(); if (s >= 400 && !/favicon/.test(r.url()) && !allow.some((a) => a.code === s && (!a.prefix || new URL(r.url()).pathname.startsWith(a.prefix)))) add('failed', r.url(), { url: r.url().slice(0, 160), status: s }); });
   page.on('requestfailed', (r) => { const f = r.failure()?.errorText || ''; if (/favicon/.test(r.url()) || /ERR_ABORTED/.test(f)) return; if (ctx._offline) return; add('failed', r.url(), { url: r.url().slice(0, 160), status: f }); });
