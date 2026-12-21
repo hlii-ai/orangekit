@@ -41,8 +41,10 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/figma_bundle.py probe --url "<Figma URL>"
 | `no-token` | 2 | **Do not block.** Show the user the token instructions as printed; if they will not wait, take the MCP fallback (2-B) |
 | `API 403/404` | 1 | The token's account cannot see the file — have the user request sharing |
 
-The user puts the token in the `FIGMA_TOKEN` environment variable or `~/.config/figma/token` themselves.
-**Never take the token in chat, and never write it into a command-line argument or a project file.** If the user
+The user puts the token in `~/.config/figma/token` (600) themselves — only the extraction script reads that file. The `FIGMA_TOKEN`
+environment variable is read too, with a warning: every later command inherits an environment variable, so one command that
+prints the environment leaks it into the transcript. **Never take the token in chat, and never write it into a command-line
+argument, a project file, or output.** If the user
 has copied it to the clipboard, `pbpaste | tr -d '[:space:]' > ~/.config/figma/token && chmod 600 ~/.config/figma/token`
 stores it without the value entering the conversation — clear the clipboard afterwards. The fallback needs the Figma
 MCP (`plugin:figma:figma`) connected — if MCP `whoami` fails, have the user authenticate in `/mcp` and stop.

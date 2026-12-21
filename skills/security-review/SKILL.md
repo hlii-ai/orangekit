@@ -50,6 +50,10 @@ source) or "new", and a delegated entry is not ruled on again there.
 | Environment files tracked by git | Critical | whether `.gitignore` covers `.env*` |
 | Server-only secrets exposed to the client | Critical | whether client code uses a server-only key |
 | Environment variable prefix abuse | High | whether a server-only value carries a client prefix |
+| Secret left in git history | Critical | the patterns above over `git log -p --all` too (deleted from the current files but still in history is still exposed) — `gitleaks git` if installed |
+| Secret left in logs · docs · outputs | Critical | the patterns above over `*.log` · `dev/docs/` · test results · CI config too, plus log calls that print a whole config · headers · the environment |
+
+**Do not write a found value into the report either** — record file:line and kind, mask the value. An exposed value is not undone by deleting it, so the first recommendation is to rotate it.
 
 **Config defaults — does it open when the value is missing?** What was dismissed after reading only the default
 (a dev fallback secret · retention period 0 · a check skipped when unset) was caught again by other audits.

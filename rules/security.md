@@ -12,7 +12,7 @@ paths:
   - "backend/**"
   - "api/**"
 ---
-<!-- orangekit-rule-version: 3.47.0 -->
+<!-- orangekit-rule-version: 3.57.13 -->
 <!-- security-check.sh (PreToolUse) blocks only hardcoded secret **strings**, by regex.
      This card carries what that regex can never catch — a problem of **placement** rather than of value,
      that is, "the right value put on the wrong side". Stack-specific procedures belong to the axis guides. -->
@@ -35,6 +35,12 @@ a default admin token, is a value living in code — its place is `.env.example`
 **A public prefix puts it in the bundle.** Prefixes of the `NEXT_PUBLIC_` · `VITE_` · `PUBLIC_` · `EXPO_PUBLIC_`
 family have their value statically substituted at build time. Putting such a prefix on a server-only key is
 **exposure, not configuration.** Before adding the prefix, ask "is it acceptable for this value to be visible in the browser".
+
+**A secret stays nowhere — not in code, docs, logs, or history (git or conversation transcripts).**
+- Keep the value where only the process that needs it reads it (a gitignored `.env` · a file outside the project · a secrets manager). An `export` into the whole shell is inherited by every later command, so one command that prints the environment (`env` · a bare `export` · `eval "export $X"` with an empty variable) leaks it into the transcript
+- Never write the value into logs · error messages · test output · doc examples — the key name or a masked tail (`sk_…a1b2`) at most. Logging a whole config object · request headers · the environment is the most common path
+- Checking whether a secret is present does not print it either — check presence · length · or match against another file (`grep -F -f <file>`)
+- A value that has left cannot be recalled by deleting it — **rotate first**, clean history after (rewriting history is irreversible, so ask a person)
 
 ## The Input Validation Boundary
 

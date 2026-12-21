@@ -51,11 +51,14 @@ TOKEN_FILE = os.path.expanduser("~/.config/figma/token")   # outside the project
 
 
 def token():
-    """FIGMA_TOKEN env var → ~/.config/figma/token, in that order. Claude Code's Bash does not carry shell state over,
-    so an `export` made during a conversation does not survive to the next command — hence one file in the user's home as the second source."""
-    t = os.environ.get("FIGMA_TOKEN", "").strip()
-    if not t and os.path.exists(TOKEN_FILE):
-        t = open(TOKEN_FILE).read().strip()
+    """~/.config/figma/token → FIGMA_TOKEN env var, in that order. Only this script reads the file, but every later command
+    inherits an environment variable, so one command that prints the environment leaks it into the transcript (observed) —
+    hence the file first and a warning for the env var."""
+    t = open(TOKEN_FILE).read().strip() if os.path.exists(TOKEN_FILE) else ""
+    if not t:
+        t = os.environ.get("FIGMA_TOKEN", "").strip()
+        if t:
+            print(f"warn — read the token from the FIGMA_TOKEN env var. Every later command inherits it: move it to {TOKEN_FILE} (600) and unset the variable", file=sys.stderr)
     if not t:
         print("no-token — no Figma token. Take the fallback (MCP) path, or have the user place a token themselves:\n"
               "  Figma → Settings → Security → Personal access tokens → File content: Read-only\n"
