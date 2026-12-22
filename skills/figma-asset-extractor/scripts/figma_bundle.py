@@ -206,6 +206,40 @@ def h8(s):
     return hashlib.sha1(s.encode()).hexdigest()[:8]
 
 
+# ── the drawn look of library parts ─────────────────────────────────────────
+# A part taken from another file (a shared library) has no original (COMPONENT) in this file, so it is not among the component renders. It shows
+# in the screen preview, but the bundle holds no single picture the builder can use — run11: the sitting Hani (HaniAvatar `Sit hani`, 91 places) was
+# not in the bundle and 7 room screens stayed "original asset needed" (the build stage has no Figma access). Each place larger than an icon gets
+# one picture **as drawn there** (overridden clothes · pictures included) — once per distinct look. A library part inside a library part is already
+# in the outer picture and is not fetched separately.
+def look_key(n):
+    """The key of the look a place actually drew — part id + type · size · pictures · solid colors · text · nested parts of its visible descendants."""
+    parts = []
+    def go(x):
+        if x.get("visible") is False: return
+        bb = x.get("absoluteBoundingBox") or {}
+        paints = [p.get("imageRef") or ("".join("%02x" % round(255 * v) for v in (p["color"].get("r", 0), p["color"].get("g", 0), p["color"].get("b", 0))) if p.get("color") else p.get("type"))
+                  for p in (x.get("fills") or []) + (x.get("strokes") or []) if p.get("visible") is not False]
+        parts.append([x["type"][0], round(bb.get("width", 0)), round(bb.get("height", 0)), paints, x.get("characters") or "", x.get("componentId") or ""])
+        for c in x.get("children") or []: go(c)
+    go(n)
+    return f"inst:{n.get('componentId')}:{h8(json.dumps(parts))}"
+
+
+def library_looks(doc, comp_meta):
+    """{look key: representative place id} — places where a library (remote) part is larger than an icon. fetch downloads them and build finds them by the same key."""
+    looks = {}
+    def go(n, inside):
+        if n.get("visible") is False: return
+        if n["type"] == "INSTANCE" and not inside and (comp_meta.get(n.get("componentId")) or {}).get("remote"):
+            bb = n.get("absoluteBoundingBox") or {}
+            if bb.get("width", 0) > ICON_MAX or bb.get("height", 0) > ICON_MAX:
+                looks.setdefault(look_key(n), n["id"]); inside = True
+        for c in n.get("children") or []: go(c, inside)
+    go(doc, False)
+    return looks
+
+
 # ── image crops (individual pieces) ─────────────────────────────────────
 # Some nodes show only a part of a large image the design uploaded (a sprite sheet). If you export the whole sheet and the line only says
 # `image <sheet> (stretch)`, whoever builds the screen squeezes the entire sheet into a small box (measured: 2,185 of 9,418 image fills · 148 sheets).
@@ -409,6 +443,9 @@ def cmd_fetch(a):
     bad += render([i for i, k in renders.items() if k == "components"], "png", 2, "components")
     print(f"· downloading {len(icons)} icon SVGs…")
     bad += render(icons.values(), "svg", 1, "icons")
+    looks = library_looks(f["document"], comp_meta)   # places of library parts — their original is not in this file, so they are not in the component renders above
+    print(f"· downloading {len(looks)} library part looks…")
+    bad += render(looks.values(), "png", 2, "instances")
     crops = collect_crops(f)   # places that show only part of a sheet — the same piece is rendered once as an individual file (if unsafe it is not rendered and build writes the rectangle)
     local = crop_local(out, crops)   # if the sheet is on disk, cut locally — only the remainder is downloaded by node render
     _cd = os.path.join(out, "assets", *CROP_RENDER_NAME.split("/"))
@@ -417,7 +454,7 @@ def cmd_fetch(a):
     print(f"· image crops: {sum(g['uses'] for g in crops.values())} uses -> {len(crops)} individual pieces (render {len(rn)} · rectangle only {len(crops) - len(rn)}), downloading…")
     bad += render(rn.keys(), "png", 2, CROP_RENDER_NAME, names=rn)
     with open(os.path.join(raw, "fetch-report.json"), "w") as fp:
-        json.dump({"missingImages": miss, "failedRenders": bad, "icons": icons,
+        json.dump({"missingImages": miss, "failedRenders": bad, "icons": icons, "libraryLooks": looks,
                    "crops": {"uses": sum(g["uses"] for g in crops.values()), "groups": len(crops), "rendered": len(rn), "rectOnly": len(crops) - len(rn)}}, fp, ensure_ascii=False, indent=1)
     print(f"✓ download complete → {out}  (image failures {len(miss)} · render failures {len(bad)})")
     return 1 if (miss or bad) else 0
@@ -426,7 +463,7 @@ def cmd_fetch(a):
 # ── fetch-urls (MCP fallback) ─────────────────────────────────────────
 def cmd_fetch_urls(a):
     """Download the list of temporary URLs that MCP's download_assets and get_screenshot returned.
-    List format: [{"kind": "screens|components|icons|images|crops", "node": "8:1296", "url": "..."}]
+    List format: [{"kind": "screens|components|instances|icons|images|crops", "node": "8:1296", "url": "..."}]
     kind=images is the original image so its name is unknown — the SHA-1 of its content is the Figma imageHash, so name it by that."""
     items = json.load(open(a.list))
     bad = 0
@@ -1179,7 +1216,10 @@ def cmd_build(a):
             props = {pk.split("#")[0]: pv.get("value") for pk, pv in (n.get("componentProperties") or {}).items()}
             texts = []
             walk(n, lambda x, dd, p: texts.append(x["characters"]) if x["type"] == "TEXT" and x.get("characters") else None)
-            lines.append(f"{ind}- {pos}**{ref}**{(' ' + var) if var else ''}{(' ' + json.dumps(props, ensure_ascii=False)) if props and not var else ''} `{n['id']}`"
+            canon = (report.get("libraryLooks") or {}).get(look_key(n))
+            png = canon and exists("instances", canon.replace(":", "-"))
+            lines.append(f"{ind}- {pos}**{ref}**{(' ' + var) if var else ''}{(' ' + json.dumps(props, ensure_ascii=False)) if props and not var else ''}"
+                         + (f" · **drawn look** {png} (library part — this place's look as one picture, use it as is)" if png else "") + f" `{n['id']}`"
                          + (f" — text: {' / '.join(t.replace(chr(10), ' ')[:60] for t in texts[:8])}" if texts else ""))
             return lines
         if n["type"] == "TEXT":
@@ -1371,7 +1411,7 @@ def cmd_build(a):
           "## Reading order when implementing", "", "> `assets/…` paths in the document body are relative to this bundle root. The `id` at the end of a node line lets you find the Figma original again.", "",
           "1. The token tables in this file → move them into the code's theme/CSS variables. **Use the token name instead of hardcoding the value.** Snap `offToken` values to the `nearest` token",
           "2. `components/*.md` → one code component each. The variant and property tables are the props. Adopted candidates in `components/candidates/` also become components",
-          "3. `screens/<page>/*.md` → screens. Instance lines become the matching component; assemble the remaining lines in place. Compare side by side with the preview PNG",
+          "3. `screens/<page>/*.md` → screens. Instance lines become the matching component; assemble the remaining lines in place. A library part line whose original is not in this file uses its `drawn look` picture (`assets/instances/`) as is. Compare side by side with the preview PNG",
           "4. Images come from `assets/images/`; icons go through the Iconify library when there is an Iconify name, otherwise use the `assets/icons/` SVG"
           + (" — **where the design shows only part of a large image (a sheet), use the `image-crop assets/images/crops/…` piece file as it is. Do not draw the whole sheet squeezed into a small box.** For a line with no piece file, cut only that part out in CSS using the written `piece x=… y=… w=… h=…` (% of the original)" if crop_list else ""),
           "5. **This bundle is how it looks — behavior exists even when it is not written down.** Input frames · ▼ · icons inside a frame · a shutter do what such things normally do in the same kind of service. A `live area` line is an example picture: do not use it, open the real function (camera · map · OS window)",
@@ -1750,6 +1790,29 @@ def self_test():
     with tempfile.TemporaryDirectory() as t:
         rc, _ = run(cmd_check, t)
         expect("check before build cannot decide (2)", rc == 2)
+    # drawn look of library parts: two places with the same look are one picture · different clothes are separate · icon size and parts inside the outer part are not fetched
+    with tempfile.TemporaryDirectory() as t:
+        fx = fixture(); bbx = lambda x, y, w, h: {"x": x, "y": y, "width": w, "height": h}
+        av = lambda i, x, ref, kids=(): {"id": i, "type": "INSTANCE", "name": "HaniAvatar", "componentId": "13:1", "absoluteBoundingBox": bbx(x, 500, 120, 160),
+                                         "children": [{"id": i + "b", "type": "RECTANGLE", "name": "body", "absoluteBoundingBox": bbx(x, 500, 120, 160), "fills": [{"type": "IMAGE", "imageRef": ref}]}] + list(kids)}
+        ic = lambda i, x: {"id": i, "type": "INSTANCE", "name": "star", "componentId": "13:2", "absoluteBoundingBox": bbx(x, 700, 24, 24), "children": []}
+        scr = {c["id"]: c for c in fx["document"]["children"][0]["children"] if c["id"].startswith("9:")}
+        scr["9:1"]["children"] += [av("9:1:av", 0, "sit", [ic("9:1:avi", 10)]), ic("9:1:ic", 0)]
+        scr["9:2"]["children"].append(av("9:2:av", 500, "sit", [ic("9:2:avi", 510)]))
+        scr["9:3"]["children"].append(av("9:3:av", 1000, "sit-overalls"))
+        fx["components"].update({"13:1": {"key": "kav", "name": "Property 1=Sit hani", "remote": True}, "13:2": {"key": "kic", "name": "star", "remote": True}})
+        looks = library_looks(fx["document"], fx["components"])
+        expect("library part looks: the same look is one picture · different clothes separate · icon size and inner parts excluded", sorted(looks.values()) == ["9:1:av", "9:3:av"], json.dumps(looks))
+        os.makedirs(os.path.join(t, "raw")); json.dump(fx, open(os.path.join(t, "raw", "file.json"), "w"))
+        json.dump({"libraryLooks": looks}, open(os.path.join(t, "raw", "fetch-report.json"), "w"))
+        os.makedirs(os.path.join(t, "assets", "instances")); open(os.path.join(t, "assets", "instances", "9-3-av.png"), "wb").write(b"png")
+        rc, _ = run(cmd_build, t)
+        ml = json.load(open(os.path.join(t, "manifest.json")))
+        doc_of = lambda sid: open(os.path.join(t, next(x["file"] for x in ml["screens"] if x["id"] == sid))).read()
+        l3 = next((ln for ln in doc_of("9:3").splitlines() if "`9:3:av`" in ln), "")
+        l1 = next((ln for ln in doc_of("9:1").splitlines() if "`9:1:av`" in ln), "")
+        expect("the screen line points at that place's look picture", rc == 0 and "drawn look** assets/instances/9-3-av.png" in l3, l3)
+        expect("a look that was not fetched gets no invented path", "drawn look" not in l1, l1)
     print(f"\nself-test: pass {ok} · fail {bad}")
     return 1 if bad else 0
 
