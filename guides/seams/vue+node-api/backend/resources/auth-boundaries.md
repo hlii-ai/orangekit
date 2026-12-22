@@ -34,11 +34,12 @@ An HS256 JWT is issued in-house. `node:crypto` does the signing and hashing, and
 the order of the checks**. If RS256 · JWKS · an external IdP become necessary, swap this file for a verification library —
 the only surface `requireAuth` sees is `verifyAccessToken`, so that replacement stays local.
 
-First add three lines to the `EnvSchema` in `src/env.ts`. Secrets do not live in code.
+First add four lines to the `EnvSchema` in `src/env.ts`. Secrets do not live in code.
 
 ```ts
 // src/env.ts — the lines added to EnvSchema (excerpt)
   AUTH_JWT_SECRET: z.string().min(32, 'must be at least 32 characters'),
+  AUTH_JWT_SECRET_PREVIOUS: z.string().min(32, 'must be at least 32 characters').optional(), // only during key rotation — verifies only
   AUTH_ACCESS_TTL_SEC: z.coerce.number().int().min(60).max(3600).default(900),
   WEB_ORIGINS: z.string().min(1).transform((s) => s.split(',').map((o) => o.trim())).pipe(z.array(z.url()).min(1)),
 ```
@@ -49,30 +50,33 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { AppError } from './app-error';
 import { env } from '../env';
 
-export type AccessClaims = { sub: string; roles: string[]; iat: number; exp: number };
+export type AccessClaims = { use: 'access'; sub: string; roles: string[]; iat: number; exp: number };
 
-// the header is frozen as a constant. The alg the token carried is never read for branching, so alg=none and
-// algorithm confusion have no reach path at all.
-const HEADER = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+// the header is frozen as a constant per key and looked up only as "known header string → secret" — alg=none, algorithm confusion and an unknown kid have no reach path
+const headerFor = (secret: string) => Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT', kid: createHash('sha256').update(secret).digest('base64url').slice(0, 16) })).toString('base64url');
+const SIGNING_HEADER = headerFor(env.AUTH_JWT_SECRET);
+const SECRETS = new Map([[SIGNING_HEADER, env.AUTH_JWT_SECRET]]);
+if (env.AUTH_JWT_SECRET_PREVIOUS) SECRETS.set(headerFor(env.AUTH_JWT_SECRET_PREVIOUS), env.AUTH_JWT_SECRET_PREVIOUS);
 const deny = () => new AppError('UNAUTHENTICATED', 'Authentication failed');
 
-function mac(data: string): Buffer {
-  return createHmac('sha256', env.AUTH_JWT_SECRET).update(data).digest();
+function mac(data: string, secret: string): Buffer {
+  return createHmac('sha256', secret).update(data).digest();
 }
 
 export function signAccessToken(sub: string, roles: string[] = []): string {
   const iat = Math.floor(Date.now() / 1000);
-  const claims: AccessClaims = { sub, roles, iat, exp: iat + env.AUTH_ACCESS_TTL_SEC };
-  const data = `${HEADER}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}`;
-  return `${data}.${mac(data).toString('base64url')}`;
+  const claims: AccessClaims = { use: 'access', sub, roles, iat, exp: iat + env.AUTH_ACCESS_TTL_SEC };
+  const data = `${SIGNING_HEADER}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}`;
+  return `${data}.${mac(data, env.AUTH_JWT_SECRET).toString('base64url')}`;
 }
 
 export function verifyAccessToken(token: string): AccessClaims {
   const [h, p, s, ...rest] = token.split('.');
   if (!h || !p || !s || rest.length > 0) throw deny();
-  if (h !== HEADER) throw deny();
+  const secret = SECRETS.get(h);
+  if (!secret) throw deny();
   const got = Buffer.from(s, 'base64url');
-  const want = mac(`${h}.${p}`);
+  const want = mac(`${h}.${p}`, secret);
   // why the length is checked first: timingSafeEqual throws a RangeError when the lengths differ.
   // HMAC-SHA256 is always 32 bytes, so a length mismatch is forgery in itself, and nothing
   // leaks here. The value comparison is done in constant time.
@@ -80,9 +84,10 @@ export function verifyAccessToken(token: string): AccessClaims {
   let c: AccessClaims;
   try { c = JSON.parse(Buffer.from(p, 'base64url').toString('utf8')) as AccessClaims; }
   catch { throw deny(); }
+  if (c.use !== 'access') throw deny();
   if (typeof c.sub !== 'string' || c.sub === '') throw deny();
   if (typeof c.exp !== 'number' || c.exp * 1000 <= Date.now()) throw deny();
-  return { sub: c.sub, roles: Array.isArray(c.roles) ? c.roles : [], iat: c.iat, exp: c.exp };
+  return { use: 'access', sub: c.sub, roles: Array.isArray(c.roles) ? c.roles : [], iat: c.iat, exp: c.exp };
 }
 
 export function newRefreshToken(): { token: string; hash: string } {
@@ -96,6 +101,11 @@ export function hashRefreshToken(token: string): string {
 ```
 
 <!-- verified: node v24.7.0 + express@5.2.1 + supertest@7.2.2 run — signature round trip, tampered payload, header swapped to alg=none, an expired token, a wrong scheme (`Basic`) and a `Bearer` with no token: all six inputs were sent as real requests and all returned 401 UNAUTHENTICATED -->
+**Key rotation** — deploy with the new secret in `AUTH_JWT_SECRET` and the old one in `AUTH_JWT_SECRET_PREVIOUS`, and remove the old secret once the access
+token lifetime has passed. On a leak · someone leaving, do not put the old secret in — the refresh token is a random value in the DB, so the frontend's single 401 refresh quietly gets a new token.
+**Purpose** — tokens such as signup in progress · reset carry a different `use`. `verifyAccessToken` accepts only `'access'` (`.claude/rules/security.md` "The Authorization Boundary").
+<!-- verified: node v24.7.0 + tsx run (3.57.22) — tokens with purpose signup · the old shape without kid · a tampered payload · an expired token were all 401; splitting before · during · after rotation into three processes, the old-key token was ok · ok · 401 and the new-key token was ok -->
+
 A verification failure **does not distinguish the reason.** All six failures go out with the same 401 and the same wording,
 and no `details` — telling them which check caught it would let an attacker narrow the shape.
 
@@ -273,6 +283,8 @@ These are habits carried over from same-origin SSR. They all pass the syntax che
 | Storing the reissue token in plaintext | Store only the `sha256` hash. A DB leak must not amount to session theft |
 | Only clearing the cookie on logout | Invalidate the token family on the server too. Deleting the cookie is only a client hint |
 | `===` for token comparison | `timingSafeEqual`. A signature comparison is done in constant time |
+| signup-in-progress · reset tokens with the same key and the same shape | the signature matches and they pass `requireAuth` — give them a different `use` and have the receiver check it |
+| one secret baked into code · an image | rotation is painful, so it survives a leak — rotate with `kid` + `AUTH_JWT_SECRET_PREVIOUS` in one redeploy |
 
 ## Misuse list ② — confused pairs
 

@@ -12,7 +12,7 @@ paths:
   - "backend/**"
   - "api/**"
 ---
-<!-- orangekit-rule-version: 3.57.13 -->
+<!-- orangekit-rule-version: 3.57.22 -->
 <!-- security-check.sh (PreToolUse) blocks only hardcoded secret **strings**, by regex.
      This card carries what that regex can never catch — a problem of **placement** rather than of value,
      that is, "the right value put on the wrong side". Stack-specific procedures belong to the axis guides. -->
@@ -42,6 +42,10 @@ family have their value statically substituted at build time. Putting such a pre
 - Checking whether a secret is present does not print it either — check presence · length · or match against another file (`grep -F -f <file>`)
 - A value that has left cannot be recalled by deleting it — **rotate first**, clean history after (rewriting history is irreversible, so ask a person)
 
+**Make token signing keys rotatable.** Put a key ID (`kid`) in the token header, and while rotating, sign with the new key while
+still verifying the old one for a window (as long as the access token lifetime) — a key that is painful to rotate stays in place after someone leaves or it leaks. A check that looks only at the signature accepts
+anyone's token made with that key, so if suspension · deletion must take effect immediately, check the subject's state in the DB at verification (one auth query per request — `backend-design.md`).
+
 ## The Input Validation Boundary
 
 - External input (request body · query · form · webhook payload) reaches business logic or a DB query
@@ -59,6 +63,14 @@ family have their value statically substituted at build time. Putting such a pre
   a user identifier sent by the client — take it from the session·token
 - Protect a guarded path at the **data access level** as well, not only per route. With only a screen guard,
   it is bypassed by calling the API directly
+- **Make it closed even when a check is forgotten** — apply auth once to the whole app (or API prefix) and open paths that need no login only by allowlist,
+  or make the function that extracts the subject throw 401 when there is none. With only per-route checks, the one you forgot stays open
+- **Holding a token is not proof of state** — the step results (verified · signup complete) of a multi-step flow (signup · identity check · password reset · payment)
+  are stored by the server, bound to that subject, and the API that needs that state checks it on the server. A client-sent
+  "verification done" or a button hidden on screen is not a check
+- **Tokens with different purposes carry the purpose, and the receiver checks it** — if you issue tokens other than the real access token (signup in progress · reset · email confirmation),
+  put a purpose claim (`use` or similar) in them and have every checkpoint accept only its own purpose. With the same key and the same shape, the signature matches and it passes as a real
+  token. Bind a token carrying a step result to its subject (account · number) — unbound, my verification result attaches to someone else's account
 - When you take an identifier and act on a specific record, put ownership **into the query condition.** Comparing after fetching
   leaks through zero rows·races·enumeration, and the test still passes even when the condition is deleted
 - **A mutation that touches 0 rows is a failure** — judge update·delete by the affected row count and answer 404. A mutation

@@ -12,7 +12,7 @@ queries by `resources/data-access.md`. **This axis has no data-layer policy engi
 
 | token | lifetime | browser | app (`client: 'app'`) | server storage |
 | --- | --- | --- | --- | --- |
-| access (HS256 JWT) | `AUTH_ACCESS_TTL_SEC` (default 900 seconds) | memory → `Authorization: Bearer` | the same | none |
+| access (HS256 JWT · `kid` · `use: 'access'`) | `AUTH_ACCESS_TTL_SEC` (default 900 seconds) | memory → `Authorization: Bearer` | the same | none |
 | refresh (32 random bytes) | `AUTH_REFRESH_TTL_DAYS` (default 14 days) | httpOnly cookie `rt` (`Path=/api/auth`) | response body → secure storage | **sha256 hash** + family ID |
 
 | endpoint | body | success | failure |
@@ -34,6 +34,8 @@ import { z } from 'zod'
 
 export const AuthEnvSchema = z.object({
   AUTH_JWT_SECRET: z.string().min(32, 'Must be at least 32 characters'),
+  // Present only during key rotation — verifies, never signs (§3 "Key rotation")
+  AUTH_JWT_SECRET_PREVIOUS: z.string().min(32, 'Must be at least 32 characters').optional(),
   AUTH_ACCESS_TTL_SEC: z.coerce.number().int().min(60).max(3600).default(900),
   AUTH_REFRESH_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(14),
   // 'none' when the frontend and the API are on different registrable domains — Secure is then enforced
@@ -82,6 +84,7 @@ the SQL and `drizzle-kit migrate` in the deploy step applies it (`resources/data
 <!-- file: src/http/require-auth.ts -->
 ```ts
 // src/http/require-auth.ts
+import { createHash } from 'node:crypto'
 import type { FastifyRequest } from 'fastify'
 import { jwtVerify, SignJWT } from 'jose'
 import { env } from '../env'
@@ -92,11 +95,19 @@ declare module 'fastify' {
   interface FastifyRequest { user?: AuthUser }
 }
 
-const key = new TextEncoder().encode(env.AUTH_JWT_SECRET)
+// The key ID is the secret's fingerprint — it changes with the secret, so the token itself says which key signed it
+export const accessKeyId = (secret: string) => createHash('sha256').update(secret).digest('base64url').slice(0, 16)
+const encode = (secret: string) => new TextEncoder().encode(secret)
+const signingKid = accessKeyId(env.AUTH_JWT_SECRET)
+const verifyKeys = new Map([[signingKid, encode(env.AUTH_JWT_SECRET)]])
+if (env.AUTH_JWT_SECRET_PREVIOUS) verifyKeys.set(accessKeyId(env.AUTH_JWT_SECRET_PREVIOUS), encode(env.AUTH_JWT_SECRET_PREVIOUS))
+
+// Purpose claim — even if this server issues other tokens (signup in progress · reset) with the same key, requireAuth accepts only 'access'
+const ACCESS_USE = 'access'
 
 export function signAccessToken(userId: string): Promise<string> {
-  return new SignJWT({}).setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
-    .setSubject(userId).setIssuedAt().setExpirationTime(`${env.AUTH_ACCESS_TTL_SEC}s`).sign(key)
+  return new SignJWT({ use: ACCESS_USE }).setProtectedHeader({ alg: 'HS256', typ: 'JWT', kid: signingKid })
+    .setSubject(userId).setIssuedAt().setExpirationTime(`${env.AUTH_ACCESS_TTL_SEC}s`).sign(verifyKeys.get(signingKid)!)
 }
 
 // onRequest hook — set on the first line of the route plugin body. Failure throws (it does not write the reply)
@@ -107,7 +118,13 @@ export async function requireAuth(req: FastifyRequest): Promise<void> {
   }
   try {
     // The server pins the allowed algorithms — following the token header's alg opens alg confusion and none
-    const { payload } = await jwtVerify(token, key, { algorithms: ['HS256'] })
+    // Pick the key by the token's kid, but only known keys — an unknown kid is rejected before the signature check
+    const { payload } = await jwtVerify(token, (header) => {
+      const key = verifyKeys.get(header.kid ?? '')
+      if (!key) throw new Error('unknown kid')
+      return key
+    }, { algorithms: ['HS256'] })
+    if (payload.use !== ACCESS_USE) throw new Error('purpose mismatch')
     if (typeof payload.sub !== 'string' || payload.sub === '') throw new Error('no sub')
     req.user = { id: payload.sub }
   } catch (e) {
@@ -117,9 +134,18 @@ export async function requireAuth(req: FastifyRequest): Promise<void> {
 }
 ```
 
-The failure reason (expiry · signature · format) stays only in the log's `reason`, and there is one response. `user`
+The failure reason (expiry · signature · format · key · purpose) stays only in the log's `reason`, and there is one response. `user`
 is an **optional property** — routes take it out with `ownerOf(req.user)` (`resources/api-endpoints.md` §5). The
 subject comes only from a verified token.
+
+**Key rotation** — ① deploy with the new secret in `AUTH_JWT_SECRET` and the old one in `AUTH_JWT_SECRET_PREVIOUS` ② once the access token
+lifetime (`AUTH_ACCESS_TTL_SEC`) has passed, remove `AUTH_JWT_SECRET_PREVIOUS` and deploy again. On a leak · someone leaving, do not put the old secret
+in at ① — every issued access token becomes 401, but the refresh token is a random value in the DB and is unaffected, so the client's single 401 refresh
+quietly gets a new token. Keep the signing secret in a secrets manager and never bake it into code · images — rotation must be one redeploy or it gets neglected.
+
+**Purpose** — if you need other tokens such as signup in progress · reset, give them a different `use`, and the route that receives such a token checks only its own `use`.
+`requireAuth` answers 401 to anything that is not `'access'` (`.claude/rules/security.md` "The Authorization Boundary").
+<!-- verified: pack-smoke --online type check + tsx run (3.57.22) — tokens with purpose signup · the old shape without a purpose · no kid · an unknown key · alg none were all 401; splitting before · during · after rotation into three processes, the old-key token was ok · ok · 401 and the authFor token was ok -->
 
 ## 4. The test header (`src/test/auth.ts`)
 
@@ -132,12 +158,14 @@ the way.
 // src/test/auth.ts — test-only. Does not mock requireAuth (the wiring would drop out of the test)
 import { createHmac } from 'node:crypto'
 import { env } from '../env'
+import { accessKeyId } from '../http/require-auth'
 
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url')
 
 export function authFor(ownerId: string): Record<string, string> {
   const now = Math.floor(Date.now() / 1000)
-  const data = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: ownerId, iat: now, exp: now + 300 })}`
+  const header = { alg: 'HS256', typ: 'JWT', kid: accessKeyId(env.AUTH_JWT_SECRET) }
+  const data = `${b64(header)}.${b64({ use: 'access', sub: ownerId, iat: now, exp: now + 300 })}`
   return { authorization: `Bearer ${data}.${createHmac('sha256', env.AUTH_JWT_SECRET).update(data).digest('base64url')}` }
 }
 ```
@@ -153,6 +181,8 @@ puts it in before the app modules (`resources/testing.md` §2).
 | the access token in a cookie | the `Authorization` header. Only the refresh token is a cookie, narrowed with `Path=/api/auth` |
 | reading the secret from code or straight from `process.env` | `AuthEnvSchema` is merged into `EnvSchema` and validated at boot (under 32 characters, boot fails) |
 | taking only `sub` out with `jwt.decode()` | decoding is not verification — `jwtVerify` checks the signature and `exp` |
+| signup-in-progress · reset tokens with the same key and the same shape | the signature matches and they pass `requireAuth` — give them a different `use` and have the receiver check it |
+| one key baked into code or an image | rotation is painful, so it survives a leak — rotate with `kid` + `AUTH_JWT_SECRET_PREVIOUS` in one redeploy |
 | storing the raw refresh token | only the sha256 hash — `refresh_tokens.token_hash` |
 | declaring `req.user` as a required property | an optional property + `ownerOf(req.user)` — a route missing the hook closes as a 401 |
 
