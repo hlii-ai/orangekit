@@ -6,7 +6,7 @@
 | 1:10 Onboarding | /onboarding | todo |
 | 1:20 Home | / | done · compared 2026-01-02 |
 | `1:30` Settings | /settings | done |
-| 1:40 Legacy | — | excluded: discarded screen |
+| 1:40 Legacy | — | excluded: mismatch: spec ↔ figma → spec |
 
 ## Live functions — required when there is a design bundle
 | Place | Example picture | What it really calls | Proof |

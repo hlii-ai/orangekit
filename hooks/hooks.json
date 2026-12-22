@@ -39,7 +39,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/build-gate.sh\"",
-            "timeout": 30
+            "timeout": 120
           }
         ]
       }
@@ -74,6 +74,16 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/track-skill.sh\"",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/scripts/build-gate.sh\"",
+            "timeout": 60
           }
         ]
       }

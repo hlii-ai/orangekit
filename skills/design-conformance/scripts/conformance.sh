@@ -158,9 +158,14 @@ rows() {
       for (i = 1; i <= k; i++) {
         low = L[i]; tg = ""
         if (low ~ /^(같은 화면|same screen|same as)[ \t]*:/) { t = low; sub(/^[^:]*:[ \t]*/, "", t); sub(/[ \t].*$/, "", t); tg = tok(t); if (tg == "") tg = "?" }
-        else if (low ~ /같은 화면|same screen/) {
+        else if (low ~ /^(제외|excluded|n\/a)/ && low ~ /같은 화면|same screen/) {   # only the old `excluded: same screen as <id>` — explanatory text like "todo · not compared yet … same screen as <id>" does not close it (run11 re-audit: 2 uncompared rows were closed this way)
           m = split(S[i], w, /[ \t]+/)
           for (j = 1; j <= m; j++) { t = tok(w[j]); if (t != "" && t != I[i] && (t in has)) { tg = t; break } }
+        }
+        # An exclusion that names the id of another row ("earlier draft frame of <id>" · "replaced by <id>") closes only through the comparison of that screen — run11: 104 rows of `excluded: earlier draft frame of <id>` were closed without looking at the representative
+        else if (C[i] == "excluded") {
+          m = split(S[i], w, /[ \t]+/)
+          for (j = 2; j <= m; j++) { t = tok(w[j]); if (t != "" && t != I[i] && (t in has)) { tg = t; break } }
         }
         if (tg != "") C[i] = "alias=" tg
         printf "%s\t%s\t%s\t%s\t%s\n", I[i], N[i], R[i], C[i], S[i]
@@ -326,9 +331,12 @@ cmd_compare() {
     if [ -n "$other" ]; then
       bad "this screenshot was already used as evidence for screen $other — no evidence line is left" "make that screen's state and take a new one. If it really is the same screen, write the table row as \`same screen: $other\` (the routes must be equal)"; return 0
     fi
+    # The evidence line points at a copy kept in the state directory — run11: the screenshots of 8 representative screens were in /tmp, so when the workspace moved the evidence vanished and the 19 same screens closed through those representatives became unfinished with them
+    local keep="$sd/conformance-shots/$sum.png"; { mkdir -p "$sd/conformance-shots" && cp "$SHOT" "$keep"; } 2>/dev/null || keep="$SHOT"
+    case "$keep" in *'|'*) keep="$SHOT" ;; esac
     sec "Evidence recorded — $SCREEN"
     if [ -z "$ACTED" ]; then
-      printf '%s|%s|shot|%s|%s|look\n' "$stamp" "$SCREEN" "$prev" "$SHOT" >> "$LOG"
+      printf '%s|%s|shot|%s|%s|look\n' "$stamp" "$SCREEN" "$prev" "$keep" >> "$LOG"
       bad "looked only — this line does not close the row" "if the browser can open it, give compare --url the --state/--setup (it really clicks the inputs). If it cannot be opened, give --acted <the test file that presses on that screen>"
     else
       [ -f "$ACTED" ] || [ -f "$ROOT/$ACTED" ] || die2 "the --acted file is missing: $ACTED"
@@ -337,7 +345,7 @@ cmd_compare() {
       { grep -vE '^[[:space:]]*(//|/\*|\*|#)' "$af" || true; } | grep -qE '\.(click|dblclick|tap|press|pressSequentially|longPress|swipe)[A-Za-z]*\(|(^|[^A-Za-z])tapOn[: ]' \
         || { bad "$ACTED has no pressing action — no evidence line is left" "a test that puts a value in directly (fill · state injection) is not proof of control"; return 0; }
       case "$ACTED" in *'|'*) die2 "--acted path cannot contain |" ;; esac
-      printf '%s|%s|shot:%s|%s|%s|shot\n' "$stamp" "$SCREEN" "$ACTED" "$prev" "$SHOT" >> "$LOG"
+      printf '%s|%s|shot:%s|%s|%s|shot\n' "$stamp" "$SCREEN" "$ACTED" "$prev" "$keep" >> "$LOG"
       ok "1 evidence line (screenshot + control test $ACTED · no composite)"
     fi
     printf '%s\t%s\n' "$sum" "$SCREEN" >> "$sd/conformance-shots.tsv"
@@ -608,6 +616,11 @@ prd_hay() {   # the normalized haystack (one piece per line) — built once
       }' 2>/dev/null)
   fi
   return 0
+}
+# Does an `excluded:` row of the Screen map close — only when the basis is one of the same four shapes as an asset exclusion (reason text alone is unfinished · run11 re-audit).
+# An exclusion that names another row's id is turned into "same screen" by rows (the representative's comparison)
+excl_ok() {
+  valid_basis "$(printf '%s' "$1" | sed -E 's/^[[:space:]]*(제외|[Ee]xcluded|[Nn]\/[Aa])[[:space:]]*:?[[:space:]]*//')"
 }
 basis_quote() {   # $1 `decision YYYY-MM-DD <quote>` -> the characters inside (the first pair of quotation marks)
   printf '%s' "$1" | sed -E 's/^[^[:space:]]+[[:space:]]+[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]+//' | awk '
@@ -1042,12 +1055,15 @@ unv_has_path() {
 cmd_settled() {
   find_tasks
   local rr; rr=$(resolved_rows)
-  { printf '%s\n' "$rr" | awk -F'\t' '$5 == "elsewhere" { print $1 }'; printf '@@\n'; ev_scan; } \
+  # Rows not closed even with evidence: a comparison taken at another path · a row the table itself wrote as "unverified" whose reason is not a simulator · real device (the same judgment as status —
+  # run11 re-audit: 26 decorative screens taken with a temporary picture were unfinished in status, yet the gate's settled closed them with clean evidence)
+  { printf '%s\n' "$rr" | awk -F'\t' '$5 == "elsewhere" || ($4 == "open" && $6 ~ /^(미검증|[Uu]nverified)/) { print $1 }'; printf '@@\n'; ev_scan; } \
     | awk -F'\t' '!p && $0 == "@@" { p = 1; next } !p { away[$1] = 1; next } $2 == "clean" && !($1 in away) { print $1; if ($3 != "") print $3 }'
   local id cls st
   while IFS=$'\t' read -r id _ _ cls _ st; do
     case "$cls" in
-      excluded|same) printf '%s\n' "$id" ;;
+      same) printf '%s\n' "$id" ;;
+      excluded) excl_ok "$st" && printf '%s\n' "$id" ;;
       unverified) unv_has_path "$st" && printf '%s\n' "$id" ;;
     esac
   done <<< "$rr"
@@ -1058,13 +1074,15 @@ cmd_settled() {
 cmd_status() {
   need_table
   local id name route cls st total=0 ev=0 noev=0 open=0 excl=0 norec=0 cmpdef=0 closed=0 es same=0 nofile=0 away=0 away_list=""
-  local noev_list="" open_list="" def_list="" unv=0 unvx=0 unvbad=0 unv_list="" unvbad_list=""
+  local noev_list="" open_list="" def_list="" unv=0 unvx=0 unvbad=0 unv_list="" unvbad_list=""; local exbad=0
   while IFS=$'\t' read -r id name route cls es st; do
     [ -n "$id" ] || continue
     total=$((total+1))
     [ "$es" = nofile ] && nofile=$((nofile+1))
     case "$cls" in
-      excluded) excl=$((excl+1)) ;;
+      excluded)
+        if excl_ok "$st"; then excl=$((excl+1))
+        else exbad=$((exbad+1)); open=$((open+1)); [ "$open" -le 12 ] && open_list="$open_list      $id $name  [$st ⟶ exclusion with no basis: $BASIS_WHY]"$'\n'; fi ;;
       same) same=$((same+1)) ;;
       unverified)
         unv=$((unv+1)); unv_list="$unv_list      $id $name  [$st]"$'\n'
@@ -1107,9 +1125,10 @@ cmd_status() {
   fi
   if [ "$noev" -eq 0 ] && [ "$cmpdef" -eq 0 ]; then ok "all ${ev} screens closed as done have defect-free latest comparison evidence"; fi
   [ "$norec" -gt 0 ] && warn "${norec} rows have evidence but no comparison date in the table" "write the status as \`done · compared YYYY-MM-DD\` — the end-of-turn gate looks at the table's record too"
+  [ "$exbad" -gt 0 ] && warn "rows written as excluded but with no basis ${exbad} — counted as unfinished" "a screen that is not built is a decision: \`excluded: <basis>\` — the basis is one of \`PRD <id>\` · \`decision YYYY-MM-DD \"<user's words>\"\` · \`scope: <text>\` · \`mismatch: A ↔ B → the chosen one\`. If it is a draft · variant of another screen, write that screen's id (it closes through that screen's comparison)"
   [ "$unvx" -gt 0 ] && warn "rows written as unverified whose reason is not a simulator · real device: ${unvx} — counted as unfinished" "what the design draws is in the design bundle — build the screen with that picture and compare it. What is truly missing from the input is an asset to receive in the PRD ledger, and that screen is reported as left until the asset arrives"
   if [ "$open" -gt 0 ]; then
-    if [ "$CLOSING" -eq 1 ]; then bad "${open} unfinished screens — the work cannot be closed" "implement and compare them, or write the decision as \`excluded: reason\`"
+    if [ "$CLOSING" -eq 1 ]; then bad "${open} unfinished screens — the work cannot be closed" "implement and compare them, or write the decision not to build them as \`excluded: <basis>\` (PRD <id> · decision YYYY-MM-DD \"<user's words>\" · scope: <text> · mismatch: A ↔ B → the chosen one)"
     else warn "${open} unfinished screens (normal while work is in progress · use --closing when closing)"; fi
     printf '%s' "$open_list"; [ "$open" -gt 12 ] && printf "      … and %s more\n" "$((open - 12))"
   fi
@@ -1166,6 +1185,8 @@ run_self_test() {
   line=$(tail -1 "$t/p/.claude/.orangekit/conformance.log" 2>/dev/null)
   if [ "$rc" -eq 0 ] && [ "$(cut -d'|' -f3,6 <<< "$line")" = "shot:e2e/home.spec.ts|shot" ] && [ "$(printf '%s' "$line" | awk -F'|' '{print NF}')" = 6 ] && [ "$(printf '%s' "$line" | cut -d'|' -f2)" = "1:20" ]; then
     ok "compare --shot --acted: evidence line has 6 fields · field 2 is the screen id · field 3 is the control test"
+    case "$(cut -d'|' -f5 <<< "$line")" in "$t/p/.claude/.orangekit/conformance-shots/"*.png) [ -s "$(cut -d'|' -f5 <<< "$line")" ] && ok "compare --shot: the evidence line points at a copy kept in the state directory (the evidence stays even if the temporary folder disappears)" || bad "the kept copy is empty" "$line" ;;
+      *) bad "compare --shot: the evidence line still points at the temporary path it was handed" "$line" ;; esac
   else bad "the evidence line of compare --shot differs from the format (exit $rc)" "$line"; fi
   run status
   if [ "$rc" -eq 1 ] && <<<"$out" grep -q '1 screens closed as "done" with no comparison evidence' && ! <<<"$out" grep -q '      1:20 '; then
@@ -1626,6 +1647,16 @@ EOS
   run settled
   if ! <<<"$out" grep -qx '1:39'; then ok "settled: an original-asset row is not a closed screen"
   else bad "settled gave an original-asset row as closed" "$out"; fi
+  # Even with clean comparison evidence — a row the table itself wrote as "unverified: original asset needed" is not closed by settled either (the same judgment as status · run11 re-audit: only the gate closed 26 rows)
+  printf png > "$t/p/c39.png"; printf '2026-01-03T00:00:00Z|1:39|http://x/h|%s|%s|0\n' "$B/assets/screens/1-10.png" "$t/p/c39.png" >> "$t/p/.claude/.orangekit/conformance.log"
+  run settled
+  if ! <<<"$out" grep -qx '1:39'; then ok "settled: a row the table wrote as unverified (not simulator · real device) is not closed even with clean evidence (the same as status)"
+  else bad "settled closed a row that wrote itself as unverified with evidence" "$out"; fi
+  # Explanatory text like "todo · not compared yet … same screen as <id>" is not a same screen — only when the status starts with excluded · same screen
+  printf "$uh"'| 1:20 A | /a | done · compared 2026-01-02 |\n| 1:21 B | /a | todo - not compared yet, compared as same screen as 1:20 |\n' > "$t/p/dev/active/x/tasks.md"
+  run settled
+  if ! <<<"$out" grep -qx '1:21'; then ok "settled: even if a todo row's explanation has \"same screen · another id\" it is not closed as a same screen"
+  else bad "a todo row was treated as a same screen by its explanatory text" "$out"; fi
   printf "$uh"'| 1:30 Native | /n | unverified: simulator required — src/none.test.ts |\n' > "$t/p/dev/active/x/tasks.md"
   run status --closing
   if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'unverified rows with no verification path'; then ok "status: an unverified row with no existing path is a defect (exit 1 · reason matches)"
@@ -1648,10 +1679,14 @@ EOS
   if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'unverified rows with no verification path'; then ok "status: an existing file that is not a test · typecheck (package.json) is no evidence (exit 1 · reason matches)"
   else bad "it took any file as evidence (exit $rc)" "$(printf '%s' "$out" | tail -5)"; fi
   # settled — the judgement the gate takes: only unverified rows with evidence · excluded · evidence rows; unverified rows with no evidence and open rows are left out
-  printf "$uh"'| 1:30 Native | /n | unverified: simulator required — `src/a.test.ts` |\n| 1:31 Bad | /b | unverified: simulator required — `package.json` |\n| 1:32 Gone | /g | excluded: dropped from the plan |\n| 1:33 Todo | /t | todo |\n' > "$t/p/dev/active/x/tasks.md"
+  printf "$uh"'| 1:30 Native | /n | unverified: simulator required — `src/a.test.ts` |\n| 1:31 Bad | /b | unverified: simulator required — `package.json` |\n| 1:32 Gone | /g | excluded: mismatch: spec ↔ figma → spec |\n| 1:33 Todo | /t | todo |\n| 1:34 Old | /o | excluded: dropped from the plan |\n| 1:35 Draft | /t | excluded: earlier draft frame of 1:33 |\n' > "$t/p/dev/active/x/tasks.md"
   run settled
-  if [ "$rc" -eq 0 ] && <<<"$out" grep -qx '1:30' && <<<"$out" grep -qx '1:32' && ! <<<"$out" grep -qx '1:31' && ! <<<"$out" grep -qx '1:33'; then ok "settled: unverified rows with evidence · excluded rows count as closed; unverified rows with no evidence · open rows are left out"
+  if [ "$rc" -eq 0 ] && <<<"$out" grep -qx '1:30' && <<<"$out" grep -qx '1:32' && ! <<<"$out" grep -qxE '1:3[1345]'; then ok "settled: unverified rows with evidence · excluded rows with a basis count as closed; unverified rows with no evidence · exclusions with no basis · drafts of an uncompared screen · open rows are left out"
   else bad "settled judges differently from status (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+  # An exclusion with no basis is unfinished — blocked for the intended reason (run11 re-audit: screens closed by reason text alone · draft frames closed without looking at the representative)
+  run status --closing
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q 'exclusion with no basis' && <<<"$out" grep -q '1:34 Old' && <<<"$out" grep -q '1:35 Draft.*the representative 1:33 has not been compared yet'; then ok "status: an exclusion with no basis · a draft exclusion pointing at an uncompared screen is unfinished (exit 1 · reason matches)"
+  else bad "an exclusion with no basis was closed (exit $rc)" "$(printf '%s' "$out" | grep -E '1:3[45]|basis' | head -5)"; fi
 
   # 7y. Same screen — closes only through the representative's latest evidence · the same route (chains · a missing representative · a different route · an uncompared representative stay open). The old `excluded: same screen as <id>` is the same
   local L="$t/p/.claude/.orangekit/conformance.log"; printf 'png' > "$t/c51.png"; printf 'png' > "$t/c53.png"

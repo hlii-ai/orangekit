@@ -172,6 +172,7 @@ Read the hooks as a feature list and you cannot tell why there are exactly five.
 | **Just before** writing a file | `security-check` | PreToolUse | **Yes (exit 2)** | Find it after the write and it is already on disk |
 | When trying to end a turn | `build-gate` | Stop | **Yes (`decision:"block"` — sent back with a reason)** | The last gate between "written" and "works" |
 | When the context is about to vanish | `handoff` | PreCompact · SessionEnd | No | Compaction and exit arrive without warning. Only the runtime knows the moment |
+| After the task list (`tasks.md`) is edited | `build-gate` | PostToolUse (`Edit\|Write\|MultiEdit`) | No (notice) | The cheapest moments to fix gaps are when the list appears and when a "done" is ticked — in run11 the judgment reached the model only at the end (twice in 32 hours), so 873 screens were left at hour 12, and nobody looked at the plan gap at the planning stage |
 | After a skill or subagent is used | `track-skill` | PostToolUse (`Skill\|Agent\|Task`) | No | The fact of use is observable only at that moment |
 
 The same division is expressed as the **4 intervention points** in `harness/skills/harness-evaluation/SKILL.md` —

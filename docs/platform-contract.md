@@ -263,7 +263,7 @@ family drops to 30, and `MessageDisplay` to 10). Lower it per hook with the `"ti
 | --- | --- |
 | On timeout the output is **discarded**, with no error shown | a form of silent failure — if a hook slows down, the briefing or the block quietly vanishes |
 | A `PreToolUse` timeout **does not block** (fail-open) | if `security-check` exceeds 15 seconds, that call passes unchecked. A gate's strength depends on finishing inside the timeout |
-| 600 seconds by default | undeclared, a stalled hook holds a session for 10 minutes — `hooks/hooks.json` declares 10–30 seconds per hook |
+| 600 seconds by default | undeclared, a stalled hook holds a session for 10 minutes — `hooks/hooks.json` declares 10–30 seconds per hook — only the stop gate (Stop) gets 120 s: a timeout is a pass (no block), so a stop it should block ends anyway when it is cut off before deciding (run11 last stop: cancelled at 30.5 s · 1.26.20) |
 
 ## 5.2 The shell that runs hooks on Windows
 

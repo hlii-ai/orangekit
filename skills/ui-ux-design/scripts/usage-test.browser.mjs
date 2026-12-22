@@ -697,8 +697,9 @@ async function runFlow(browser, flow, o, deviceOpts, fakeBrowser) {
       }
     }
     if (!out.stepFail && out.screens.length) {
-      // Pressing twice — a human press sent a mutating request but the flow has no double, so it was not tested (the flow chooses which press to test)
-      if (mutClick && !steps.some((s) => s.mistake === 'double')) out.auto.push({ kind: 'double', step: null, screen: prevScreen && prevScreen.id, ok: false, why: `"${mutClick.hand}" sent a mutating request (${mutClick.req}) but this flow has no press-twice test — put {"mistake":"double","target":…} at that press` });
+      // Pressing twice — a human press sent a mutating request but the flow has no double that tested it, so it was not tested (the flow chooses which press to test).
+      // A double put on a press that sent no mutating request (note: there was no change request) is not a test — it was a gap filled by a single step anywhere in the flow (run11 re-audit)
+      if (mutClick && !out.mistakes.some((m) => m.kind === 'double' && !m.note)) out.auto.push({ kind: 'double', step: null, screen: prevScreen && prevScreen.id, ok: false, why: `"${mutClick.hand}" sent a mutating request (${mutClick.req}) but this flow has no press-twice test — put {"mistake":"double","target":…} at that press` });
       out.auto.push(...await reenter(cx, steps, prevScreen));
     }
     if (insecure && needsSecure) out.undecidable = `it ran on an address that is not a secure connection (${insecure}) — location · camera · biometrics behave like the real service only on https or localhost. Run it again on that address`;

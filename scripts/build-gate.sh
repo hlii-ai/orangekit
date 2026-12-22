@@ -1,5 +1,5 @@
 #!/bin/bash
-# scripts/build-gate.sh — Stop
+# scripts/build-gate.sh — Stop · PostToolUse(Edit · Write — the moment an active work's tasks.md is edited: the same judges tell the gaps · does not block)
 #
 # When this session changed source and tries to finish, two things are checked (1.25.0 — only the essential criteria are kept): (1) were the build and tests actually run (after the last edit)?
 # (2) does the result match the absolute standard (the stack · folders the planning and technical documents decided)? (2-r). The "plan" chain below carries the block of (2).
@@ -27,12 +27,138 @@ INPUT=$(cat 2>/dev/null) || INPUT=''; ORANGEKIT_BLIND=0; [ -n "$INPUT" ] || { IN
 _OK_PY_LAZY=1   # never runs Python: skip win-compat's Windows python probes on every call
 source "${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/scripts/lib/common.sh"
 # One jq for all three fields (and the heartbeat's timestamp) — read first, it has no side effect
-orangekit_fields "$INPUT" STOP_ACTIVE '.stop_hook_active' TRANSCRIPT '.transcript_path' SESSION_ID '.session_id' \
+orangekit_fields "$INPUT" STOP_ACTIVE '.stop_hook_active' TRANSCRIPT '.transcript_path' SESSION_ID '.session_id'  \
+  HOOK_EVENT '.hook_event_name' EDITED '.tool_input.file_path' \
   BG_WORK '([.background_tasks[]? | select(.type == "subagent" or .type == "workflow" or .type == "teammate" or .type == "cloud session")] | length)'
 orangekit_begin "build-gate" "$INPUT"
 [ "$ORANGEKIT_BLIND" = 1 ] && orangekit_heartbeat 3 "hook input unreadable — this call judged nothing (the blocking device did not work)"
 
 cd "$ORANGEKIT_ROOT" 2>/dev/null || exit 0
+# ── Completeness judges — at the end (Stop) and at the moment the list is written (PostToolUse) the same functions are called ─────────────────────
+# run11: the judges existed, but the only moment they reached the model was "when it tries to finish" — twice during 32 hours of implementation (at hour 12: 873 of 1227 design screens uncompared ·
+# at hour 28: 12). In between, slices were checked off as done, and the 118 plan gaps were seen by no one at stage 0 where the plan was written (no source changed, so the Stop judgment does not run).
+# Gaps piled up at the end were closed in a hurry and leaked out as unfounded exclusions · unverified rows. The same judgment is shown at the moment the list appears · the moment a completion is checked off
+_prd_ref_files() {   # only the PRD files that the active work's plan.md · tasks.md point to (empty output when there are none — it does not fall through to all of them)
+  local pf="" ref p
+  ref=$({ grep -hoE '[A-Za-z0-9_./-]*(^|/)prd/[A-Za-z0-9_./-]*' "$ORANGEKIT_ROOT"/dev/active/*/plan.md "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; } | sed 's#^\./##' | sort -u)
+  for p in $ref; do
+    [ -d "$ORANGEKIT_ROOT/$p" ] && pf="$pf"$'\n'"$(find "$ORANGEKIT_ROOT/$p" -name '*.md' 2>/dev/null)"
+    [ -f "$ORANGEKIT_ROOT/$p" ] && pf="$pf"$'\n'"$ORANGEKIT_ROOT/$p"
+  done
+  { grep <<<"$pf" -v '^$' | grep -vE '(^|/)input-text/' | sort -u; } || true
+  return 0
+}
+_manifest_screens() {   # screens of the design bundles (a manifest carrying the extracted-original marker schema/source) → "id \t preview file name \t name". All of them when there are several bundles
+  local _m
+  while IFS= read -r _m; do
+    jq -e '((.screens // []) | length > 0) and (has("schema") or has("source"))' "$_m" >/dev/null 2>&1 || continue
+    { jq -r '.screens[]? | select(type == "object") | [((.id // "") | tostring), ((.preview // "") | tostring | split("/") | last // ""), ((.name // "") | tostring)] | @tsv' "$_m" 2>/dev/null || true; } | awk -F'\t' '$1 != "" || $2 != ""'
+  done < <(find "$ORANGEKIT_ROOT/dev/docs/design" "$ORANGEKIT_ROOT/docs/input" -maxdepth 4 -name manifest.json -type f 2>/dev/null || true)
+  return 0
+}
+_plan_gap() {   # $1 PRD files (one per line) · the rest tasks.md → requirement ids with neither a table row nor "Excluded: <id> — reason". An exclusion with an empty reason is not an exclusion
+  local _pf="$1" _f _t; shift
+  comm -23 <(while IFS= read -r _f; do [ -f "$_f" ] && awk -F'|' '/^\|/ { id = $2; b = $3; gsub(/^[ \t`*]+|[ \t`*]+$/, "", id); gsub(/^[ \t]+/, "", b); sub(/[.\/].*/, "", id)
+      if (id ~ /^[A-Z][A-Za-z]*-[0-9]+$/ && id !~ /^Q-/ && tolower(b) !~ /^(none|n\/a)/) print id }' "$_f"; done <<<"$_pf" | sort -u) \
+    <(for _t in "$@"; do [ -f "$_t" ] || continue
+      awk -F'|' '/^\|/ { id = $2; gsub(/^[ \t`*]+|[ \t`*]+$/, "", id); sub(/[.\/].*/, "", id); if (id ~ /^[A-Z][A-Za-z]*-[0-9]+$/) print id }' "$_t"
+      { grep -oE '(제외|[Ee]xcluded?):[[:space:]]*`?[A-Z][A-Za-z]*-[0-9]+`?[[:space:]]*(—|–|-|:)[[:space:]]*[^[:space:]|]' "$_t" || true; } \
+        | sed -E 's/^[^:]*:[[:space:]]*`?([A-Z][A-Za-z]*-[0-9]+).*/\1/'; done | sort -u) 2>/dev/null || true
+  return 0
+}
+_usage_left() {   # PRD features · input fields (FR · F-) with no passing usage test → _ucov (the list) · _um · _unat · _unrc · _uex. _UT_RAN=1 when it ran
+  _UT_RAN=0
+  _UT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/skills/ui-ux-design/scripts/usage-test.sh"
+  # Only the PRDs **the active work's plan points to** — so an unrelated new work folder does not pull in every finished old PRD as "not passed" (1.25.0 review)
+  _UPRD=""; _uprf=$(_prd_ref_files)
+  if [ -n "$_uprf" ]; then
+    _UPRD=$(mktemp -d 2>/dev/null || true)
+    if [ -n "$_UPRD" ]; then _ui=0; while IFS= read -r _f; do _ui=$((_ui + 1)); cp "$_f" "$_UPRD/$_ui-$(basename "$_f")" 2>/dev/null || true; done <<<"$_uprf"; fi
+  fi
+  if [ -n "$_UPRD" ] && [ -f "$_UT" ]; then
+    # Each active work may have a flow file — per file, collect only the flows counted as passes.
+    # With 0 flows usage-test emits only "undecidable" and no list, so one empty flow that covers nothing is put first to receive the PRD's full list
+    _ut_tmp=$(mktemp 2>/dev/null || printf '%s' "$(orangekit_state_dir)/uflows.tmp")
+    _upf=""; _unat=0; _unrc=0; _uerr=$(mktemp 2>/dev/null || printf '%s' "$(orangekit_state_dir)/usettled.err")
+    for _uf in "$ORANGEKIT_ROOT"/dev/active/*/usage-flows.json; do
+      [ -f "$_uf" ] || continue
+      # a pass line counts only if it ran **after** this session's last source edit — the same principle as 2-d (a pass not re-run after a fix is evidence about the product before the fix · run10 fix: 129 old passes were accepted as they were). The reference time is UT_EDIT_TS above (product source · edits with a known time only)
+      # A pass line with no run record (usage-runs/) is not counted — run11: when the checker did not fit, a tool appeared that rewrote old pass lines under the new hash. The tool is free, but the evidence must be a run this script made
+      _upass=$({ CLAUDE_PROJECT_DIR="$ORANGEKIT_ROOT" ORANGEKIT_STATE_DIR="$(orangekit_state_dir)" bash "$_UT" --settled --flows "$_uf" ${UT_EDIT_TS:+--since "$UT_EDIT_TS"} 2>"$_uerr" || true; } | sort -u)
+      _unat=$((_unat + $(orangekit_num "$(grep -c '^unattested ' "$_uerr" 2>/dev/null || true)")))
+      # Recheck — a sample of passing flows that the script picked at random, re-run after the source edit (@recheck). Per flow file that has passes
+      grep -qx '@recheck' <<<"$_upass" || { [ -n "$(grep -vx '@recheck' <<<"$_upass")" ] && _unrc=$((_unrc + 1)); }
+      _upf="$_upf$(jq -c --arg p "$_upass" '($p | split("\n")) as $ok | .flows[]? | select(.id as $i | $ok | index($i))' "$_uf" 2>/dev/null || true)"$'\n'
+    done
+    rm -f "$_uerr" 2>/dev/null || true
+    { printf '{"id":"_none","name":"none","covers":[],"steps":[{"goto":"/"}]}\n'; printf '%s' "$_upf"; } | jq -s '{flows: ., excluded: []}' > "$_ut_tmp" 2>/dev/null \
+      || printf '{"flows":[{"id":"_none","name":"none","covers":[],"steps":[{"goto":"/"}]}],"excluded":[]}' > "$_ut_tmp"
+    _ucov=$({ bash "$_UT" --coverage-only --flows "$_ut_tmp" --prd "$_UPRD" 2>/dev/null || true; } | { grep -oE '(FR|F)-[A-Za-z0-9_.-]+' || true; } | sort -u)
+    rm -f "$_ut_tmp" 2>/dev/null || true; rm -rf "$_UPRD" 2>/dev/null || true
+    _um=$(grep -c . <<<"$_ucov" || true)
+    # Of what is left, count separately the ones a flow file "excluded" with a reason (it wrote that the browser cannot confirm them) — they are not treated as passed; this only separates what is for a person to look at from what has not been done yet (run10: 53 were one lump)
+    _uex=$(jq -r '(.excluded // [])[] | select(((.reason // "") | tostring | gsub("[[:space:]]"; "")) != "") | .id | tostring | sub("\\.[A-Za-z]+$"; "")' "$ORANGEKIT_ROOT"/dev/active/*/usage-flows.json 2>/dev/null | sort -u | grep -cxFf - <(printf '%s\n' "$_ucov") || true)
+    _UT_RAN=1
+  fi
+  return 0
+}
+_progress() {   # PostToolUse(Edit · Write · MultiEdit) — the moment an active work's tasks.md is written, tell the model the gaps of that list with the judges above (does not block)
+  local _t _out="" _prf _miss _n _scr _tmp _sec _sm _done _CF _ok _left _key _seen
+  _t=$(orangekit_slashes "${EDITED:-}"); case "$_t" in */dev/active/*/tasks.md) ;; *) return 0 ;; esac
+  [ -f "$_t" ] && command -v jq >/dev/null 2>&1 || return 0
+  _prf=$(_prd_ref_files)
+  # (1) Plan gap — every requirement id in the PRD tables has a row (or an exclusion with a reason)
+  if [ -n "$_prf" ]; then _miss=$(_plan_gap "$_prf" "$_t"); _n=$(grep -c . <<<"$_miss" || true)
+    [ "${_n:-0}" -eq 0 ] || _out="$_out"$'\n'"  - Plan gap: ${_n} requirements the PRD defines have no row in this task list (e.g. $(awk 'NR <= 8' <<<"$_miss" | paste -sd ' ' -)) — not only features: decisions that span several screens · device behavior · non-functional requirements are requirements too. For each row, decide the slice and a test from the user's point of view (what is not done is \`Excluded: <id> — reason\`)"; fi
+  _scr=$(_manifest_screens); _tmp=$(mktemp 2>/dev/null) || return 0
+  # (2) Screen assignment — every screen of the bundle has a row in the Screen map table (the id in the first column). With no table, all screens are outside the plan
+  if [ -n "$_scr" ] && [ -n "$_prf" ]; then
+    _sec=$(awk '/^##[[:space:]]+(화면 대조|[Ss]creen map)/ { on = 1; next } /^## / { on = 0 } on' "$_t")
+    if [ -z "$_sec" ]; then _out="$_out"$'\n'"  - No Screen map table: $(grep -c . <<<"$_scr" || true) design screens are outside the plan — make a row per screen (route · state) in a \`## Screen map\` section and list it in the slice that builds that screen"
+    else
+      printf '%s\n' "$_sec" > "$_tmp"
+      _sm=$(awk -F'\t' 'NR == FNR { if ($0 ~ /^\|/ && $0 !~ /^\|[ :|-]+$/) { split($0, c, "|"); f = c[2]; gsub(/^[ \t*`]+/, "", f); sub(/[ \t`*].*$/, "", f); has[f] = 1 }; next }
+        !(($1 != "" && ($1 in has)) || ($1 == "" && ($2 in has))) { print ($1 != "" ? $1 : $2) ($3 != "" ? " " $3 : "") }' "$_tmp" - <<<"$_scr")
+      _n=$(grep -c . <<<"$_sm" || true)
+      [ "${_n:-0}" -eq 0 ] || _out="$_out"$'\n'"  - Screen assignment gap: ${_n} design screens have no row in the Screen map table (e.g. $(awk 'NR <= 5' <<<"$_sm" | paste -sd ',' - | sed 's/,/, /g')) — make a row and list it in the slice that builds that screen (if it will not be built, \`Excluded: <basis>\`)"
+    fi
+  fi
+  # (3) Slices checked as done — a "### <id>. title" block that has check boxes and no empty one. The screens the block points to (bundle id · preview file) need comparison evidence,
+  #     and the features of that slice in the FR mapping need a passing usage test (the same judges as the end check — check the box after the completion evidence is in)
+  _done=$(awk 'function fl() { if (sid != "" && x > 0 && o == 0) { gsub(/\t/, " ", b); print sid "\t" b } sid = ""; b = ""; x = 0; o = 0 }
+    /^### / { fl(); h = $0; sub(/^###[ \t]+/, "", h); sid = h; sub(/[.:[:space:]].*$/, "", sid); b = h; next }
+    /^## / { fl(); next }
+    sid != "" { b = b " " $0; l = $0; x += gsub(/\[[xX]\]/, "", l); l = $0; o += gsub(/\[ \]/, "", l) }
+    END { fl() }' "$_t")
+  if [ -n "$_done" ]; then
+    _CF="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/skills/design-conformance/scripts/conformance.sh"
+    _ok=""; [ -n "$_scr" ] && [ -f "$_CF" ] && _ok=$(CLAUDE_PROJECT_DIR="$ORANGEKIT_ROOT" ORANGEKIT_STATE_DIR="$(orangekit_state_dir)" bash "$_CF" settled --tasks "$_t" 2>/dev/null | sort -u || true)
+    _left=""; [ -n "$_prf" ] && { UT_EDIT_TS=""; _usage_left; [ "$_UT_RAN" -eq 1 ] && _left="$_ucov"; }
+    printf '%s\n' "$_ok" > "$_tmp"
+    _sm=$(while IFS=$'\t' read -r _sid _blk; do
+      [ -n "$_sid" ] || continue
+      _a=$(awk -F'\t' -v b="$_blk" 'NR == FNR { ok[$0] = 1; next }
+        function at(s, t,  p, r, q, c1, c2) { r = s; q = 0; while ((p = index(r, t)) > 0) { c1 = substr(r, p - 1, 1); c2 = substr(r, p + length(t), 1)
+            if (c1 !~ /[0-9:]/ && c2 !~ /[0-9:]/) return 1; r = substr(r, p + length(t)) } return 0 }
+        (($1 != "" && at(b, $1)) || ($2 != "" && index(b, $2))) && !(($1 != "" && ($1 in ok)) || ($2 != "" && ($2 in ok))) { printf "%s%s", (n++ ? ", " : ""), ($1 != "" ? $1 : $2) }' "$_tmp" - <<<"$_scr")
+      _f=""; if [ -n "$_left" ]; then _f=$(awk -F'|' -v s="$_sid" '/^##[[:space:]]+FR/ { on = 1; next } /^## / { on = 0 }
+          on && /^\|/ { id = $2; gsub(/^[ \t`*]+|[ \t`*]+$/, "", id); if ($3 ~ ("(^|[^A-Za-z0-9])" s "([^A-Za-z0-9]|$)")) print id }' "$_t" | grep -xFf <(printf '%s\n' "$_left") | paste -sd ' ' - || true); fi
+      [ -z "$_a$_f" ] || printf '%s — %s%s%s\n' "$_sid" "${_a:+$(awk -F', ' '{ print NF }' <<<"$_a") screens with no comparison record ($(cut -d, -f1-5 <<<"$_a"))}" "${_a:+${_f:+ · }}" "${_f:+$(wc -w <<<"$_f" | tr -d ' ') features with no passing usage test ($(awk '{ for (i = 1; i <= 6 && i <= NF; i++) printf "%s%s", (i > 1 ? " " : ""), $i }' <<<"$_f"))}"
+    done <<<"$_done")
+    [ -z "$_sm" ] || _out="$_out"$'\n'"  - Slices checked as done without completion evidence: $(awk 'NR <= 6' <<<"$_sm" | paste -sd ';' - | sed 's/;/ ; /g') — check the box after the evidence is in. Go back to that slice now, run the \`/design-conformance\` comparison · the \`usage-test.sh\` usage tests, and make them pass (piling them up at the end is how run11 got 873 of 1227 left)"
+  fi
+  rm -f "$_tmp" 2>/dev/null || true
+  _seen="$(orangekit_state_dir)/progress-seen"
+  if [ -z "$_out" ]; then rm -f "$_seen" 2>/dev/null || true; orangekit_heartbeat 0 "progress judgment: no gaps"; return 0; fi
+  _key=$(printf '%s' "$_out" | cksum | awk '{ print $1 }')
+  [ "$(cat "$_seen" 2>/dev/null || true)" = "$_key" ] && { orangekit_heartbeat 0 "progress judgment: same gaps (notice skipped)"; return 0; }
+  { mkdir -p "$(orangekit_state_dir)" && printf '%s' "$_key" > "$_seen"; } 2>/dev/null || true
+  orangekit_heartbeat 0 "progress judgment: gaps notified"
+  orangekit_emit_context PostToolUse "$(printf 'This task list (%s) was checked against the PRD · design — the same judgment as the end check, and filling it in now keeps it from piling up at the end.%s' "${_t#"$ORANGEKIT_ROOT"/}" "$_out")"
+  return 0
+}
+# At the moment the list is written it ends here — below is the judgment at the end (Stop)
+if [ "$HOOK_EVENT" = PostToolUse ]; then _progress; exit 0; fi
 orangekit_edge "build" "build-gate"   # automatic at Stop — records the traversal fact regardless of the verdict
 
 # If the subagents · workflows we handed work to are still running, this stop is not an "end" but a "wait" — judge nothing.
@@ -525,16 +651,6 @@ if [ "$BUILD_RAN" -eq 1 ]; then
   fi
 fi
 
-_prd_ref_files() {   # only the PRD files that the active work's plan.md · tasks.md point to (empty output when there are none — it does not fall through to all of them)
-  local pf="" ref p
-  ref=$({ grep -hoE '[A-Za-z0-9_./-]*(^|/)prd/[A-Za-z0-9_./-]*' "$ORANGEKIT_ROOT"/dev/active/*/plan.md "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; } | sed 's#^\./##' | sort -u)
-  for p in $ref; do
-    [ -d "$ORANGEKIT_ROOT/$p" ] && pf="$pf"$'\n'"$(find "$ORANGEKIT_ROOT/$p" -name '*.md' 2>/dev/null)"
-    [ -f "$ORANGEKIT_ROOT/$p" ] && pf="$pf"$'\n'"$ORANGEKIT_ROOT/$p"
-  done
-  { grep <<<"$pf" -v '^$' | grep -vE '(^|/)input-text/' | sort -u; } || true
-  return 0
-}
 _prd_files() {
   local pf="" ref p
   ref=$({ grep -hoE '[A-Za-z0-9_./-]*(^|/)prd/[A-Za-z0-9_./-]*' "$ORANGEKIT_ROOT"/dev/active/*/plan.md "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null || true; } | sed 's#^\./##' | sort -u)
@@ -629,11 +745,7 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
   # Only when there is work that builds screens (an active tasks.md with a "Screen map" section) — so an unrelated new work folder does not pull in a whole old bundle
   _scr_all=""; _scr_work=0
   grep -qE '^##[[:space:]]+(화면 대조|[Ss]creen map)' "$ORANGEKIT_ROOT"/dev/active/*/tasks.md 2>/dev/null && _scr_work=1
-  if [ "$_scr_work" -eq 1 ]; then while IFS= read -r _m; do
-    jq -e '((.screens // []) | length > 0) and (has("schema") or has("source"))' "$_m" >/dev/null 2>&1 || continue
-    _scr_all="$_scr_all$({ jq -r '.screens[]? | select(type == "object") | [((.id // "") | tostring), ((.preview // "") | tostring | split("/") | last // ""), ((.name // "") | tostring)] | @tsv' "$_m" 2>/dev/null || true; } | awk -F'\t' '$1 != "" || $2 != ""')"$'\n'
-  done < <(find "$ORANGEKIT_ROOT/dev/docs/design" "$ORANGEKIT_ROOT/docs/input" -maxdepth 4 -name manifest.json -type f 2>/dev/null || true); fi
-  _scr_all=$(grep -v '^$' <<<"$_scr_all" || true)
+  [ "$_scr_work" -eq 1 ] && _scr_all=$(_manifest_screens)
   if [ -n "$_scr_all" ]; then
     # A screen = "id \t preview file name \t name". The ids · preview file names of closed screens (comparison pass evidence · excluded rows · unverified rows with an evidence path)
     # come from the screen-conformance judge (`conformance.sh settled`) — when the gate counted on its own, a screen rightly left unverified stayed "remaining" forever (3.57.9 review)
@@ -646,36 +758,8 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
   fi
   # Feature verification — for every PRD feature (FR) · input field (F-), did a usage-test flow that passes through it actually pass? usage-test.sh extracts the list from the PRD (the same judge).
   # A flow file's excluded entries do not count as covered — in run10 160 flows shrank to 2 and 265 features dropped out as "excluded". A pass is `usage-test.sh --settled` (the latest line · the hash of that flow · a matching run record — the same judge).
-  _UT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/skills/ui-ux-design/scripts/usage-test.sh"
-  # Only the PRDs **the active work's plan points to** — so an unrelated new work folder does not pull in every finished old PRD as "not passed" (1.25.0 review)
-  _UPRD=""; _uprf=$(_prd_ref_files)
-  if [ -n "$_uprf" ]; then
-    _UPRD=$(mktemp -d 2>/dev/null || true)
-    if [ -n "$_UPRD" ]; then _ui=0; while IFS= read -r _f; do _ui=$((_ui + 1)); cp "$_f" "$_UPRD/$_ui-$(basename "$_f")" 2>/dev/null || true; done <<<"$_uprf"; fi
-  fi
-  if [ -n "$_UPRD" ] && [ -f "$_UT" ]; then
-    # Each active work may have a flow file — per file, collect only the flows counted as passes.
-    # With 0 flows usage-test emits only "undecidable" and no list, so one empty flow that covers nothing is put first to receive the PRD's full list
-    _ut_tmp=$(mktemp 2>/dev/null || printf '%s' "$(orangekit_state_dir)/uflows.tmp")
-    _upf=""; _unat=0; _unrc=0; _uerr=$(mktemp 2>/dev/null || printf '%s' "$(orangekit_state_dir)/usettled.err")
-    for _uf in "$ORANGEKIT_ROOT"/dev/active/*/usage-flows.json; do
-      [ -f "$_uf" ] || continue
-      # a pass line counts only if it ran **after** this session's last source edit — the same principle as 2-d (a pass not re-run after a fix is evidence about the product before the fix · run10 fix: 129 old passes were accepted as they were). The reference time is UT_EDIT_TS above (product source · edits with a known time only)
-      # A pass line with no run record (usage-runs/) is not counted — run11: when the checker did not fit, a tool appeared that rewrote old pass lines under the new hash. The tool is free, but the evidence must be a run this script made
-      _upass=$({ CLAUDE_PROJECT_DIR="$ORANGEKIT_ROOT" ORANGEKIT_STATE_DIR="$(orangekit_state_dir)" bash "$_UT" --settled --flows "$_uf" ${UT_EDIT_TS:+--since "$UT_EDIT_TS"} 2>"$_uerr" || true; } | sort -u)
-      _unat=$((_unat + $(orangekit_num "$(grep -c '^unattested ' "$_uerr" 2>/dev/null || true)")))
-      # Recheck — a sample of passing flows that the script picked at random, re-run after the source edit (@recheck). Per flow file that has passes
-      grep -qx '@recheck' <<<"$_upass" || { [ -n "$(grep -vx '@recheck' <<<"$_upass")" ] && _unrc=$((_unrc + 1)); }
-      _upf="$_upf$(jq -c --arg p "$_upass" '($p | split("\n")) as $ok | .flows[]? | select(.id as $i | $ok | index($i))' "$_uf" 2>/dev/null || true)"$'\n'
-    done
-    rm -f "$_uerr" 2>/dev/null || true
-    { printf '{"id":"_none","name":"none","covers":[],"steps":[{"goto":"/"}]}\n'; printf '%s' "$_upf"; } | jq -s '{flows: ., excluded: []}' > "$_ut_tmp" 2>/dev/null \
-      || printf '{"flows":[{"id":"_none","name":"none","covers":[],"steps":[{"goto":"/"}]}],"excluded":[]}' > "$_ut_tmp"
-    _ucov=$({ bash "$_UT" --coverage-only --flows "$_ut_tmp" --prd "$_UPRD" 2>/dev/null || true; } | { grep -oE '(FR|F)-[A-Za-z0-9_.-]+' || true; } | sort -u)
-    rm -f "$_ut_tmp" 2>/dev/null || true; rm -rf "$_UPRD" 2>/dev/null || true
-    _um=$(grep -c . <<<"$_ucov" || true)
-    # Of what is left, count separately the ones a flow file "excluded" with a reason (it wrote that the browser cannot confirm them) — they are not treated as passed; this only separates what is for a person to look at from what has not been done yet (run10: 53 were one lump)
-    _uex=$(jq -r '(.excluded // [])[] | select(((.reason // "") | tostring | gsub("[[:space:]]"; "")) != "") | .id | tostring | sub("\\.[A-Za-z]+$"; "")' "$ORANGEKIT_ROOT"/dev/active/*/usage-flows.json 2>/dev/null | sort -u | grep -cxFf - <(printf '%s\n' "$_ucov") || true)
+  _usage_left
+  if [ "$_UT_RAN" -eq 1 ]; then
     [ "${_um:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Feature verification: ${_um} PRD features · input fields have no passing usage test yet (of those, $(orangekit_num "${_uex:-0}") excluded with a reason · the rest have no test · only passes that ran after the last source edit count. e.g. $(awk 'NR <= 6' <<<"$_ucov" | tr '\n' ' ')) — build flows that really use them in the browser with \`usage-test.sh\` (\`/ui-ux-design\`) and make them pass. List in a flow's covers only features its steps actually pass through (excluded is not a pass · if the tool is missing and the result is \"unverified\", install it and run, or report it as left)$([ "$_unat" -eq 0 ] || printf ' · %s pass lines with no run record were not counted (only runs usage-test.sh made itself count — if the checker does not fit, do not fix the evidence lines: wrap the run with --ids · --vars · --setup, and if that still fails leave `harness defect:` in the completion report)' "$_unat")"
     [ "${_um:-0}" -gt 0 ] || [ "$_unrc" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Recheck: every feature passed, but no random sample of the passing flows was re-run after the last source edit — \`usage-test.sh --recheck --flows <flow file> --base <URL>\` (the same options as when running the flows). The script picks the sample, and a flow that fails on the re-run drops out of the passes"
   fi
@@ -683,12 +767,7 @@ if [ "$_ACTIVE" -eq 1 ] && command -v jq >/dev/null 2>&1; then
   # Counting only what is confirmed by screens · flows (FR · F-) leaves decisions that span several screens out of both the plan and the tests — run11: 21 X- (including the display language, X-12) · 60 D- · 20 NFR- had
   # no row in the mapping, and the web screens only stored the received language value and kept the language drawn in the design. Questions (Q-) and rows whose content is none are not requirements
   if [ -n "$_uprf" ]; then
-    _pid=$(while IFS= read -r _f; do [ -f "$_f" ] && awk -F'|' '/^\|/ { id = $2; b = $3; gsub(/^[ \t`*]+|[ \t`*]+$/, "", id); gsub(/^[ \t]+/, "", b); sub(/[.\/].*/, "", id)
-      if (id ~ /^[A-Z][A-Za-z]*-[0-9]+$/ && id !~ /^Q-/ && tolower(b) !~ /^(none|n\/a)/) print id }' "$_f"; done <<<"$_uprf" | sort -u)
-    _tid=$(for _t in "$ORANGEKIT_ROOT"/dev/active/*/tasks.md; do [ -f "$_t" ] || continue
-      awk -F'|' '/^\|/ { id = $2; gsub(/^[ \t`*]+|[ \t`*]+$/, "", id); sub(/[.\/].*/, "", id); if (id ~ /^[A-Z][A-Za-z]*-[0-9]+$/) print id }' "$_t"
-      { grep -oE '(제외|[Ee]xcluded?):[[:space:]]*`?[A-Z][A-Za-z]*-[0-9]+' "$_t" || true; } | { grep -oE '[A-Z][A-Za-z]*-[0-9]+$' || true; }; done | sort -u)
-    _pmiss=$(comm -23 <(grep -v '^$' <<<"$_pid" || true) <(grep -v '^$' <<<"$_tid" || true) || true)
+    _pmiss=$(_plan_gap "$_uprf" "$ORANGEKIT_ROOT"/dev/active/*/tasks.md)
     _pmn=$(grep -c . <<<"$_pmiss" || true)
     [ "${_pmn:-0}" -eq 0 ] || _RV_LEFT="${_RV_LEFT:+$_RV_LEFT$'\n'}  - Plan gap: ${_pmn} requirements the PRD defines have no row in the task list (the FR mapping in tasks.md) (e.g. $(awk 'NR <= 8' <<<"$_pmiss" | paste -sd ' ' -)) — not only features: decisions that span several screens (language · notation · lock · retention) · device behavior · non-functional requirements are requirements too. For each row, decide the slice and the test that proves it from the user's point of view, and implement it (what is not done is \`Excluded: <id> — reason\`)"
   fi

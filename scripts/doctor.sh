@@ -467,6 +467,10 @@ run_fast() {
       [ -n "$f" ] && [ ! -f "$f" ] && { bad "registered hook file missing: $f"; missing=$((missing+1)); }
     done < <(jq -r '.hooks | to_entries[] | .value[]?.hooks[]?.command // empty' "$hooks_json" 2>/dev/null)
     [ "$missing" -eq 0 ] && ok "all ${total} registered hooks exist"
+    # A Stop gate timeout is a pass (no block) — cut off before it decides, a stop it should block ends anyway (run11's last stop: 30.5 s against a 30 s limit)
+    local stop_to; stop_to=$(jq -r '[.hooks.Stop[]?.hooks[]? | select((.command // "") | test("build-gate")) | .timeout // 600] | min // empty' "$hooks_json" 2>/dev/null)
+    if [ -n "$stop_to" ] && [ "$stop_to" -ge 120 ] 2>/dev/null; then ok "stop gate time limit ${stop_to} s (120 s or more — a timeout ends as a pass)"
+    else bad "the stop gate time limit is ${stop_to:-none} s — under 120 s" "a timeout passes without blocking (run11). Set the build-gate timeout of hooks.json Stop to 120 or more"; fi
   fi
 
   # ── 4. rule reachability (§1.3 detection) ──
@@ -3649,8 +3653,11 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     # unverified · excluded rows — judged in one place, conformance.sh settled (when the gate counted on its own, a rightly unverified screen stayed remaining forever · 3.57.9 review)
     printf '{"schema":1,"screens":[{"id":"1:1","name":"Home","preview":"assets/screens/1-1.png"},{"id":"1:4","name":"Native"},{"id":"1:5","name":"Gone"}]}\n' > "$rdir/manifest.json"
     printf 'test\n' > "$up/src/a.test.ts"
-    printf '# Task\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:4 Native | /n | unverified: simulator required — `src/a.test.ts` |\n| 1:5 Gone | /g | excluded: dropped from the plan |\n' > "$up/dev/active/feat/tasks.md"
-    rcheck "an unverified row with an evidence path · an excluded row is not a remaining screen" pass "" "$(rrun r8g)"
+    printf '# Task\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:4 Native | /n | unverified: simulator required — `src/a.test.ts` |\n| 1:5 Gone | /g | excluded: mismatch: spec ↔ figma → spec |\n' > "$up/dev/active/feat/tasks.md"
+    rcheck "an unverified row with an evidence path · an excluded row with a basis is not a remaining screen" pass "" "$(rrun r8g)"
+    sed -i.bak 's/excluded: mismatch: spec ↔ figma → spec/excluded: dropped from the plan/' "$up/dev/active/feat/tasks.md" && rm -f "$up/dev/active/feat/tasks.md.bak"
+    rcheck "an exclusion with no basis (reason text only) is a remaining screen" block "1:5 Gone" "$(rrun r8gx)"
+    sed -i.bak 's/excluded: dropped from the plan/excluded: mismatch: spec ↔ figma → spec/' "$up/dev/active/feat/tasks.md" && rm -f "$up/dev/active/feat/tasks.md.bak"
     printf '{}\n' > "$up/package.json"
     printf '# Task\n\n## Screen map\n| Screen | Route | Status |\n| --- | --- | --- |\n| 1:4 Native | /n | unverified: simulator required — `package.json` |\n| 1:5 Gone | /g | excluded: dropped from the plan |\n' > "$up/dev/active/feat/tasks.md"
     rcheck "the unverified evidence is not a test file (package.json) — a remaining screen" block "1:4 Native" "$(rrun r8h)"
@@ -3687,7 +3694,36 @@ a.sendall(os.environ["GIN"].encode()); a.shutdown(socket.SHUT_WR); sys.stdout.wr
     cp "$up/dev/docs/prd/prd.md" "$up/prd.keep"
     printf '\n## Decisions\n\n| ID | Decision | Basis |\n| --- | --- | --- |\n| X-01 | The display language follows the setting | input |\n| D-01 | none — no device feature | - |\n| Q-01 | something to ask | - |\n' >> "$up/dev/docs/prd/prd.md"
     rcheck "a decision spanning several screens in the PRD (X-01) has no row in the task list (none rows · questions are not counted)" block "Plan gap: 1 requirements the PRD defines have no row in the task list (the FR mapping in tasks.md) (e.g. X-01)" "$(rrun r10x)"
-    printf '\nExcluded: X-01 — only one operating language\n' >> "$up/dev/active/feat/tasks.md"
+    # The same judgment at the moment the list is written (PostToolUse): editing tasks.md at once reports the plan gap · screen assignment · the evidence of slices checked as done (does not block).
+    # run11: the judgment reached the model only at the two moments it tried to finish in 32 hours (873 screens at hour 12) — stage 0, where the plan was written, changes no source, so the Stop judgment never ran
+    pp() { printf '{"hook_event_name":"PostToolUse","tool_name":"Edit","session_id":"pp","tool_input":{"file_path":"%s"}}' "$1" | CLAUDE_PLUGIN_ROOT="$cache" CLAUDE_PROJECT_DIR="$up" bash "$cache/scripts/build-gate.sh" 2>/dev/null || true; }
+    pcheck() {   # $1 label $2 text that must be present (empty means there must be no output) $3 output
+      if [ -z "$2" ]; then if [ -z "$3" ]; then ok "build-gate progress judgment: $1 → no notice"; else bad "build-gate progress judgment: $1 → notice (false positive)" "$(printf '%s' "$3" | head -c 300)"; fi
+      elif <<<"$3" grep -q '"decision"'; then bad "build-gate progress judgment: $1 → blocked" "the judgment at the moment the list is written is a notice (PostToolUse additionalContext)"
+      elif <<<"$3" grep -q '"additionalContext"' && <<<"$3" grep -qF -- "$2"; then ok "build-gate progress judgment: $1 → notice (reason matches)"
+      else bad "build-gate progress judgment: $1 → no notice or a different reason" "'$2' must be present: $(printf '%s' "$3" | head -c 300)"; fi
+      return 0; }
+    rm -f "$up/.claude/.orangekit/progress-seen"; pt="$up/dev/active/feat/tasks.md"
+    pcheck "the PRD requirement (X-01) is not in the list at the moment tasks.md is written" "Plan gap: 1 requirements the PRD defines have no row in this task list (e.g. X-01)" "$(pp "$pt")"
+    pcheck "the same gap is not notified again" "" "$(pp "$pt")"
+    pcheck "a file that is not a task list was edited" "" "$(pp "$up/src/Card.tsx")"
+    printf '\nExcluded: X-01\n' >> "$pt"
+    pcheck "an exclusion with no reason is not an exclusion" "Plan gap: 1 requirements" "$(rm -f "$up/.claude/.orangekit/progress-seen"; pp "$pt")"
+    sed -i.bak '$d' "$pt" && rm -f "$pt.bak"
+    printf '\nExcluded: X-01 — only one operating language\n' >> "$pt"
+    pcheck "only an exclusion with a reason is left — no gaps" "" "$(pp "$pt")"
+    cp "$pt" "$up/tasks.keep"; mkdir -p "$up/dev/docs/design/figma/p"
+    printf '{"schema":1,"screens":[{"id":"2:1","name":"Home","preview":"assets/screens/2-1.png"},{"id":"2:2","name":"Detail","preview":"assets/screens/2-2.png"}]}\n' > "$up/dev/docs/design/figma/p/manifest.json"
+    awk '/^## Screen map/ { print; getline; print; getline; print; print "| 2:1 Home | / | todo |"; next } /^### S1/ { print "### S1. Home"; next } /^- \[ \] a$/ { print "- [x] build screen 2:1 Home"; next } { print }' "$up/tasks.keep" > "$pt"
+    pcheck "a design screen (2:2) is not in the Screen map table" "Screen assignment gap: 1 design screens have no row in the Screen map table (e.g. 2:2 Detail)" "$(pp "$pt")"
+    pcheck "the screen (2:1) of a slice checked as done has no comparison record" "S1 — 1 screens with no comparison record (2:1)" "$(rm -f "$up/.claude/.orangekit/progress-seen"; pp "$pt")"
+    mv "$up/.claude/.orangekit/usage-runs" "$up/.claude/.orangekit/usage-runs.off"
+    pcheck "the feature of a slice checked as done has no passing usage test (a pass line with no run record)" "features with no passing usage test" "$(rm -f "$up/.claude/.orangekit/progress-seen"; pp "$pt")"
+    mv "$up/.claude/.orangekit/usage-runs.off" "$up/.claude/.orangekit/usage-runs"
+    printf png > "$up/c9.png"; printf '2026-12-15T00:00:09Z|2:1|http://x/|%s/assets/screens/2-1.png|%s/c9.png|0\n' "$up/dev/docs/design/figma/p" "$up" >> "$up/.claude/.orangekit/conformance.log"
+    awk '/^\| 2:1 Home/ { print; print "| 2:2 Detail | /d | excluded: mismatch: spec ↔ figma → spec |"; next } { print }' "$pt" > "$pt.n" && mv "$pt.n" "$pt"
+    pcheck "the screen was compared and the rest excluded with a basis — no gaps" "" "$(pp "$pt")"
+    rm -rf "$up/dev/docs/design" "$up/c9.png" "$up/.claude/.orangekit/progress-seen"; mv "$up/tasks.keep" "$pt"
     rcheck "an exclusion with a reason is not a plan gap" pass "Plan gap" "$(rrun r10y)"
     mv "$up/prd.keep" "$up/dev/docs/prd/prd.md"
     sed -i.bak '/|@recheck|/d' "$up/.claude/.orangekit/usage-test.log" && rm -f "$up/.claude/.orangekit/usage-test.log.bak"

@@ -68,7 +68,7 @@ Create them in `dev/active/<slug>/` using the three forms in `assets/doc-templat
 absent — use it where it is: pass `--bundle <directory>` to the commands.
 
 **If a design bundle (`dev/docs/design/figma/*/manifest.json`) or a `MASTER.md` exists**, fill the "Screen map" table in tasks.md with every bundle
-screen (screens you will not build get `excluded: reason`), and make the first slice W0 design system (tokens -> theme · font loading · asset paths).
+screen (screens you will not build get `excluded: <basis>` (`PRD <id>` · `decision YYYY-MM-DD "<user's words>"` · `scope: <text>` · `mismatch: A ↔ B → the chosen one` — an exclusion with no basis · explanatory text is unfinished. A draft · variant of another screen names that screen's id and closes through that screen's comparison)), and make the first slice W0 design system (tokens -> theme · font loading · asset paths).
 Put that screen's `screens/**.md`, the **preview PNG path**, and `tokens.json` in each screen slice's "Read first" — reading the bundle README and obeying it
 differed in an observed failure, so point at the files to read slice by slice. The "Completion evidence" of a screen slice is the comparison evidence of `/design-conformance`
 (the S1 · last-slice lines of the template) — the first cell of a screen map row must start with the bundle's screen id so the evidence attaches to the row. The last slice's completion evidence includes

@@ -2,7 +2,7 @@
 
 AI Native Dev Harness for Claude Code — reversibility-axis workflow, self-testing hooks, graph instrumentation.
 
-![version](https://img.shields.io/badge/version-1.26.18-blue)
+![version](https://img.shields.io/badge/version-1.26.20-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
 ## What it is
@@ -129,6 +129,7 @@ A Phase number marks order, not obligation — when the 4 entry conditions hold,
 | `security-check` | PreToolUse | Blocks hardcoded secrets and destructive commands (exit 2) — across the whole Edit · Write · Bash path |
 | `build-gate` | Stop | Blocks when a source edit (subagents included) was not followed by a build or test run · there was no verification after the last edit, **and when the result diverges from the absolute standard** — the PRD "Stack pins" versions · the declared app-axis directories · a passing conformance record per design screen · a passing usage-test flow per PRD FR/F- id (`excluded` does not cover it) — sent back once for the same state, a notice afterwards. A stop while delegated subagents are still running is not blocked; the model is told once, only when what is left has changed |
 | `handoff` | PreCompact · SessionEnd | Preserves task state on compaction and on exit |
+| `build-gate` (progress judgment) | PostToolUse (`Edit·Write`) | The **moment** an active work's `tasks.md` is edited, tells the model — with the same judges as the end check — the plan gap (PRD requirement ids) · design screens missing from the Screen map table · **slices checked as done without comparison · usage-test evidence** (does not block · the same gap once) — because gaps piled up at the end leak out as exclusions with no basis |
 | `track-skill` | PostToolUse | Instruments skill invocations — so that nothing is culled without measurement |
 
 Every hook shares `scripts/lib/common.sh`. If the project root cannot be determined it
