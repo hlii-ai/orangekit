@@ -16,7 +16,7 @@
 #       For screens ui-probe cannot open (a native app · mid-animation). A screenshot only tells how it looks, so the row closes only with **a test file that really presses on that screen**.
 #       Without --acted it is left as "looked only" (`look` in field 6) and does not close, and a screenshot already used for another screen is not accepted
 #   conformance.sh assets  [--tasks <tasks.md>] [--bundle <directory>] [--src <directory>]… [--prd <PRD file or directory>]
-#       Among the assets (image · image-crop · icons) the documents of screens marked implemented point at, those that are nowhere in the app source,
+#       Among the assets (image · image-crop · icons · the drawn look of a library picture part) the documents of screens marked implemented point at, those that are nowhere in the app source,
 #       and those where a whole sheet went in where a crop belongs. Exit 1 if any.
 #       The tasks.md "## Live functions" table is checked here too — per row: is the API it names called in the source · does the proof file exist · is the example picture unused in the product.
 #       With a bundle but no table it is a defect (if nothing applies, one row `| none | - | - | - |`). A `live` picture in the bundle manifest counts as an example picture too.
@@ -939,7 +939,7 @@ cmd_assets() {
   sec "Asset use — bundle assets that screens marked implemented point at"
   local tmp; tmp=$(mktemp -d 2>/dev/null) || die2 "cannot create a temporary directory"
   local id name route cls st file nscreens=0 nodoc=0
-  : > "$tmp/req"      # screen id<TAB>kind (image|crop|icon)<TAB>bundle-relative path<TAB>(for crop) source sheet path
+  : > "$tmp/req"      # screen id<TAB>kind (image|crop|icon|look)<TAB>bundle-relative path<TAB>(for crop) source sheet path
   while IFS=$'\t' read -r id name route cls _ st; do
     [ -n "$id" ] || continue
     case "$cls" in excluded|same|wait|alias) continue ;; esac   # a same screen leaves the assets to its representative
@@ -962,6 +962,8 @@ cmd_assets() {
         }
         line = $0
         while (match(line, /assets\/icons\/[A-Za-z0-9_.\/-]+\.svg/)) { printf "%s\ticon\t%s\t\n", id, substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH) }
+        line = $0   # the drawn look of a library picture part — its original is not in this file, so the one picture of that place is the asset (a picture cut out does not stand in for it). A reference look (text and shape part) is built in code, so it is not required
+        while (match(line, /drawn look\*\* assets\/instances\/[A-Za-z0-9_.\/-]+\.png/)) { p = substr(line, RSTART, RLENGTH); sub(/^.*\*\* /, "", p); printf "%s\tlook\t%s\t\n", id, p; line = substr(line, RSTART + RLENGTH) }
       }' "$BUNDLE/$file" >> "$tmp/req"
   done <<< "$ROWS"
   # An example picture is not a required asset
@@ -1268,6 +1270,18 @@ EOS
   run assets --bundle "$B"
   if [ "$rc" -eq 0 ]; then ok "assets: the fixed app passes (exit 0)"
   else bad "the fixed app did not pass (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+  # 7-look. The drawn look of a library picture part is a required asset too — an app that uses another (cut-out) picture is a defect, one that uses it passes
+  local BL="$t/blook"; cp -R "$B" "$BL"; mkdir -p "$BL/assets/instances"; printf 'png' > "$BL/assets/instances/1-24.png"
+  printf -- '- @86,405 **[HaniAvatar](../../components/haniavatar.md)** Property 1=Sit hani · **drawn look** assets/instances/1-24.png (library picture part — this place'"'"'s look as one picture, use it as is) `1:24`\n' >> "$BL/screens/final/home.md"
+  printf -- '- @0,775 **[Nav bar](../../components/nav-bar.md)** · **reference look** assets/instances/1-25.png (library part — made of text and shapes, so build it in code and compare with this picture) `1:25`\n' >> "$BL/screens/final/home.md"
+  printf 'import "./img/logo.png"; import "./img/hero.png"; import "./icons/bell.svg"; import "./img/hani-cut.png";\n' > "$t/p/src/Home.tsx"
+  run assets --bundle "$BL"
+  if [ "$rc" -eq 1 ] && <<<"$out" grep -q '\[look\] assets/instances/1-24.png'; then ok "assets: an app that uses another picture instead of the drawn look has that look as an unused asset (exit 1 · reason matches)"
+  else bad "assets did not catch an unused drawn look (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+  printf 'import "./img/logo.png"; import "./img/hero.png"; import "./icons/bell.svg"; import "./img/1-24.png";\n' > "$t/p/src/Home.tsx"
+  run assets --bundle "$BL"
+  if [ "$rc" -eq 0 ]; then ok "assets: using the drawn look passes (exit 0) — the picture of a reference look (a text and shape part built in code) is not required"; else bad "an app using the drawn look did not pass (exit $rc)" "$(printf '%s' "$out" | tail -6)"; fi
+  printf 'import "./img/logo.png"; import "./img/hero.png"; import "./icons/bell.svg";\n' > "$t/p/src/Home.tsx"
 
   # 7a. Live functions — catches each of: no table · the named API not called · no proof · example picture used · an exclusion with no date, each for its own reason, and passes once fixed
   local T="$t/p/dev/active/x/tasks.md" keep; keep=$(cat "$T"); local lv

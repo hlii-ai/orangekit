@@ -240,6 +240,13 @@ def library_looks(doc, comp_meta):
     go(doc, False)
     return looks
 
+def is_picture(n):
+    """Is it a part used as a picture — no text and an image inside (a character, an illustration). Parts made of text and shapes (status bar, menu, input) are built in code."""
+    def has(x, pred):
+        if x.get("visible") is False: return False
+        return pred(x) or any(has(c, pred) for c in x.get("children") or [])
+    return not has(n, lambda x: x["type"] == "TEXT") and has(n, lambda x: any(p.get("type") == "IMAGE" and p.get("visible") is not False for p in x.get("fills") or []))
+
 def missing_looks(out, doc):
     """[(look key, example place id, part name)] — placed library parts whose picture is not in the bundle. A bundle an older extractor fetched has all of them here."""
     rp = os.path.join(out, "raw", "fetch-report.json")
@@ -1229,7 +1236,8 @@ def cmd_build(a):
             png = canon and exists("instances", canon.replace(":", "-"))
             lib = (comps_meta.get(n.get("componentId")) or {}).get("remote") and max(bb.get("width", 0), bb.get("height", 0)) > ICON_MAX
             lines.append(f"{ind}- {pos}**{ref}**{(' ' + var) if var else ''}{(' ' + json.dumps(props, ensure_ascii=False)) if props and not var else ''}"
-                         + (f" · **drawn look** {png} (library part — this place's look as one picture, use it as is)" if png
+                         + ((f" · **drawn look** {png} (library picture part — this place's look as one picture, use it as is)" if is_picture(n) else
+                             f" · **reference look** {png} (library part — made of text and shapes, so build it in code and compare with this picture)") if png
                             else " · **no look picture** (library part — check's LOOK-MISSING: fetch again, or an asset to receive without Figma access)" if lib else "") + f" `{n['id']}`"
                          + (f" — text: {' / '.join(t.replace(chr(10), ' ')[:60] for t in texts[:8])}" if texts else ""))
             return lines
@@ -1422,7 +1430,7 @@ def cmd_build(a):
           "## Reading order when implementing", "", "> `assets/…` paths in the document body are relative to this bundle root. The `id` at the end of a node line lets you find the Figma original again.", "",
           "1. The token tables in this file → move them into the code's theme/CSS variables. **Use the token name instead of hardcoding the value.** Snap `offToken` values to the `nearest` token",
           "2. `components/*.md` → one code component each. The variant and property tables are the props. Adopted candidates in `components/candidates/` also become components",
-          "3. `screens/<page>/*.md` → screens. Instance lines become the matching component; assemble the remaining lines in place. A library part line whose original is not in this file uses its `drawn look` picture (`assets/instances/`) as is. Compare side by side with the preview PNG",
+          "3. `screens/<page>/*.md` → screens. Instance lines become the matching component; assemble the remaining lines in place. A library part line whose original is not in this file uses its picture (`assets/instances/`) as is when it is a `drawn look` (a picture part), and is built in code and compared with that picture when it is a `reference look` (a text and shape part). Compare side by side with the preview PNG",
           "4. Images come from `assets/images/`; icons go through the Iconify library when there is an Iconify name, otherwise use the `assets/icons/` SVG"
           + (" — **where the design shows only part of a large image (a sheet), use the `image-crop assets/images/crops/…` piece file as it is. Do not draw the whole sheet squeezed into a small box.** For a line with no piece file, cut only that part out in CSS using the written `piece x=… y=… w=… h=…` (% of the original)" if crop_list else ""),
           "5. **This bundle is how it looks — behavior exists even when it is not written down.** Input frames · ▼ · icons inside a frame · a shutter do what such things normally do in the same kind of service. A `live area` line is an example picture: do not use it, open the real function (camera · map · OS window)",
@@ -1836,6 +1844,18 @@ def self_test():
         l1 = next((ln for ln in doc_of("9:1").splitlines() if "`9:1:av`" in ln), "")
         expect("the screen line points at that place's look picture", rc == 0 and "drawn look** assets/instances/9-3-av.png" in l3, l3)
         expect("a look that was not fetched gets no invented path", "drawn look" not in l1, l1)
+        ui = {"id": "9:4:nav", "type": "INSTANCE", "name": "Nav bar", "componentId": "13:3", "absoluteBoundingBox": bbx(1500, 780, 382, 77),
+              "children": [{"id": "9:4:navt", "type": "TEXT", "name": "Home", "characters": "Home", "absoluteBoundingBox": bbx(1510, 790, 40, 12)}]}
+        fx["components"]["13:3"] = {"key": "knav", "name": "Nav bar - Home", "remote": True}
+        scr["9:4"]["children"].append(ui); json.dump(fx, open(os.path.join(t, "raw", "file.json"), "w"))
+        lk = library_looks(fx["document"], fx["components"]); json.dump({"libraryLooks": lk}, open(os.path.join(t, "raw", "fetch-report.json"), "w"))
+        open(os.path.join(t, "assets", "instances", "9-4-nav.png"), "wb").write(b"png"); run(cmd_build, t)
+        ml = json.load(open(os.path.join(t, "manifest.json")))
+        l4 = next((ln for ln in doc_of("9:4").splitlines() if "`9:4:nav`" in ln), "")
+        expect("a part with text is not a picture but a reference look — built in code", "**reference look** assets/instances/9-4-nav.png" in l4 and "drawn look" not in l4, l4)
+        expect("a picture part without text is a drawn look used as is", "**drawn look** assets/instances/9-3-av.png" in next((ln for ln in doc_of("9:3").splitlines() if "`9:3:av`" in ln), ""))
+        json.dump({"libraryLooks": looks}, open(os.path.join(t, "raw", "fetch-report.json"), "w")); os.remove(os.path.join(t, "assets", "instances", "9-4-nav.png"))
+        scr["9:4"]["children"].remove(ui); del fx["components"]["13:3"]; json.dump(fx, open(os.path.join(t, "raw", "file.json"), "w")); run(cmd_build, t)
         expect("a look that was not fetched says so on its line", "no look picture" in l1 and "no look picture" not in l3, l1)
         _, co = run(cmd_check, t)
         expect("check catches the missing look as LOOK-MISSING (1 · example place)", "LOOK-MISSING 1 library part look(s)" in co and "`9:1:av`" in co, co[-600:])
