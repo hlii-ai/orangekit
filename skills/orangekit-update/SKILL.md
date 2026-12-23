@@ -16,7 +16,7 @@ by the installers init uses, through `scripts/orangekit-update.sh`. Do not re-de
 | | What happens to it |
 | --- | --- |
 | T1 cards · references · stack rule cards · guide pack files | updated — an older copy the user edited is kept as `.bak`, a same-version edit is preserved |
-| `orangekit.config.json` in an old shape · cards the plugin no longer ships · guides whose stack premise moved · a v2 harness | reported, settled below only with the user's yes |
+| `orangekit.config.json` in an old shape · cards the plugin no longer ships · guides whose stack premise moved · a v2 harness · a design bundle an older extractor fetched, missing library part looks | reported, settled below only with the user's yes |
 | project cards (`project-structure` · `code-conventions`) · `CLAUDE.md` · generated seams · `dev/` · `.gitignore` | never touched |
 | the installed files as they were before an update | kept in `.orangekit/update-baseline/` (gitignored) — the audit's "before" |
 | project code | changed only in the audit (Step 6), only what the user picks |
@@ -84,6 +84,9 @@ Handle only those the report listed, one at a time, each with its own yes.
   bash "${CLAUDE_SKILL_DIR}/scripts/orangekit-update.sh" --plugin-root "${CLAUDE_PLUGIN_ROOT}" --apply --retire
   ```
   They move to `.claude/deprecated/` with a 14-day expiry in the file name; moving one back restores it.
+- **Design bundle missing library part looks** — an older extractor fetched it. Have someone with Figma access fetch it
+  again with `/figma-asset-extractor` (`fetch --resume` → `build` → `check`). Until then those spots are **assets to receive** —
+  a picture cut out of the screen previews is not the original.
 - **Guide premise moved** — not updated on purpose: the project still runs the older major. Tell the user to move it
   across with `/stack-guide-generator` when the project raises that dependency.
 

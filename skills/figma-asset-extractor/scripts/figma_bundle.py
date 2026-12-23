@@ -7,6 +7,7 @@
   figma_bundle.py fetch-urls --list <urls.json> --out <bundle>  (MCP fallback) download and save a list of temporary URLs
   figma_bundle.py build  --out <bundle>                      raw/ → tokens·components·screens·conflicts (input conflicts table)·manifest·README
   figma_bundle.py check  --out <bundle>                      completeness check (0 pass · 1 defects · 2 cannot decide)
+  figma_bundle.py looks  --out <bundle>                      only the number of library part looks without a picture (0 none · 1 some · 2 cannot decide) — for the update check
   figma_bundle.py --self-test                              self-verify build and check against a fixture
 
 The token is read only from the FIGMA_TOKEN environment variable or ~/.config/figma/token (a read-only personal access token). It is never written to output or logs.
@@ -238,6 +239,14 @@ def library_looks(doc, comp_meta):
         for c in n.get("children") or []: go(c, inside)
     go(doc, False)
     return looks
+
+def missing_looks(out, doc):
+    """[(look key, example place id, part name)] — placed library parts whose picture is not in the bundle. A bundle an older extractor fetched has all of them here."""
+    rp = os.path.join(out, "raw", "fetch-report.json")
+    have = (json.load(open(rp)) if os.path.exists(rp) else {}).get("libraryLooks") or {}
+    cm = doc.get("components", {})
+    return [(k, nid, (cm.get(k[5:k.rindex(":")]) or {}).get("name", "")) for k, nid in library_looks(doc["document"], cm).items()
+            if not (have.get(k) and os.path.exists(os.path.join(out, "assets", "instances", have[k].replace(":", "-") + ".png")))]
 
 
 # ── image crops (individual pieces) ─────────────────────────────────────
@@ -1218,8 +1227,10 @@ def cmd_build(a):
             walk(n, lambda x, dd, p: texts.append(x["characters"]) if x["type"] == "TEXT" and x.get("characters") else None)
             canon = (report.get("libraryLooks") or {}).get(look_key(n))
             png = canon and exists("instances", canon.replace(":", "-"))
+            lib = (comps_meta.get(n.get("componentId")) or {}).get("remote") and max(bb.get("width", 0), bb.get("height", 0)) > ICON_MAX
             lines.append(f"{ind}- {pos}**{ref}**{(' ' + var) if var else ''}{(' ' + json.dumps(props, ensure_ascii=False)) if props and not var else ''}"
-                         + (f" · **drawn look** {png} (library part — this place's look as one picture, use it as is)" if png else "") + f" `{n['id']}`"
+                         + (f" · **drawn look** {png} (library part — this place's look as one picture, use it as is)" if png
+                            else " · **no look picture** (library part — check's LOOK-MISSING: fetch again, or an asset to receive without Figma access)" if lib else "") + f" `{n['id']}`"
                          + (f" — text: {' / '.join(t.replace(chr(10), ' ')[:60] for t in texts[:8])}" if texts else ""))
             return lines
         if n["type"] == "TEXT":
@@ -1447,6 +1458,14 @@ def cmd_build(a):
 
 
 # ── check ───────────────────────────────────────────────────────────────
+def cmd_looks(a):
+    if not os.path.exists(os.path.join(a.out, "raw", "file.json")):
+        print("cannot decide — no raw/file.json (not a bundle fetched over REST)", file=sys.stderr); return 2
+    ml = missing_looks(a.out, load_raw(a.out))
+    print(f"missing {len(ml)}" + (f" (e.g. `{ml[0][1]}` {ml[0][2]})" if ml else ""))
+    return 1 if ml else 0
+
+
 def cmd_check(a):
     out = a.out
     mp = os.path.join(out, "manifest.json")
@@ -1490,6 +1509,10 @@ def cmd_check(a):
     tn = Counter((k, t["name"]) for k in tk if isinstance(tk[k], dict) for t in tk[k].get("tokens", []) if t["name"])
     for (k, n), c in tn.items():
         if c > 1: F("TOKEN-DUP", f"{k} token name `{n}`is attached to {c} values")
+    if m["fidelity"] == "full" and os.path.exists(os.path.join(out, "raw", "file.json")):
+        ml = missing_looks(out, load_raw(out))
+        if ml: F("LOOK-MISSING", f"{len(ml)} library part look(s) have no picture in the bundle (e.g. `{ml[0][1]}` {ml[0][2]}) — an older extractor fetched this bundle, or the fetch was cut short. "
+                 "Fetch again with --resume (needs Figma access). Without access, hand them to a person as assets to receive — a picture cut out of the screen previews is not the original")
     if m["fidelity"] != "full": warns.append("FIDELITY summary — this is an MCP-fallback bundle. Fill in detailed styles with get_design_context at implementation time")
     for w in warns[:30]: print(f"  ! {w}")
     if len(warns) > 30: print(f"  ! … {len(warns) - 30} more warnings")
@@ -1813,6 +1836,15 @@ def self_test():
         l1 = next((ln for ln in doc_of("9:1").splitlines() if "`9:1:av`" in ln), "")
         expect("the screen line points at that place's look picture", rc == 0 and "drawn look** assets/instances/9-3-av.png" in l3, l3)
         expect("a look that was not fetched gets no invented path", "drawn look" not in l1, l1)
+        expect("a look that was not fetched says so on its line", "no look picture" in l1 and "no look picture" not in l3, l1)
+        _, co = run(cmd_check, t)
+        expect("check catches the missing look as LOOK-MISSING (1 · example place)", "LOOK-MISSING 1 library part look(s)" in co and "`9:1:av`" in co, co[-600:])
+        open(os.path.join(t, "assets", "instances", "9-1-av.png"), "wb").write(b"png")
+        _, co = run(cmd_check, t)
+        expect("a fully fetched bundle has no LOOK-MISSING", "LOOK-MISSING" not in co, co[-600:])
+        json.dump({}, open(os.path.join(t, "raw", "fetch-report.json"), "w"))
+        _, co = run(cmd_check, t)
+        expect("a bundle an older extractor fetched (no look list) is all LOOK-MISSING", "LOOK-MISSING 2 library part look(s)" in co, co[-600:])
     print(f"\nself-test: pass {ok} · fail {bad}")
     return 1 if bad else 0
 
@@ -1826,10 +1858,10 @@ def main():
     p = sp.add_parser("fetch"); p.add_argument("--url", required=True); p.add_argument("--out", required=True); p.add_argument("--pages")
     p.add_argument("--resume", action="store_true", help="do not re-download raw/file.json, and skip assets already on disk")
     p = sp.add_parser("fetch-urls"); p.add_argument("--list", required=True); p.add_argument("--out", required=True)
-    for c in ("build", "check"):
+    for c in ("build", "check", "looks"):
         p = sp.add_parser(c); p.add_argument("--out", required=True)
     a = ap.parse_args()
-    sys.exit({"probe": cmd_probe, "fetch": cmd_fetch, "fetch-urls": cmd_fetch_urls, "build": cmd_build, "check": cmd_check}[a.cmd](a) or 0)
+    sys.exit({"probe": cmd_probe, "fetch": cmd_fetch, "fetch-urls": cmd_fetch_urls, "build": cmd_build, "check": cmd_check, "looks": cmd_looks}[a.cmd](a) or 0)
 
 
 if __name__ == "__main__":

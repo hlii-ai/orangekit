@@ -145,7 +145,7 @@ Repeat 4→5 until exit 0. Fix naming defects only through aliases; fix render a
 | Defect code | Fix in |
 | --- | --- |
 | `COMP-NAME` · `COMP-DUP` · `CAND-UNDECIDED` · `TOKEN-NAME` · `TOKEN-DUP` · `LIVE-UNDECIDED` | `aliases.json` |
-| `SCREEN-PREVIEW` · `COMP-PREVIEW` · `IMG-MISSING` · `CROP-MISSING` | Collect again with `--resume` (see `raw/fetch-report.json`). `CROP-MISSING` means a render-target crop has no PNG — a crop that keeps only a rectangle is not a defect |
+| `SCREEN-PREVIEW` · `COMP-PREVIEW` · `IMG-MISSING` · `CROP-MISSING` · `LOOK-MISSING` | Collect again with `--resume` (see `raw/fetch-report.json`). `CROP-MISSING` means a render-target crop has no PNG — a crop that keeps only a rectangle is not a defect. `LOOK-MISSING` means a library part look has no picture (a bundle an older extractor fetched included) — without Figma access hand it on as an asset to receive; do not cut it out of the screen previews |
 
 If the sheet file is on disk, crops are **cut locally** (when Pillow is available — `fetch` and `build` do it automatically). So a bundle whose token expired or that was collected by MCP fallback gets its crops by just rerunning `build`. Without Pillow, `fetch`'s node render and the rectangle notation take over.
 

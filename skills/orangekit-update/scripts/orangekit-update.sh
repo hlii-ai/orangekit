@@ -17,7 +17,8 @@
 #   updated    T1 cards · references (install-rules.sh) · stack-<axis>-<pack>.md · guide pack files (install-guide.sh).
 #              An older copy the user edited is kept as .bak; a same-version edit is preserved
 #   reported   a v2 harness (→ /orangekit-migrate) · orangekit.config.json in an old shape · guides whose stack premise
-#              moved (→ /stack-guide-generator) · cards the plugin no longer ships (moved only with --retire)
+#              moved (→ /stack-guide-generator) · cards the plugin no longer ships (moved only with --retire) ·
+#              a design bundle an older extractor fetched, missing library part looks (→ fetch again; dev/ stays untouched)
 #   baseline   before an apply that writes anything, the installed files as they were go to .orangekit/update-baseline/
 #              (gitignored by init) — what --changes diffs against. An apply with nothing pending keeps the previous one
 #   untouched  project cards (project-structure · code-conventions) · CLAUDE.md · generated seams · dev/ · .gitignore
@@ -242,6 +243,24 @@ step_retired() {  # $1 = check|apply
   human "$n card(s) the plugin no longer ships:$list" "they still load every matching session — re-run with --apply --retire to move them to .claude/deprecated/ (14-day shadow)"
 }
 
+# A design bundle is extracted once, so a newer extractor reaches it only when someone fetches again — without this,
+# a bundle from an older extractor silently lacks what the newer one would hand the implementer (library part looks)
+step_bundles() {
+  local m b out rc fb="$PLUGIN_ROOT/skills/figma-asset-extractor/scripts/figma_bundle.py"
+  ls "$PROJECT"/dev/docs/design/figma/*/manifest.json >/dev/null 2>&1 || return 0
+  sec "design bundles"
+  command -v python3 >/dev/null 2>&1 && [ -f "$fb" ] || { undecided "design bundles not checked — python3 or the extractor is missing"; return 0; }
+  for m in "$PROJECT"/dev/docs/design/figma/*/manifest.json; do
+    b=$(dirname "$m")
+    out=$(PYTHONDONTWRITEBYTECODE=1 python3 "$fb" looks --out "$b" 2>&1); rc=$?
+    case "$rc" in
+      0) ok "${b#$PROJECT/}: every library part look is in the bundle" ;;
+      1) human "${b#$PROJECT/}: library part looks missing — $out" "fetch again with this plugin's extractor (/figma-asset-extractor: fetch --resume, build, check — needs Figma access); until then those spots are assets to receive, not pictures to cut out of the screen previews" ;;
+      *) ok "${b#$PROJECT/}: not a REST bundle — library looks not applicable" ;;
+    esac
+  done
+}
+
 # ── Audit baseline ─────────────────────────────────────────────────────
 # The plugin-installed files (T1 cards · stack cards · references · guide skills). Project cards are skipped by name;
 # .bak copies the installers leave are not rules
@@ -275,6 +294,7 @@ run() {  # $1 = check|apply
   step_rules "$1"
   step_guides "$1"
   step_retired "$1"
+  step_bundles
 }
 
 main() {
@@ -435,6 +455,24 @@ self_test() {
   printf '<!-- orangekit-rule-version: 99.0.0 -->\n# a card from a newer plugin\n' > "$F6/.claude/rules/future-card.md"
   bash "$0" --plugin-root "$PLUGIN_ROOT" --project "$F6" --apply --retire >/dev/null 2>&1
   [ -f "$F6/.claude/rules/future-card.md" ] && ok "--retire keeps a card stamped newer than anything this plugin ships" || bad "--retire moved a newer plugin's card away"
+
+  sec "design bundle from an older extractor"
+  local B="$P/dev/docs/design/figma/app"; mkdir -p "$B/raw" "$B/assets/instances"
+  printf '{}\n' > "$B/manifest.json"; printf '{}\n' > "$B/raw/fetch-report.json"
+  printf '%s\n' '{"document":{"id":"0:0","type":"DOCUMENT","children":[{"id":"9:1","type":"INSTANCE","componentId":"13:1","absoluteBoundingBox":{"x":0,"y":0,"width":120,"height":160},"children":[]}]},"components":{"13:1":{"key":"k","name":"Sit hani","remote":true}}}' > "$B/raw/file.json"
+  out=$(bash "$0" --plugin-root "$PLUGIN_ROOT" --project "$P" 2>&1); rc=$?
+  [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q 'need a person' && printf '%s' "$out" | grep -q 'library part looks missing — missing 1 (e.g. `9:1` Sit hani)' \
+    && ok "a bundle without library part looks → a person re-fetches (exit 1), the part is named" || bad "an older-extractor bundle not reported (exit $rc)" "$(printf '%s' "$out" | grep -A1 'design bundles' | tr '\n' ' ')"
+  local K; K=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$B" "$PLUGIN_ROOT/skills/figma-asset-extractor/scripts" <<'PY'
+import json, sys; sys.path.insert(0, sys.argv[2]); import figma_bundle as f
+d = json.load(open(sys.argv[1] + "/raw/file.json")); print(next(iter(f.library_looks(d["document"], d["components"]))))
+PY
+)
+  printf '{"libraryLooks":{"%s":"9:1"}}\n' "$K" > "$B/raw/fetch-report.json"; : > "$B/assets/instances/9-1.png"
+  out=$(bash "$0" --plugin-root "$PLUGIN_ROOT" --project "$P" 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'every library part look is in the bundle' \
+    && ok "a re-fetched bundle → nothing to do (exit 0)" || bad "a complete bundle still reported (exit $rc)" "$(printf '%s' "$out" | tail -4 | tr '\n' ' ')"
+  rm -rf "$P/dev"
 
   sec "what it refuses to guess"
   mkdir -p "$T/v2/.claude/hooks"; : > "$T/v2/.claude/hooks/stop-guard.sh"; printf '{}\n' > "$T/v2/orangekit.config.json"
