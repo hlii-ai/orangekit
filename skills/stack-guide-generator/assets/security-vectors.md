@@ -144,5 +144,9 @@ places.
 | E3 | Does a mutation (update/delete) put ownership into the query condition | **It does.** Fetch-then-compare is broken by a race |
 | E4 | Does it answer a 0-row mutation as a success | **No** — check the affected row count |
 | E5 | Is this a stack with no data-layer policy engine | With one, a double defence; **without one, the application layer is the only boundary** — carrying the wording over backwards makes the reader believe they are safe |
+| E6 | Call **every** registered route without a token (collect them from the router · framework route list — never list them by hand) | Everything outside the public allowlist (login · health) is 401. If a missing path `/api/<random>` is also 401, a gate sits in front; if it is 404, there are only per-route checks — the one you forgot is open |
+| E7 | Call a protected API with tokens that are not a real access token — signup-in-progress · reset · email-confirmation tokens, a different purpose (`use`) signed with the same key · no purpose, an unknown key (`kid`) | All 401, and the same subject's real token is 200 (the pair). A check that looks only at the signature opens the whole API to a temporary token |
+| E8 | In a multi-step flow (signup · identity check · reset · payment) ① skip an earlier step and call a later step's API directly ② use my step result (verification code · step token) on someone else's account · number | Both refused. The step state is stored by the server bound to the subject and checked on the server by that API — a client "verified" value or the screen order is not evidence |
 
+E6–E8 are **called, not read** — send real requests to the server (or `inject`) and look at the status codes. Check the normal request's 200 alongside the refusals (everything 401 is a defect too).
 E5 is an axis premise. Read `dataLayerPolicyEngine` in `pack.json` before writing.

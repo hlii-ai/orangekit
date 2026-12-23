@@ -274,6 +274,6 @@ refuses, so the form has to echo the origin back, and that is why the allowlist 
 | `next(err)` vs `throw err` | Inside a handler they are the same. `next(err)` is used only for the `res.headersSent` handover |
 | `toAppError(err)` vs `err instanceof AppError` | In the middleware, always `toAppError`. Counting the branches by hand misses a new kind of exception |
 | `details` vs `message` in `errorHandler` | Only per-field errors go in `details`. The one line a person reads is `message` |
-| `router.use(requireAuth)` vs an argument per route | Attach it per router. Per route, a new route is quietly published |
+| `router.use(requireAuth)` vs an argument per route | Per router + an `app.use('/api', requireAuth)` gate (only public routers before it). Per route, a new route is quietly published |
 | `Access-Control-Allow-Origin: *` vs echoing it back | With credentials, `*` is impossible. Pick from the allowlist and echo it back |
 | No upper bound on `limit` vs `.max(100)` | Without an upper bound there is a path that reads the whole table in one request |

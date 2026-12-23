@@ -156,7 +156,8 @@ tasksRouter.post('/:id/archive', async (req, res) => {
 // src/app.ts — the mount order inside makeApp() (excerpt)
 app.use(cors);                       // the preflight comes before the body parser
 app.use(express.json({ limit: '1mb' }));
-app.use('/api/auth', authRouter);
+app.use('/api/auth', authRouter);    // where tokens are obtained — before the gate
+app.use('/api', requireAuth);        // the gate: every /api router mounted after this line stays closed even if it forgets auth
 app.use('/api/tasks', tasksRouter);
 app.use(notFound);                   // after the routers
 app.use(errorHandler);               // always last
@@ -164,7 +165,8 @@ app.use(errorHandler);               // always last
 
 <!-- verified: express@5.2.1 + supertest@7.2.2 run — with this wiring the owner's archive request gave 200 `{"data":{…"status":"done"}}`, the same request from a stranger gave 404 NOT_FOUND, and the status of the stranger's row stayed open. The transaction itself (prisma.$transaction · auditEntry) was replaced with an in-memory stub because there was no PostgreSQL, so it is unverified against the real thing -->
 `makeApp` and `notFound` are owned by the pack (`resources/project-structure.md`) — they are not redefined here;
-only the mount lines grow.
+only the mount lines grow. **The one gate line is "closed even when forgotten"** — the `requireAuth` on the router's first line (`resources/api-endpoints.md` §5)
+is the second layer that keeps that router closed even if it is mounted elsewhere, and the gate closes a new router that forgot that line. Only public routers go before the gate.
 
 ## 6. The tests, all the way through (`src/http/routers/tasks.test.ts`)
 
@@ -175,6 +177,8 @@ import request from 'supertest';
 import { makeApp } from '../../app';
 import { resetDb, seedTask, testDb } from '../../test/db';
 import { authFor } from '../../test/auth';
+import { createHmac } from 'node:crypto';
+import { env } from '../../env';
 
 const app = makeApp();
 afterEach(resetDb);
@@ -213,17 +217,36 @@ describe('GET/PATCH /api/tasks/:id — ownership', () => {
     const ok = await request(app).get(`/api/tasks/${mine.id}`).set(authFor('owner-1'));
     expect(ok.status).toBe(200);
   });
+
+  it('the gate is in front of all of /api — even a missing path is 401 without a token, 404 with one, and login stays open', async () => {
+    expect((await request(app).get('/api/no-such-route')).status).toBe(401);
+    expect((await request(app).get('/api/no-such-route').set(authFor('owner-1'))).status).toBe(404);
+    expect((await request(app).post('/api/auth/login').send({})).status).toBe(400);
+  });
+
+  it('only a real access token is accepted — a signup-in-progress token signed with the same secret is 401', async () => {
+    const mine = await seedTask('owner-1');
+    const [h = '', p = ''] = (authFor('owner-1').Authorization ?? '').slice('Bearer '.length).split('.');
+    const claims = { ...JSON.parse(Buffer.from(p, 'base64url').toString('utf8')), use: 'signup' };
+    const data = `${h}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}`;
+    const signup = `${data}.${createHmac('sha256', env.AUTH_JWT_SECRET).update(data).digest('base64url')}`;
+    expect((await request(app).get(`/api/tasks/${mine.id}`).set({ Authorization: `Bearer ${signup}` })).status).toBe(401);
+    expect((await request(app).get(`/api/tasks/${mine.id}`).set(authFor('owner-1'))).status).toBe(200);
+  });
 });
 ```
 
 **The positive assertion is half of this test.** Assert only the failures and you stay green even after breaking the implementation entirely —
 because then everything is a 404. Two mutations were actually planted to confirm it:
 
-<!-- verified: vitest@2.1.9 + supertest@7.2.2 run — the two mutations below were each applied, run, and reverted -->
+<!-- verified: vitest@2.1.9 + supertest@7.2.2 run — the two mutations above were each applied, run, and reverted. The three gate · purpose rows were run on vitest@3.2.7 + express@5 + supertest@7 with the guide code (tokens · require-auth · mount · tests) extracted as-is (3.57.23, DB as an in-memory stub) -->
 | Planted defect | What breaks | Result |
 | --- | --- | --- |
 | `getTask` changed to `return null` | the positive assertion (`toBe(200)`) | 3 of 4 failed |
 | `ownerId` removed from the `where` | the negative assertion (`expected 200 to be 404`) | 2 of 4 failed |
+| the gate line `app.use('/api', requireAuth)` removed | the gate test (`expected 404 to be 401`) | 1 of 5 failed |
+| the `use` check in `verifyAccessToken` removed | the purpose test (`expected 200 to be 401`) | 1 of 5 failed |
+| only the router's first-line `requireAuth` removed (gate kept) | — | green — **correct**: the gate closes the router that forgot it |
 
 With only one side, a defect on the other side passes. Asserted as a pair, this test becomes a guard.
 `seedTask` · `resetDb` · `testDb` come from the pack (`resources/testing.md`) and `authFor` from the seam

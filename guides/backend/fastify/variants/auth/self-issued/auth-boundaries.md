@@ -174,6 +174,50 @@ Why `requireAuth` is not mocked: mock it and the very wiring that needs testing 
 the routes) drops out of the test. The signing secret is the test value from `authTestEnv`, and `src/test/env.ts`
 puts it in before the app modules (`resources/testing.md` §2).
 
+<!-- file: src/test/auth.tokens.test.ts -->
+```ts
+// src/test/auth.tokens.test.ts
+import { SignJWT } from 'jose'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { buildApp, type App } from '../app'
+import { pool } from '../db/client'
+import { env } from '../env'
+import { accessKeyId } from '../http/require-auth'
+import { authFor } from './auth'
+
+let app: App
+beforeAll(async () => { app = await buildApp({ logger: false }) })
+afterAll(async () => { await app.close(); await pool.end() })
+
+// Signed with the real secret — an implementation that "passes whenever the signature matches" is caught here
+const sign = (claims: object, secret = env.AUTH_JWT_SECRET) => new SignJWT({ ...claims })
+  .setProtectedHeader({ alg: 'HS256', typ: 'JWT', kid: accessKeyId(secret) })
+  .setSubject('alice').setIssuedAt().setExpirationTime('5m').sign(new TextEncoder().encode(secret))
+
+describe('self-issued access token verification', () => {
+  it('only a real access token is a 200; a different purpose, no purpose, or an unknown key is the same 401', async () => {
+    const list = (headers: Record<string, string>) => app.inject({ url: '/api/tasks', headers })
+    expect((await list(authFor('alice'))).statusCode).toBe(200)
+    expect((await list({ authorization: `Bearer ${await sign({ use: 'access' })}` })).statusCode).toBe(200)
+    const bad = [
+      await sign({ use: 'signup' }),
+      await sign({}),
+      await sign({ use: 'access' }, 'another-secret-that-is-32-chars-long!'),
+    ]
+    for (const token of bad) {
+      const res = await list({ authorization: `Bearer ${token}` })
+      expect(res.statusCode).toBe(401)
+      expect(res.json().error.code).toBe('UNAUTHENTICATED')
+    }
+  })
+})
+```
+
+The point of this file is that a signup-in-progress token is a 401 — what stops a temporary token with the same secret and the same shape from opening
+the whole API is the single `use` check line, and deleting that line turns this red. Whether every route passes through `requireAuth` is
+seen by the registered-route sweep in `resources/testing.md` §4 — together they make "any API accepts only a real access token".
+<!-- verified: pack-smoke --online rebuild + vitest run on Postgres 16 (3.57.23) — passes; deleting the `use` check line turns it red with `expected 200 to be 401`. Making it ignore kid stays green — a token from another key is stopped at the signature, so that is a broken rotation feature, not a security hole -->
+
 ## Misuse list ① — session · seam-era habits → this variant's shape
 
 | old habit | current form |

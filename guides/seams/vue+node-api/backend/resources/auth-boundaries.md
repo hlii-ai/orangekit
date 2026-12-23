@@ -292,7 +292,7 @@ These are habits carried over from same-origin SSR. They all pass the syntax che
 | --- | --- |
 | 401 `UNAUTHENTICATED` vs 403 `FORBIDDEN` | 401 is "we do not know who you are", 403 is "we know who you are but the role is insufficient" |
 | 403 `FORBIDDEN` vs 404 `NOT_FOUND` | An ownership failure is always 404. 403 only on a path whose existence is already public |
-| `router.use(requireAuth)` vs an argument per route | Attach it per router. Per route, a new route is quietly published |
+| `router.use(requireAuth)` vs an argument per route | Per router + an `app.use('/api', requireAuth)` gate (only public routers before it). Per route, a new route is quietly published |
 | `req.user!.id` vs a throwing accessor | The assertion leaks as a 500 when the mount is forgotten. The accessor closes with a 401 |
 | Access token lifetime vs reissue token lifetime | The former is minutes (15), the latter days (14) + rotation. Set them equal and the reason for splitting them disappears |
 | Reissue rotation vs a fixed token | Rotation + reuse detection. A fixed token, once leaked, is valid until it expires |

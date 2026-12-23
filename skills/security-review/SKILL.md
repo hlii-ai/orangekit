@@ -89,7 +89,7 @@ rulings were **missed by three audits through reading and caught in one by execu
 `${CLAUDE_PLUGIN_ROOT}/skills/stack-guide-generator/assets/security-vectors.md` **directly to the matching functions in the consumer's code**:
 
 1. Find the return-path validation, path assembly, token comparison and escaping functions in the audit target
-2. Actually call the vectors (A 12 return paths · B path normalization · C token comparison · D escaping · E authorization)
+2. Actually call the vectors (A 12 return paths · B path normalization · C token comparison · D escaping · E authorization — E6–E8 call the API directly without a token · with a different-purpose token · skipping steps)
 3. **Put valid input in too** — over-blocking is a defect
 4. If the function does not exist, that itself is a finding (it means it is used with no validation)
 
