@@ -180,10 +180,13 @@ puts it in before the app modules (`resources/testing.md` §2).
 import { SignJWT } from 'jose'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp, type App } from '../app'
+import { refreshTokens, users } from '../db/auth-schema'
 import { pool } from '../db/client'
 import { env } from '../env'
 import { accessKeyId } from '../http/require-auth'
+import { createUser } from '../services/auth-service'
 import { authFor } from './auth'
+import { testDb } from './db'
 
 let app: App
 beforeAll(async () => { app = await buildApp({ logger: false }) })
@@ -211,12 +214,26 @@ describe('self-issued access token verification', () => {
     }
   })
 })
+
+describe('browser shape (no body · no Content-Type · cookie)', () => {
+  it('refresh is 200, logout is 204, and refreshing a logged-out cookie is 401', async () => {
+    await testDb.delete(refreshTokens); await testDb.delete(users)
+    await createUser('b@example.com', 'correct horse')
+    const post = (url: string, rt: string) => app.inject({ method: 'POST', url, headers: { origin: 'http://localhost:5173' }, cookies: { rt } })
+    const rtOf = (res: { cookies: { name: string; value: string }[] }) => res.cookies.find((c) => c.name === 'rt')!.value
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: 'b@example.com', password: 'correct horse' } })
+    const next = await post('/api/auth/refresh', rtOf(login))
+    expect(next.statusCode).toBe(200)
+    expect((await post('/api/auth/logout', rtOf(next))).statusCode).toBe(204)
+    expect((await post('/api/auth/refresh', rtOf(next))).statusCode).toBe(401)
+  })
+})
 ```
 
 The point of this file is that a signup-in-progress token is a 401 — what stops a temporary token with the same secret and the same shape from opening
-the whole API is the single `use` check line, and deleting that line turns this red. Whether every route passes through `requireAuth` is
+the whole API is the single `use` check line, and deleting that line turns this red. The second `describe` calls refresh · logout in the shape a browser actually sends (no body) — if the body schema rejects `null`, it goes red here with a 400. Whether every route passes through `requireAuth` is
 seen by the registered-route sweep in `resources/testing.md` §4 — together they make "any API accepts only a real access token".
-<!-- verified: pack-smoke --online rebuild + vitest run on Postgres 16 (3.57.23) — passes; deleting the `use` check line turns it red with `expected 200 to be 401`. Making it ignore kid stays green — a token from another key is stopped at the signature, so that is a broken rotation feature, not a security hole -->
+<!-- verified: pack-smoke --online rebuild + vitest run on Postgres 16 (3.57.23) — passes; deleting the `use` check line turns it red with `expected 200 to be 401`. Making it ignore kid stays green — a token from another key is stopped at the signature, so that is a broken rotation feature, not a security hole. Browser-shape test (3.57.24): putting `AppToken` back to `.optional()` turns it red with `expected 400 to be 200` -->
 
 ## Misuse list ① — session · seam-era habits → this variant's shape
 

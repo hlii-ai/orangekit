@@ -50,7 +50,7 @@ assembles and decides per variant combination, so `file:auth-boundaries.md` is c
 ## What humans keep (undecidable by machine)
 
 - **Do not answer differently for absence and lack of permission.** Someone else's row is a 404, not a 403. A regex
-  cannot see the meaning of a response branch — the tests check it through byte-for-byte identity of the two bodies
+  cannot see the meaning of a response branch — the tests check it through identity of the two bodies (apart from the per-request `requestId`)
 - **Do not put the `requireAuth` hook on `authPlugin`.** It is wrapped in `fp` and attaches to the root, so a hook set
   there blocks even `/healthz`. A regex cannot see "inside which plugin this `addHook` is" — the `/healthz` 200 in the
   exhaustive auth boundary test catches it

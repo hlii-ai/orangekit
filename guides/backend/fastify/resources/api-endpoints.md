@@ -207,7 +207,7 @@ export const tasksRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get('/:id', { schema: { params: TaskParamsSchema, response: { 200: One } } }, async (req) => {
     const task = await getTask(ownerOf(req.user), req.params.id)
     if (!task) {
-      // Absence and non-ownership are logged without distinction — the two responses are byte-for-byte identical
+      // Absence and non-ownership are logged without distinction — the two responses are identical apart from `requestId`
       req.log.info({ taskId: req.params.id }, 'task missing or not owned')
       throw new AppError('NOT_FOUND', 'Task not found')
     }

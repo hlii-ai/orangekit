@@ -67,7 +67,7 @@ curl -si -X DELETE localhost:3000/api/tasks/<id> -H "$H"      # 204 — do not s
 | empty title · unknown key | 400 | `VALIDATION_FAILED` | `{ title: [...] }` · `{ priority: [...] }` |
 | tampered cursor | 400 | `VALIDATION_FAILED` | `{ cursor: [...] }` |
 | no token · expired | 401 | `UNAUTHENTICATED` | — |
-| missing task · someone else's task | 404 | `NOT_FOUND` | — (the two bodies are byte-for-byte identical) |
+| missing task · someone else's task | 404 | `NOT_FOUND` | — (the two bodies are identical apart from `requestId`) |
 | recreating the same title | 409 | `CONFLICT` | — |
 
 The client branches on `code`, not on the status. One 404 draws "missing or not mine" on the same screen.

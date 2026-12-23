@@ -169,7 +169,7 @@ envelope. `reply` is used only for **the status and headers of a success respons
 | situation | response | log |
 | --- | --- | --- |
 | a task that does not exist | 404 `NOT_FOUND` | `task missing or not owned` + `taskId` |
-| someone else's task | 404 `NOT_FOUND` — **the body is byte-for-byte identical** | the same line as above |
+| someone else's task | 404 `NOT_FOUND` — **the body is identical apart from `requestId`** | the same line as above |
 | why authentication failed (expired token · bad signature · no account) | one 401 | distinguished per reason |
 
 The log level is decided by **the final status**: `info` for 4xx, `error` for 5xx — a unique violation that ends as a

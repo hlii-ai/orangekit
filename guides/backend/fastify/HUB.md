@@ -137,7 +137,7 @@ if (res.rowCount === 0) throw new AppError('NOT_FOUND', 'Task not found')
 
 The mere fact that a 403 comes back answers "that id exists". Because the read went through the ownership condition,
 both cases are the same `null`, and the distinction is left only in `req.log`. The tests go as far as asserting that
-the two responses' **bodies are byte-for-byte identical** (`testing.md`).
+the two responses' **error bodies are identical** (only `requestId` differs per request) (`testing.md`).
 
 ### 4. The auth hook goes in the same encapsulation context as the routes
 

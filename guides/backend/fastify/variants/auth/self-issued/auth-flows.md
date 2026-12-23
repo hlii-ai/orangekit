@@ -138,7 +138,7 @@ const RT = 'rt'
 const LOGIN_LIMIT = { max: 10, timeWindow: '1 minute' }
 const REFRESH_LIMIT = { max: 30, timeWindow: '1 minute' }
 const Login = z.strictObject({ email: z.email(), password: z.string().min(1).max(1024), client: z.enum(['web', 'app']).default('web') })
-const AppToken = z.strictObject({ refreshToken: z.string().min(1).max(200) }).optional()
+const AppToken = z.strictObject({ refreshToken: z.string().min(1).max(200) }).nullish() // a browser request with no body arrives as null — optional would make it a 400
 const Tokens = z.object({ data: z.object({ accessToken: z.string(), refreshToken: z.string().optional() }) })
 
 // A request authenticated only by a cookie is a CSRF target — compare the origin exactly against the allowlist
@@ -197,7 +197,7 @@ route config to `login` (10 per minute) · `refresh` (30 per minute) — going o
 `statusCode` 429, and `toAppError` in the root `errorHandler` turns it into the `RATE_LIMITED` envelope. The default
 store is **process memory**, so with two or more instances the limit loosens by the number of instances — a
 multi-instance deployment attaches a shared store (Redis) through the plugin's `redis` option. An IP key alone cannot
-stop an attack that hammers one account from many IPs (adding an email key is a project decision). <!-- verified: @fastify/rate-limit@11.2.1 + fastify@5 — observed with inject in the scratch that with global:false + a route config.rateLimit, going over delivers an Error with statusCode 429 to setErrorHandler and attaches retry-after (2026-10-17). This pack's auth-plugin code and the test above were not themselves run -->
+stop an attack that hammers one account from many IPs (adding an email key is a project decision). <!-- verified: @fastify/rate-limit@11.2.1 + fastify@5 — observed with inject in the scratch that with global:false + a route config.rateLimit, going over delivers an Error with statusCode 429 to setErrorHandler and attaches retry-after (2026-10-17). The auth-plugin and the test above were run in 3.57.24 on a pack-smoke rebuild + Postgres 16 — the earlier `.optional()` blocked a body-less cookie refresh · logout with a 400 whatever the origin -->
 
 ## 4. The test that proves this flow's promises (`src/test/auth.routes.test.ts`)
 

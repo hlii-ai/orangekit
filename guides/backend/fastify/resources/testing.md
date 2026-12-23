@@ -134,8 +134,9 @@ describe('ownership', () => {
     expect(own.statusCode).toBe(200)
     expect(own.json().data.id).toBe(mine.id)
     expect(other.statusCode).toBe(404)
-    // Absence and non-ownership are the same envelope byte for byte — if they differ, it becomes an existence oracle
-    expect(other.body).toBe(missing.body)
+    // Absence and non-ownership are the same envelope — if they differ, it becomes an existence oracle. requestId differs per request, so it is left out
+    expect(missing.statusCode).toBe(404)
+    expect(other.json().error).toEqual(missing.json().error)
   })
 
   it('updating someone else\'s task touches 0 rows, so it is a 404 and the original is unchanged', async () => {

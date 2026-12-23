@@ -34,6 +34,7 @@ which resource file owns a symbol and where its code lives are different things.
 | `updateTask` | data-access.md | **`src/db/tasks.ts`** — `(ownerId: string, id: string, patch: TaskUpdate) => Promise<TaskView>` — 0 rows from `returning` means `AppError('NOT_FOUND')` | update — **decided by the affected row count** |
 | `deleteTask` | data-access.md | **`src/db/tasks.ts`** — `(ownerId: string, id: string) => Promise<void>` — `rowCount === 0` means `AppError('NOT_FOUND')` | delete — **decided by the affected row count** |
 | `encodeCursor` | data-access.md | **`src/db/tasks.ts`** — `(row: Pick<TaskView, 'createdAt' \| 'id'>) => string` — `<ISO>_<id>` | the next-page cursor. The seam's list route builds `nextCursor` with it |
+| `importTasks` | data-access.md | **`src/services/task-service.ts`** — `(ownerId: string, inputs: TaskCreate[]) => Promise<TaskView[]>` — every query inside the callback is `tx`; if one conflicts, 0 rows | transaction-boundary example. No route consumes it — a bulk-create endpoint is not in contract v1. The rollback test (testing.md §5) runs it |
 | `EnvSchema` | input-validation.md | **`src/env.ts`** — `z.object` — `NODE_ENV` · `HOST` · `PORT` · `LOG_LEVEL` · `DATABASE_URL` · `DB_POOL_MAX` · `BODY_LIMIT_BYTES` · `SHUTDOWN_TIMEOUT_MS` + `.extend(AuthEnvSchema.shape)` | the environment variable schema — the variant decides the auth keys and they are validated here together |
 | `Env` | input-validation.md | **`src/env.ts`** — `z.infer<typeof EnvSchema>` | the validated environment type |
 | `env` | input-validation.md | **`src/env.ts`** — `Env` — on `safeParse({ ...process.env })` failure, stderr + `process.exit(1)` | the validated environment values — the only place that reads `process.env` |
@@ -92,7 +93,6 @@ They appear in the examples by name only, so having no definition after assembly
 | name | appears in | kind |
 | --- | --- | --- |
 | `usersRoutes` | project-structure.md (encapsulation example) | another domain's route plugin |
-| `importTasks` | data-access.md (transaction example) · testing.md (rollback test) | service-layer example. It lives in `src/services/task-service.ts` and has no route consumer — an example showing the shape of a transaction. A bulk-create endpoint is not in contract v1 |
 | `ValidationIssue` | error-handling.md | the input type of `fieldErrors`. A file-local type, so it is not exported |
 
 ## Variant-only symbols — treated like the ledger's 'examples' section

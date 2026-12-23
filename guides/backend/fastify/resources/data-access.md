@@ -208,6 +208,7 @@ describe('pagination', () => {
 Only the `tx` that the `db.transaction` callback receives is that transaction's connection. Use `db` inside the
 callback and **the query goes out on another connection, commits, and is not rolled back.**
 
+<!-- file: src/services/task-service.ts -->
 ```ts
 // src/services/task-service.ts
 import { db } from '../db/client'
